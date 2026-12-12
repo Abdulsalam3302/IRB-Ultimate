@@ -81,6 +81,12 @@ jobs:
       - name: Dependency vulnerability audit
         run: pnpm audit --audit-level=low
 
+      - name: Install and audit independent scanner worker
+        working-directory: infra/scanner-worker
+        run: |
+          npm ci --omit=dev --ignore-scripts
+          npm audit --omit=dev --audit-level=low
+
       - name: Typecheck
         run: pnpm check
 

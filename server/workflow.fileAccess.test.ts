@@ -3,14 +3,14 @@ import type { Server } from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  createContext: vi.fn(), file: vi.fn(), application: vi.fn(), committee: vi.fn(), reviews: vi.fn(), storageGet: vi.fn(),
+  binding: vi.fn(), createContext: vi.fn(), file: vi.fn(), application: vi.fn(), committee: vi.fn(), reviews: vi.fn(), storageGet: vi.fn(),
 }));
 vi.mock("./_core/env", async importOriginal => {
   const original = await importOriginal<typeof import("./_core/env")>();
   return { ...original, ENV: { ...original.ENV, isProduction: true, ownerOpenId: "synthetic:12" } };
 });
 vi.mock("./_core/context", () => ({ createContext: mocks.createContext }));
-vi.mock("./storage", () => ({ storageGet: mocks.storageGet, storagePut: vi.fn() }));
+vi.mock("./storage", () => ({ assertDownloadBinding: mocks.binding, storageGet: mocks.storageGet, storagePut: vi.fn() }));
 vi.mock("./db", () => ({
   getFileUploadById: mocks.file, getApplicationById: mocks.application,
   getCommitteeMemberByUserId: mocks.committee, getReviewsByApplication: mocks.reviews,
@@ -43,6 +43,14 @@ afterEach(() => vi.unstubAllEnvs());
 afterAll(async () => { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); });
 
 describe("private downloads follow application ownership and staff authority", () => {
+  it("does not sign a mismatched storage binding or disclose its location", async () => {
+    mocks.binding.mockImplementationOnce(() => { throw new Error("private location"); });
+    const response = await download();
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain("private location");
+    expect(response.headers.get("location")).toBeNull();
+    expect(mocks.storageGet).not.toHaveBeenCalled();
+  });
   it("allows the aal1 applicant to download a staff-uploaded document on their own application", async () => {
     const response = await download();
     expect(response.status).toBe(302);

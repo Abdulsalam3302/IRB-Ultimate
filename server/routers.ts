@@ -949,7 +949,9 @@ const applicationRouter = router({
       } catch (error) {
         // Even if this update fails, the pre-write reservation remains durable.
         await expediteStorageCleanup(reservation.id, confirmedStored).catch(() => {});
-        throw error;
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({ code: "SERVICE_UNAVAILABLE",
+          message: "We could not confirm that the document was saved. Check your attachments before trying again." });
       }
       await db.addAuditLog({ applicationId: input.applicationId || null, userId: ctx.user.id, action: "file_upload_stored", details: `Upload #${fileId}; malware scan ${scan.status}${scan.status === "skipped" ? " under configured development/pilot policy" : " using ClamAV"}.` });
 

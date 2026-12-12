@@ -1,0 +1,249 @@
+# Run with --env-file /absolute/private/irb.env supplied explicitly.
+# Only Caddy accepts published traffic. Do not attach other workloads to these networks.
+name: irb-vps
+
+x-base: &base
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "8m"
+      max-file: "3"
+
+x-scanner: &scanner
+  <<: *base
+  # Local application images must be built from the reviewed checkout.
+  pull_policy: never
+  image: ${CLAMAV_IMAGE:-irb-vps-clamav:1.5.4}
+  mem_limit: 4g
+  cpus: 1.5
+  pids_limit: 128
+  read_only: true
+  tmpfs:
+    - /run/clamav:rw,noexec,nosuid,nodev,size=256m
+    - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+  stop_grace_period: 30s
+  networks: [scanning, updates]
+
+services:
+  db:
+    <<: *base
+    image: mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+    environment:
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-irb}
+      MARIADB_USER: ${MARIADB_USER:-irb}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:?Set the private URL-safe database password}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Set a separate private root password}
+      MARIADB_ROOT_HOST: localhost
+      TZ: UTC
+    # The database runs as mysql. Keep the host copy root-only and load the
+    # server key into volatile memory, without making it world-readable.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        install -o mysql -g mysql -m 0400 /run/tls-source/db.key /run/tls/db.key
+        install -m 0444 /run/tls-source/db.crt /run/tls-source/ca.crt /run/tls/
+        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+      - irb-db
+    command:
+      - mariadbd
+      - --bind-address=0.0.0.0
+      - --require-secure-transport=ON
+      - --ssl-ca=/run/tls/ca.crt
+      - --ssl-cert=/run/tls/db.crt
+      - --ssl-key=/run/tls/db.key
+      - --tls-version=TLSv1.2,TLSv1.3
+      - --max-connections=80
+      - --innodb-buffer-pool-size=768M
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+00:00
+      - --skip-name-resolve
+    volumes:
+      - database:/var/lib/mysql
+      - type: bind
+        source: ${DB_TLS_DIR:?Generate a new private directory with stack-db-tls.sh}
+        target: /run/tls-source
+        read_only: true
+        bind: {create_host_path: false}
+    tmpfs: ["/run/tls:rw,noexec,nosuid,nodev,size=1m"]
+    networks: [data]
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 256
+    stop_grace_period: 90s
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 15s
+      timeout: 8s
+      retries: 8
+      start_period: 50s
+
+  clamav:
+    <<: *scanner
+    build:
+      context: ../clamav
+    volumes:
+      - signatures:/var/lib/clamav
+
+  # Optional engine redundancy. An independent second host is still needed
+  # for host failure. Use --profile standby and CLAMAV_FALLBACK_HOST=clamav-fallback.
+  clamav-fallback:
+    <<: *scanner
+    profiles: [standby]
+    volumes:
+      - signatures-fallback:/var/lib/clamav
+    depends_on:
+      clamav: {condition: service_started}
+
+  app:
+    <<: *base
+    pull_policy: never
+    image: ${APP_IMAGE:-irb-vps-app:review}
+    build:
+      context: ../..
+      args:
+        VITE_PUBLIC_SITE_URL: https://${SITE_HOST:?Set a bare DNS host}
+        VITE_APP_ID: ${VITE_APP_ID:-irb-sa-prod}
+        VITE_PUBLIC_ANALYTICS_ENABLED: ${VITE_PUBLIC_ANALYTICS_ENABLED:-0}
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-}
+        SUPABASE_BROWSER_PUBLIC: ${VITE_SUPABASE_ANON_KEY:-}
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    mem_limit: 3g
+    cpus: 2
+    pids_limit: 512
+    shm_size: 256m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777
+    volumes:
+      - certificate-cache:/app/uploads
+      - type: bind
+        source: ${DB_TLS_DIR:?Missing DB_TLS_DIR}/ca.crt
+        target: /run/irb-db-ca.crt
+        read_only: true
+        bind: {create_host_path: false}
+    depends_on:
+      db: {condition: service_healthy}
+      clamav: {condition: service_started}
+    networks: [application, data, scanning, api-egress]
+    stop_grace_period: 30s
+    environment:
+      NODE_ENV: production
+      TZ: UTC
+      HOME: /tmp
+      PORT: "3000"
+      RELEASE: ${RELEASE:?Set the exact deployed revision}
+      IRB_HOST: vps
+      VITE_APP_ID: ${VITE_APP_ID:-irb-sa-prod}
+      JWT_SECRET: ${JWT_SECRET:?Provide a dedicated private session signing secret}
+      OWNER_OPEN_ID: ${OWNER_OPEN_ID:?Confirm the exact owner subject}
+      STAFF_MFA_REQUIRED: "true"
+      STAFF_TOTP_ENCRYPTION_KEY: ${STAFF_TOTP_ENCRYPTION_KEY:?Provide the private staff verification key}
+      PUBLIC_APP_URL: https://${SITE_HOST}
+      PUBLIC_SITE_URL: https://${SITE_HOST}
+      ALLOWED_ORIGINS: https://${SITE_HOST}
+      TRUST_PROXY_HOPS: "1"
+      DEV_LOGIN_ENABLED: "0"
+      PILOT_LOGIN_ENABLED: "0"
+      IRB_ISSUANCE_ENABLED: "false"
+      PUBLIC_REGISTRY_ENABLED: "false"
+      DATABASE_URL: ${DATABASE_URL:-mysql://${MARIADB_USER:-irb}:${MARIADB_PASSWORD}@db:3306/${MARIADB_DATABASE:-irb}}
+      NODE_EXTRA_CA_CERTS: /run/irb-db-ca.crt
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+      DATABASE_QUEUE_MAX: ${DATABASE_QUEUE_MAX:-50}
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:?Choose supabase or s3}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_STORAGE_URL: ${SUPABASE_STORAGE_URL:-}
+      SUPABASE_STORAGE_SECRET_KEY: ${SUPABASE_STORAGE_SECRET_KEY:-}
+      SUPABASE_STORAGE_BUCKET: ${SUPABASE_STORAGE_BUCKET:-}
+      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
+      AWS_REGION: ${AWS_REGION:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      ALLOW_LOCAL_STORAGE: "false"
+      MAX_TOTAL_UPLOAD_BYTES: ${MAX_TOTAL_UPLOAD_BYTES:-786432000}
+      UPLOAD_SCAN_REQUIRED: "true"
+      UPLOAD_SCANNER_MODE: ${UPLOAD_SCANNER_MODE:-clamav}
+      CLAMAV_HOST: clamav
+      CLAMAV_FALLBACK_HOST: ${CLAMAV_FALLBACK_HOST:-}
+      CLAMAV_PORT: "3310"
+      CLAMAV_MAX_CONCURRENT: "2"
+      CLAMAV_SCAN_TIMEOUT_MS: ${CLAMAV_SCAN_TIMEOUT_MS:-15000}
+      SCANNER_EXPECTED_ENGINE: "1.5.4"
+      SCANNER_PUBLIC_ORIGIN: https://${SITE_HOST}
+      SCANNER_WORKER_TOKENS: ${SCANNER_WORKER_TOKENS:-}
+      PDF_MAX_CONCURRENCY: ${PDF_MAX_CONCURRENCY:-1}
+      AI_ENABLED: ${AI_ENABLED:-0}
+      LLM_API_URL: ${LLM_API_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      LLM_THINKING: ${LLM_THINKING:-disabled}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-8192}
+      LLM_FAST_MAX_TOKENS: ${LLM_FAST_MAX_TOKENS:-4096}
+      LLM_USER_DAILY_LIMIT: ${LLM_USER_DAILY_LIMIT:-40}
+      LLM_GLOBAL_DAILY_LIMIT: ${LLM_GLOBAL_DAILY_LIMIT:-500}
+      LLM_TIMEOUT_MS: ${LLM_TIMEOUT_MS:-90000}
+      LLM_MAX_CONCURRENCY: ${LLM_MAX_CONCURRENCY:-2}
+      ALLOWED_EGRESS_HOSTS: ${ALLOWED_EGRESS_HOSTS:-}
+      MAIL_PROVIDER: ${MAIL_PROVIDER:-disabled}
+      MAIL_FROM: ${MAIL_FROM:-committee@irb-sa.org}
+      MAIL_ENCRYPTION_KEY: ${MAIL_ENCRYPTION_KEY:-}
+      MAIL_DAILY_LIMIT: ${MAIL_DAILY_LIMIT:-90}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+
+  caddy:
+    <<: *base
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    environment:
+      SITE_HOST: ${SITE_HOST:?Set the public hostname}
+      SITE_TLS: ${SITE_TLS:-internal}
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${HTTP_PORT:-80}:80"
+      - "${BIND_IP:-127.0.0.1}:${HTTPS_PORT:-443}:443"
+    depends_on:
+      app: {condition: service_started}
+    networks: [application, public]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    mem_limit: 384m
+    cpus: 1
+    pids_limit: 128
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy-config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/live"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  public: {}
+  application: {internal: true}
+  data: {internal: true}
+  scanning: {internal: true}
+  api-egress: {}
+  updates: {}
+
+volumes:
+  database: {}
+  signatures: {}
+  signatures-fallback: {}
+  certificate-cache: {}
+  certificates: {}
+  caddy-config: {}

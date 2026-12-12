@@ -27,7 +27,7 @@ jobs:
           # Patterns that must never land in git. Local .env is gitignored.
           # Scan application sources only (avoid matching this workflow's pattern text).
           if git grep -lE 'sk-cp-|sk-ant-|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |OPENSSH )?PRIVATE KEY-----' -- \
-            'server' 'client' 'shared' 'scripts' 'drizzle' 2>/dev/null; then
+            'server' 'client' 'shared' 'scripts' 'drizzle' 'infra/vps' 2>/dev/null; then
             echo "::error::Possible secret material found in tracked files"
             exit 1
           fi
@@ -92,6 +92,13 @@ jobs:
 
       - name: Scanner readiness and stale-signature guards
         run: python3 infra/clamav/test_health.py
+
+      - name: Verify VPS isolation, backup guards and deployment credential handling
+        run: |
+          python3 -I infra/vps/stack-check.py
+          python3 -I infra/vps/pilot-check.py
+          python3 -I infra/vps/recovery-test.py
+          python3 -I scripts/test_rotate_vercel_token.py
 
       - name: Tests
         env:

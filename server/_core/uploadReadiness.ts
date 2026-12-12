@@ -1,7 +1,8 @@
 import type { RequestHandler, Response } from "express";
 import { ENV } from "./env";
+import { scannerPort, verifyPrivateScanner } from "../services/directScanner";
 import { remoteScannerStatus } from "../services/remoteScanner";
-import { resolveStorageProvider } from "../storage";
+import { getStorageBinding } from "../storage";
 import { verifySupabasePrivateBucket } from "../storage.supabase";
 
 export const UPLOAD_READINESS_PATH = "/api/uploads/ready";
@@ -13,35 +14,68 @@ export function sendUploadReadiness(res: Response, ready: boolean): void {
   res.status(ready ? 200 : 503).json({ ready });
 }
 
-/** This monitor covers the deployed Supabase + private broker stack. An
- * unverified provider cannot produce a positive health signal. The cache
- * is only for the monitor. Real uploads still check their bucket each time.
- */
+async function verifyBucket(provider: "supabase" | "s3") {
+  if (provider === "supabase") return verifySupabasePrivateBucket();
+  const { verifyS3PrivateBucket } = await import("../storage.s3");
+  return verifyS3PrivateBucket();
+}
+
+/** The monitor checks a private bucket and a current scanner. A successful
+ * probe does not assert write access. Uploads recheck both independently. */
 export function createUploadReadiness(): RequestHandler {
-  let cached: { ready: boolean; until: number } | undefined;
-  let pending: Promise<boolean> | undefined;
+  let cached: { key: string; ready: boolean; until: number } | undefined;
+  let pending: { key: string; result: Promise<boolean> } | undefined;
   function storageReady(): Promise<boolean> {
-    if (cached && cached.until > Date.now()) return Promise.resolve(cached.ready);
-    pending ??= verifySupabasePrivateBucket()
+    const binding = getStorageBinding();
+    const provider = binding.storageProvider;
+    if (provider !== "supabase" && provider !== "s3") return Promise.resolve(false);
+    const key = JSON.stringify(binding);
+    if (cached?.key === key && cached.until > Date.now()) return Promise.resolve(cached.ready);
+    if (pending?.key === key) return pending.result;
+    const result = verifyBucket(provider)
       .then(() => true, () => false)
       .then(ready => {
-        cached = { ready, until: Date.now() + (ready ? 300_000 : 60_000) };
+        cached = { key, ready, until: Date.now() + (ready ? 300_000 : 60_000) };
         return ready;
       })
-      .finally(() => { pending = undefined; });
-    return pending;
+      .finally(() => { if (pending?.result === result) pending = undefined; });
+    pending = { key, result };
+    return result;
   }
+
+  // Coalesce concurrent probes, but do not cache engine health between polls.
+  let checking: Promise<boolean> | undefined;
+  function scannerReady(mode: "remote" | "clamav"): Promise<boolean> {
+    scannerPort();
+    if (mode === "remote") {
+      const { available, connected, active } = remoteScannerStatus();
+      if (connected > 0 && (available > 0 || active > 0)) return Promise.resolve(true);
+    }
+    const primary = mode === "clamav" ? process.env.CLAMAV_HOST?.trim() : undefined;
+    const standby = process.env.CLAMAV_FALLBACK_HOST?.trim();
+    if (!primary && !standby) return Promise.resolve(false);
+    checking ??= (async () => {
+      for (const host of new Set([primary, standby])) {
+        if (!host) continue;
+        try {
+          await verifyPrivateScanner(host);
+          return true;
+        } catch { /* only unavailability permits a standby check */ }
+      }
+      return false;
+    })().finally(() => { checking = undefined; });
+    return checking;
+  }
+
   return async (_req, res) => {
     let ready = false;
     try {
       const policy = process.env.UPLOAD_SCAN_REQUIRED;
       const required = ENV.isProduction ? policy !== "false" : policy === "true";
-      if (required && process.env.UPLOAD_SCANNER_MODE === "remote" && process.env.SCANNER_WORKER_TOKENS?.trim()
-          && resolveStorageProvider() === "supabase" && await storageReady()) {
-        // Read current heartbeats after the network check. A busy healthy
-        // scanner is operational even though a new upload may need to retry.
-        const { available, connected, active } = remoteScannerStatus();
-        ready = connected > 0 && (available > 0 || active > 0);
+      const mode = process.env.UPLOAD_SCANNER_MODE || "clamav";
+      if (required && ((mode === "remote" && process.env.SCANNER_WORKER_TOKENS?.trim()) ||
+          (mode === "clamav" && process.env.CLAMAV_HOST?.trim())) && await storageReady()) {
+        ready = await scannerReady(mode);
       }
     } catch { /* keep a failed probe independent of normal API readiness */ }
     sendUploadReadiness(res, ready);

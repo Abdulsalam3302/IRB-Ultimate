@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TrpcContext } from "./_core/context";
 
-const { status, invoke, budget } = vi.hoisted(() => ({ status: vi.fn(), invoke: vi.fn(), budget: vi.fn() }));
-vi.mock("./_core/env", () => ({ ENV: { isProduction: true, ownerOpenId: "native:scanner-owner" } }));
+const { direct, status, invoke, budget } = vi.hoisted(() => ({ direct: vi.fn(), status: vi.fn(), invoke: vi.fn(), budget: vi.fn() }));
+vi.mock("./_core/env", () => ({ ENV: { isProduction: true, ownerOpenId: "native:scanner-owner", llmApiKey: "synthetic", llmApiUrl: "https://example.invalid", llmModel: "synthetic-model" } }));
+vi.mock("./services/directScanner", () => ({ verifyPrivateScanner: direct }));
 vi.mock("./services/remoteScanner", () => ({ remoteScannerStatus: status }));
 vi.mock("./_core/llm", () => ({ invokeLLM: invoke }));
 vi.mock("./_core/budget", () => ({ reserveLlmCall: budget, inspectLlmBudget: vi.fn() }));
@@ -22,6 +23,7 @@ beforeEach(() => {
   vi.stubEnv("UPLOAD_SCAN_REQUIRED", "true");
   vi.stubEnv("SCANNER_WORKER_TOKENS", JSON.stringify({ primary: syntheticToken }));
   vi.stubEnv("CLAMAV_HOST", "");
+  vi.stubEnv("CLAMAV_FALLBACK_HOST", "");
   status.mockReturnValue({ connected: 2, available: 2, active: 0 });
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -69,15 +71,70 @@ describe("owner scanner-status snapshot", () => {
     await expect(systemRouter.createCaller(context()).scannerStatus()).resolves.toMatchObject({ state: "not_configured", configured: false, available: 0 });
   });
 
-  it("keeps unprobed private-daemon counts unknown rather than reporting zero", async () => {
+  it("checks direct engine freshness without claiming to know active worker counts", async () => {
     vi.stubEnv("UPLOAD_SCANNER_MODE", "clamav");
     vi.stubEnv("CLAMAV_HOST", "private-daemon");
-    await expect(systemRouter.createCaller(context()).scannerStatus()).resolves.toMatchObject({ state: "not_monitored", configured: true, connected: null, available: null, active: null });
+    direct.mockRejectedValueOnce(new Error("private-daemon diagnostic"));
+    await expect(systemRouter.createCaller(context()).scannerStatus()).resolves.toMatchObject({ state: "unavailable", directHealthy: 0, directChecked: 1 });
+    vi.stubEnv("CLAMAV_FALLBACK_HOST", "standby");
+    direct.mockRejectedValueOnce(new Error("private-daemon diagnostic")).mockResolvedValueOnce({});
+    const snapshot = await systemRouter.createCaller(context()).scannerStatus();
+    expect(JSON.stringify(snapshot)).not.toContain("private-daemon");
+    expect(snapshot).toMatchObject({ state: "ready", directHealthy: 1, directChecked: 2, configured: true, connected: null, available: null, active: null });
     expect(status).not.toHaveBeenCalled();
   });
 
   it("returns a generic failure rather than successful zero counts when diagnostics fail", async () => {
     status.mockImplementation(() => { throw new Error(`internal token=${syntheticToken}`); });
     await expect(systemRouter.createCaller(context()).scannerStatus()).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE", message: "Scanner status is temporarily unavailable." });
+  });
+});
+
+describe("explicit owner AI check", () => {
+  beforeEach(() => {
+    vi.stubEnv("AI_ENABLED", "1");
+    budget.mockResolvedValue({ ok: true });
+    invoke.mockResolvedValue({ choices: [{ message: { content: "OK" } }] });
+  });
+
+  it("requires an owner mutation and does not reserve disabled or unauthorized checks", async () => {
+    expect(systemRouter._def.procedures.aiStatus._def.type).toBe("mutation");
+    await expect(systemRouter.createCaller(context("native:other")).aiStatus()).rejects.toMatchObject({ code: "FORBIDDEN" });
+    vi.stubEnv("AI_ENABLED", "0");
+    await expect(systemRouter.createCaller(context()).aiStatus()).resolves.toMatchObject({ ok: false, state: "disabled" });
+    expect(budget).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("coalesces simultaneous calls and permits an explicit subsequent check", async () => {
+    const owner = systemRouter.createCaller(context());
+    const checks = await Promise.all([owner.aiStatus(), owner.aiStatus()]);
+    expect(checks.map(check => check.state)).toEqual(["ok", "ok"]);
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(budget).toHaveBeenCalledOnce();
+    await owner.aiStatus();
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses an unavailable or exhausted daily budget", async () => {
+    budget.mockResolvedValueOnce({ ok: false }).mockRejectedValueOnce(new Error(syntheticToken));
+    const owner = systemRouter.createCaller(context());
+    expect((await owner.aiStatus()).state).toBe("budget");
+    expect((await owner.aiStatus()).state).toBe("unavailable");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([[402, "billing"], [401, "authentication"], [429, "rate_limit"], [500, "unavailable"]] as const)(
+    "maps HTTP %s to a safe diagnostic", async (code, state) => {
+      invoke.mockRejectedValueOnce(new Error(`LLM provider unavailable (HTTP ${code})`));
+      const result = await systemRouter.createCaller(context()).aiStatus();
+      expect(result).toEqual({ state, ok: false, checkedAt: expect.any(String) });
+    });
+
+  it("never returns raw errors, model output or provider details", async () => {
+    invoke.mockRejectedValueOnce(new Error(syntheticToken)).mockResolvedValueOnce({ choices: [{ message: { content: syntheticToken } }] });
+    const owner = systemRouter.createCaller(context());
+    expect(await owner.aiStatus()).toEqual({ ok: false, state: "unavailable", checkedAt: expect.any(String) });
+    expect(await owner.aiStatus()).toEqual({ ok: false, state: "unexpected_reply", checkedAt: expect.any(String) });
   });
 });

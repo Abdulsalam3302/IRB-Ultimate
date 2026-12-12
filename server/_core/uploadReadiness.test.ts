@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Request, Response } from "express";
 
-const { scanner, egress, fetchMock, env } = vi.hoisted(() => ({
-  scanner: vi.fn(), egress: vi.fn(), fetchMock: vi.fn(),
+const { scanner, direct, egress, fetchMock, env } = vi.hoisted(() => ({
+  scanner: vi.fn(), direct: vi.fn(), egress: vi.fn(), fetchMock: vi.fn(),
   env: {
     supabaseUrl: "https://storage-test.supabase.co", supabaseStorageBucket: "irb-private",
     supabaseSecretKey: "sb_secret_" + "synthetic".repeat(5), storageProvider: "supabase", isProduction: true,
@@ -11,6 +11,10 @@ const { scanner, egress, fetchMock, env } = vi.hoisted(() => ({
 vi.mock("./env", () => ({ ENV: env }));
 vi.mock("./ssrfGuard", () => ({ assertSafeEgress: egress }));
 vi.mock("../services/remoteScanner", () => ({ remoteScannerStatus: scanner }));
+vi.mock("../services/directScanner", async importOriginal => ({
+  ...(await importOriginal<typeof import("../services/directScanner")>()),
+  verifyPrivateScanner: direct,
+}));
 import { createUploadReadiness } from "./uploadReadiness";
 
 function endpoint() {
@@ -31,6 +35,9 @@ describe("production upload dependency monitoring", () => {
     vi.resetAllMocks();
     vi.stubEnv("UPLOAD_SCAN_REQUIRED", "true");
     vi.stubEnv("UPLOAD_SCANNER_MODE", "remote");
+    vi.stubEnv("CLAMAV_HOST", "");
+    vi.stubEnv("CLAMAV_FALLBACK_HOST", "");
+    vi.stubEnv("CLAMAV_PORT", "3310");
     vi.stubEnv("SCANNER_WORKER_TOKENS", "configured");
     vi.stubGlobal("fetch", fetchMock);
     egress.mockResolvedValue(undefined);
@@ -52,6 +59,55 @@ describe("production upload dependency monitoring", () => {
     scanner.mockReturnValue({ connected: 0, active: 0, available: 0 });
     expect(await probe()).toEqual(unavailable);
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("coalesces private daemon checks, then checks the active engine again even with cached storage", async () => {
+    vi.stubEnv("UPLOAD_SCANNER_MODE", "clamav");
+    vi.stubEnv("CLAMAV_HOST", "clamav");
+    vi.stubEnv("SCANNER_WORKER_TOKENS", "");
+    const probe = endpoint();
+    direct.mockResolvedValue({ host: "172.18.0.2", port: 3310 });
+    for (const result of await Promise.all(Array.from({ length: 20 }, probe))) expect(result).toEqual(available);
+    expect(direct).toHaveBeenCalledExactlyOnceWith("clamav");
+    direct.mockRejectedValueOnce(new Error("Private stale signature diagnostic"));
+    expect(await probe()).toEqual(unavailable);
+    expect(direct).toHaveBeenCalledTimes(2);
+    expect(scanner).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("requires a valid mode, configured primary and port before reporting a healthy private standby", async () => {
+    vi.stubEnv("CLAMAV_FALLBACK_HOST", "standby");
+    direct.mockResolvedValue({ host: "172.18.0.3", port: 3310 });
+    const probe = endpoint();
+    vi.stubEnv("UPLOAD_SCANNER_MODE", "unrecognized");
+    expect(await probe()).toEqual(unavailable);
+    vi.stubEnv("UPLOAD_SCANNER_MODE", "clamav");
+    expect(await probe()).toEqual(unavailable);
+    vi.stubEnv("CLAMAV_HOST", "clamav");
+    vi.stubEnv("CLAMAV_PORT", "65536");
+    expect(await probe()).toEqual(unavailable);
+    expect(direct).not.toHaveBeenCalled();
+    vi.stubEnv("CLAMAV_PORT", "3310");
+    direct.mockRejectedValueOnce(new Error("Primary disconnected"));
+    expect(await probe()).toEqual(available);
+    expect(direct.mock.calls).toEqual([["clamav"], ["standby"]]);
+    direct.mockRejectedValue(new Error("Both unavailable"));
+    expect(await probe()).toEqual(unavailable);
+  });
+
+  it("uses a healthy standby for a disconnected remote pool and never for missing authentication", async () => {
+    vi.stubEnv("CLAMAV_FALLBACK_HOST", "standby");
+    direct.mockResolvedValue({ host: "172.18.0.3", port: 3310 });
+    const probe = endpoint();
+    expect(await probe()).toEqual(available);
+    expect(direct).not.toHaveBeenCalled();
+    scanner.mockReturnValue({ connected: 0, active: 0, available: 0 });
+    expect(await probe()).toEqual(available);
+    expect(direct).toHaveBeenCalledExactlyOnceWith("standby");
+    vi.stubEnv("SCANNER_WORKER_TOKENS", "");
+    expect(await probe()).toEqual(unavailable);
+    expect(direct).toHaveBeenCalledOnce();
   });
 
   it("expires healthy metadata and backs off when the project or credential becomes unavailable", async () => {

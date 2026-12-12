@@ -1,0 +1,56 @@
+{
+	admin off
+	# Prevent a local test CA from modifying the container's trust store.
+	skip_install_trust
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 45s
+			idle 90s
+		}
+	}
+	# Caddy's default HTTP error logger may include the complete query string.
+	# Keep lifecycle and TLS logs, and monitor only status codes externally.
+	log {
+		exclude http.log.error
+	}
+}
+
+http://:8080 {
+	bind 127.0.0.1
+	respond /live 200
+}
+
+https://www.{$SITE_HOST} {
+	tls {$SITE_TLS}
+	header -Server
+	redir https://{$SITE_HOST}{uri} 308
+}
+
+https://{$SITE_HOST} {
+	tls {$SITE_TLS}
+	header -Server
+	# Preserve the existing sign-in and MCP aliases on cutover.
+	@signin path /login /sign-in
+	redir @signin /auth 302
+	redir /mcp /api/mcp 307
+	# Compress only public, fingerprinted application assets.
+	encode /assets/* zstd gzip
+	request_body {
+		max_size 22020096
+	}
+	reverse_proxy app:3000 {
+		# Exactly one trusted hop. Never trust caller-supplied forwarding hints.
+		header_up -Forwarded
+		header_up -X-Real-IP
+		header_up X-Forwarded-For {remote_host}
+		transport http {
+			dial_timeout 4s
+			response_header_timeout 150s
+		}
+	}
+}
+
+# Only the optional self-hosted storage override mounts this directory.
+import /etc/caddy/irb-optional/*.caddy

@@ -1,0 +1,10 @@
+[Unit]
+Description=Restore the latest IRB snapshot into a disposable isolated database
+
+[Timer]
+OnCalendar=Sun *-*-* 03:15:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

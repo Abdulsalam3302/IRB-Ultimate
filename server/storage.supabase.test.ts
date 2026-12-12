@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { env, safeEgress, fetchMock } = vi.hoisted(() => ({
   env: {
+    supabaseStorageUrl: "", supabaseStorageSecretKey: "",
     supabaseUrl: "https://storage-test.supabase.co", supabaseStorageBucket: "irb-private",
     supabaseSecretKey: "sb_secret_" + "testonly".repeat(5), storageProvider: "auto",
     forgeApiUrl: "", forgeApiKey: "", isProduction: true,
@@ -10,7 +11,7 @@ const { env, safeEgress, fetchMock } = vi.hoisted(() => ({
 vi.mock("./_core/env", () => ({ ENV: env }));
 vi.mock("./_core/ssrfGuard", () => ({ assertSafeEgress: safeEgress }));
 import { supabasePut, supabaseGetUrl, SUPABASE_STORAGE_MAX_BYTES, SUPABASE_STORAGE_TIMEOUT_MS } from "./storage.supabase";
-import { resolveStorageProvider, storageGet, storagePut } from "./storage";
+import { assertDownloadBinding, getStorageBinding, resolveStorageProvider, storageGet, storagePut } from "./storage";
 
 const key = "42/study-123.pdf";
 const pdf = Buffer.from("%PDF-1.7\nSynthetic test document\n%%EOF");
@@ -20,7 +21,7 @@ const signed = (objectKey = key) => json({ signedURL: `/object/sign/irb-private/
 
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(env, { supabaseUrl: "https://storage-test.supabase.co", supabaseStorageBucket: "irb-private", supabaseSecretKey: "sb_secret_" + "testonly".repeat(5), storageProvider: "auto", forgeApiUrl: "", forgeApiKey: "", isProduction: true });
+  Object.assign(env, { supabaseStorageUrl: "", supabaseStorageSecretKey: "", supabaseUrl: "https://storage-test.supabase.co", supabaseStorageBucket: "irb-private", supabaseSecretKey: "sb_secret_" + "testonly".repeat(5), storageProvider: "auto", forgeApiUrl: "", forgeApiKey: "", isProduction: true });
   safeEgress.mockResolvedValue(new URL(env.supabaseUrl));
   vi.stubGlobal("fetch", fetchMock);
   for (const name of ["AWS_REGION", "S3_BUCKET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "ALLOW_LOCAL_STORAGE"]) vi.stubEnv(name, "");
@@ -28,6 +29,40 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe("private Supabase storage boundary", () => {
+  it("separates the private file service from auth and blocks unverified locations", async () => {
+    const before = getStorageBinding();
+    env.supabaseStorageUrl = "https://files.example.test";
+    env.supabaseStorageSecretKey = "sb_secret_" + "selfhost".repeat(5);
+    expect(() => assertDownloadBinding(before)).toThrow();
+    expect(() => assertDownloadBinding({})).toThrow();
+    const after = getStorageBinding();
+    expect(after.storageOrigin).toBe(env.supabaseStorageUrl);
+    expect(() => assertDownloadBinding(after)).not.toThrow();
+    fetchMock.mockResolvedValueOnce(bucket()).mockResolvedValueOnce(signed());
+    const result = await storageGet(key);
+    expect(new URL(result.url).origin).toBe(env.supabaseStorageUrl);
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(new URL(url).origin).toBe(env.supabaseStorageUrl);
+      expect(init.headers.apikey).toBe(env.supabaseStorageSecretKey);
+    }
+  });
+
+  it("requires verified bindings for all VPS downloads even with shared auth and storage", () => {
+    vi.stubEnv("IRB_HOST", "vps");
+    expect(() => assertDownloadBinding({})).toThrow();
+    expect(() => assertDownloadBinding(getStorageBinding())).not.toThrow();
+  });
+
+  it.each([["https://files.example.test", ""], ["", "sb_secret_" + "x".repeat(36)],
+    ["https://files.example.test", "sb_secret_" + "testonly".repeat(5)]])(
+    "blocks partial or shared storage credentials before I/O (%s)", async (origin, secret) => {
+      env.supabaseStorageUrl = origin;
+      env.supabaseStorageSecretKey = secret;
+      expect(() => resolveStorageProvider()).toThrow("distinct server key");
+      await expect(supabaseGetUrl(key)).rejects.toThrow("distinct server key");
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
   it("uploads a verified document without overwrite, authenticates server-side, and signs an attachment", async () => {
     fetchMock.mockResolvedValueOnce(bucket()).mockResolvedValueOnce(json({ Key: `irb-private/${key}` })).mockResolvedValueOnce(signed());
     const result = await storagePut(key, pdf, "application/pdf");

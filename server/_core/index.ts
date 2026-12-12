@@ -21,7 +21,7 @@ import { appRouter, loadApplicationForViewer } from "../routers";
 import { TRPCError } from "@trpc/server";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
-import { UPLOADS_DIR_PATH } from "../storage";
+import { UPLOADS_DIR_PATH, resolveStorageProvider } from "../storage";
 import { APP_VERSION } from "@shared/const";
 import { sdk } from "./sdk";
 import { registerIrbAgentRoutes, registerMcpJsonRpc } from "../agent/irbApiRoutes";
@@ -190,7 +190,7 @@ async function startServer() {
         process.env.RENDER_GIT_COMMIT ||
         process.env.RAILWAY_GIT_COMMIT_SHA ||
         "dev",
-      host: process.env.RENDER ? "render" : process.env.RAILWAY_ENVIRONMENT ? "railway" : "local",
+      host: process.env.IRB_HOST === "vps" ? "vps" : process.env.RENDER ? "render" : process.env.RAILWAY_ENVIRONMENT ? "railway" : "local",
       features: {
         chatApplicationSendMessage: procedurePaths.includes("chatApplication.sendMessage"),
         applicationSendChatMessage: procedurePaths.includes("application.sendChatMessage"),
@@ -250,16 +250,20 @@ async function startServer() {
   const apiNotFound = (req: Request, res: Response) => {
     res.status(404).json({ error: "not found", path: req.path });
   };
-  // Local-disk uploads — only mounted when no Forge / S3 driver is
-  // configured. Files persist under <project>/uploads/ and are served
-  // here so the SPA can render <a href="/uploads/...">.
-  //
+  // The app also has private object stores and a local certificate cache.
+  // Only mount the local file handler when the selected provider permits it.
+  let localUploads = false;
+  try {
+    localUploads = resolveStorageProvider() === "local";
+  } catch {
+    console.warn("[Storage] Private uploads are unavailable.");
+  }
   // SECURITY: every /uploads/<userId>/... request must be authenticated.
   // We refuse to serve HTML/SVG and force Content-Disposition: attachment
   // so a stored file can never be rendered as active content on the SPA
   // origin. Without this, any logged-in user could upload `evil.html` and
   // get a same-origin XSS surface.
-  if (!process.env.BUILT_IN_FORGE_API_URL && !process.env.S3_BUCKET) {
+  if (localUploads) {
     if (!fsSync.existsSync(UPLOADS_DIR_PATH)) {
       fsSync.mkdirSync(UPLOADS_DIR_PATH, { recursive: true });
     }
@@ -322,6 +326,11 @@ async function startServer() {
       // Cache header is set in middleware above; keep static defaults short.
       maxAge: 0,
     }));
+  } else {
+    app.use("/uploads", (_req, res) => {
+      res.setHeader("Cache-Control", "private, no-store");
+      res.sendStatus(404);
+    });
   }
   // OAuth callback under /api/oauth/callback
   registerOAuthRoutes(app);

@@ -18,7 +18,7 @@ permissions:
   actions: read
 jobs:
   verified-revision:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: (vars.IRB_DEPLOY_TARGET == '' || vars.IRB_DEPLOY_TARGET == 'render-vercel') && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.revision.outputs.sha }}

@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server";
 import { ENV } from "../_core/env";
 import { boundedInt } from "../_core/limits";
 import { scanWithRemoteWorker } from "./remoteScanner";
+import { scannerPort, verifyPrivateScanner } from "./directScanner";
 
 export const MAX_SCANNED_UPLOAD_BYTES = 15 * 1024 * 1024;
 const CHUNK_BYTES = 64 * 1024;
@@ -103,6 +104,19 @@ export async function scanWithClamAv(data: Buffer, options: ClamAvOptions): Prom
   }
 }
 
+/** Never send the document until the pinned, private daemon reports current
+ * signatures. Health and INSTREAM share the remaining upload deadline. */
+async function directScan(host: string, data: Buffer, deadline: number, signal?: AbortSignal) {
+  if (signal?.aborted) throw aborted();
+  const remaining = deadline - Date.now();
+  if (remaining < 25) throw unavailable();
+  const daemon = await verifyPrivateScanner(host, signal, remaining)
+    .catch(() => { throw signal?.aborted ? aborted() : unavailable(); });
+  const timeoutMs = deadline - Date.now();
+  if (timeoutMs < 25) throw unavailable();
+  return scanWithClamAv(data, { ...daemon, timeoutMs, signal });
+}
+
 /** Production fails closed unless the operator explicitly selects a controlled pilot exception. */
 export async function scanUploadedFile(data: Buffer, signal?: AbortSignal, userId?: number): Promise<UploadScanResult> {
   if (signal?.aborted) throw aborted();
@@ -117,36 +131,28 @@ export async function scanUploadedFile(data: Buffer, signal?: AbortSignal, userI
     return { status: "skipped", scanner: null };
   }
   // Invalid configured ports must not silently redirect scans to another port.
-  const rawPort = process.env.CLAMAV_PORT || "3310";
-  if (!/^\d+$/.test(rawPort)) throw unavailable();
+  try { scannerPort(); } catch { throw unavailable(); }
+  if (!data.length || data.length > MAX_SCANNED_UPLOAD_BYTES) throw new TRPCError({ code: "PAYLOAD_TOO_LARGE", message: "Document size is outside the security scanner limits." });
   if (userId !== undefined && scanningUsers.has(userId)) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Another document for this account is still being scanned. Retry when it finishes." });
   if (userId !== undefined) scanningUsers.add(userId);
   try {
-    if (mode === "remote") {
-      const timeoutMs = boundedInt(process.env.CLAMAV_SCAN_TIMEOUT_MS, 15_000, 1000, 30_000);
-      const deadline = Date.now() + timeoutMs;
-      try {
-        return await scanWithRemoteWorker(data, signal, timeoutMs);
-      } catch (error) {
-        // An explicitly configured private daemon is optional free failover.
-        // No malware verdict or client cancellation can enter this path.
-        if (!(error instanceof TRPCError) || error.code !== "SERVICE_UNAVAILABLE" || !process.env.CLAMAV_FALLBACK_HOST?.trim()) throw error;
-        if (signal?.aborted) throw aborted();
-        const remainingMs = deadline - Date.now();
-        if (remainingMs < 25) throw unavailable();
-        return await scanWithClamAv(data, {
-          host: process.env.CLAMAV_FALLBACK_HOST.trim(),
-          port: Number(rawPort),
-          timeoutMs: remainingMs, signal,
-        });
-      }
+    const timeoutMs = boundedInt(process.env.CLAMAV_SCAN_TIMEOUT_MS, 15_000, 1000, 30_000);
+    const started = Date.now();
+    const deadline = started + timeoutMs;
+    const standby = process.env.CLAMAV_FALLBACK_HOST?.trim();
+    const fallback = mode === "clamav" && standby === host ? undefined : standby;
+    // A hanging primary must leave time for an explicitly configured standby.
+    const primaryMs = fallback ? Math.ceil(timeoutMs / 2) : timeoutMs;
+    try {
+      return mode === "remote"
+        ? await scanWithRemoteWorker(data, signal, primaryMs)
+        : await directScan(host!, data, started + primaryMs, signal);
+    } catch (error) {
+      // A positive verdict or cancellation is terminal, including during
+      // backpressure. The standby never gets a new timeout budget.
+      if (!(error instanceof TRPCError) || error.code !== "SERVICE_UNAVAILABLE" || !fallback) throw error;
+      return await directScan(fallback, data, deadline, signal);
     }
-    return await scanWithClamAv(data, {
-    host: host!,
-    port: Number(rawPort),
-    timeoutMs: boundedInt(process.env.CLAMAV_SCAN_TIMEOUT_MS, 15_000, 1000, 30_000),
-    signal,
-    });
   } finally {
     if (userId !== undefined) scanningUsers.delete(userId);
   }

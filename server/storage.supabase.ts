@@ -6,7 +6,7 @@ import { ENV } from "./_core/env";
 import { assertSafeEgress } from "./_core/ssrfGuard";
 import { readBoundedText } from "./_core/httpSafety";
 import { Semaphore } from "./_core/concurrency";
-import { normalizeStorageKey } from "./storage";
+import { normalizeStorageKey, supabaseStorageProject } from "./storage";
 
 export const SUPABASE_STORAGE_MAX_BYTES = 15 * 1024 * 1024;
 export const SUPABASE_STORAGE_TIMEOUT_MS = 30_000;
@@ -15,8 +15,9 @@ const storageSemaphore = new Semaphore(2, 4, 5000);
 type Config = { origin: string; baseUrl: string; bucket: string; secretKey: string };
 
 function configuration(): Config {
+  const { origin, secretKey } = supabaseStorageProject();
   let url: URL;
-  try { url = new URL(ENV.supabaseUrl); }
+  try { url = new URL(origin); }
   catch { throw new Error("Invalid Supabase storage configuration"); }
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
       url.pathname !== "/" || url.port) {
@@ -26,7 +27,6 @@ function configuration(): Config {
   if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(bucket)) throw new Error("Invalid private storage bucket configuration");
   // Modern server-only keys, never publishable/anon/user JWTs. Supporting
   // only this type avoids silently using an end-user credential as a service key.
-  const secretKey = ENV.supabaseSecretKey;
   if (!/^sb_secret_[A-Za-z0-9_-]{20,200}$/.test(secretKey)) {
     throw new Error("Supabase storage requires a server-only secret key");
   }

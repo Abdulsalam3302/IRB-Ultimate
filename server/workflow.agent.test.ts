@@ -42,7 +42,7 @@ vi.mock("./db", () => ({
   getFileUploadById: mocks.getFile,
   getApplicationById: mocks.getDatabaseApplication,
 }));
-vi.mock("./storage", () => ({ storageGet: mocks.storageGet }));
+vi.mock("./storage", () => ({ assertDownloadBinding: vi.fn(), storageGet: mocks.storageGet }));
 import {
   registerIrbAgentRoutes,
   registerMcpJsonRpc,

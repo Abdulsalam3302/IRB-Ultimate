@@ -3,23 +3,44 @@ import { notifyOwner } from "./notification";
 import { adminProcedure, ownerProcedure, publicProcedure, router } from "./trpc";
 import { ENV } from "./env";
 import { invokeLLM } from "./llm";
-import { inspectLlmBudget, reserveLlmCall } from "./budget";
+import { reserveLlmCall } from "./budget";
 import { TRPCError } from "@trpc/server";
+import { verifyPrivateScanner } from "../services/directScanner";
 import { remoteScannerStatus } from "../services/remoteScanner";
 
-function ownerAiDiagnostic(error: unknown) {
-  const message = error instanceof Error ? error.message : "";
-  if (message === "LLM provider unavailable (HTTP 402)") return "Provider billing blocked the request. Check available credit, then retry after one minute.";
-  if (message === "LLM provider unavailable (HTTP 401)") return "The provider refused authentication. Verify the configured key, then retry after one minute.";
-  if (message === "LLM provider unavailable (HTTP 429)") return "The AI provider rate limit was reached. Wait before testing again.";
-  if (error instanceof TRPCError && error.code === "TOO_MANY_REQUESTS") return "Daily AI budget exhausted.";
-  if (process.env.AI_ENABLED === "0") return "AI processing is disabled by the operator.";
-  return "The AI provider check failed. Review the configured model, network and provider status.";
+function ownerAiDiagnostic(error: unknown): "billing" | "authentication" | "rate_limit" | "timeout" | "unavailable" {
+  switch (error instanceof Error ? error.message : "") {
+    case "LLM provider unavailable (HTTP 402)": return "billing";
+    case "LLM provider unavailable (HTTP 401)": return "authentication";
+    case "LLM provider unavailable (HTTP 429)": return "rate_limit";
+    case "LLM request timed out": return "timeout";
+    default: return "unavailable";
+  }
 }
 
-function providerOrigin() {
-  try { return new URL(ENV.llmApiUrl).origin; } catch { return null; }
+async function probeAi(userId: number): Promise<
+  "disabled" | "not_configured" | "budget" | "ok" | "unexpected_reply" | ReturnType<typeof ownerAiDiagnostic>
+> {
+  if (process.env.AI_ENABLED === "0") return "disabled";
+  if (!ENV.llmApiKey?.trim() || !ENV.llmApiUrl?.trim() || !ENV.llmModel?.trim()) return "not_configured";
+  const reservation = await reserveLlmCall(userId).catch(() => null);
+  if (!reservation) return "unavailable";
+  if (!reservation.ok) return "budget";
+  try {
+    const result = await invokeLLM({
+      messages: [{ role: "user", content: "Reply with exactly: OK" }],
+      maxTokens: 16,
+      timeoutMs: 15_000,
+      profile: "fast",
+    });
+    const reply = result.choices?.[0]?.message?.content;
+    return typeof reply === "string" && reply.trim() === "OK" ? "ok" : "unexpected_reply";
+  } catch (error) {
+    return ownerAiDiagnostic(error);
+  }
 }
+
+let currentProbe: ReturnType<typeof probeAi> | undefined;
 
 export const systemRouter = router({
   health: publicProcedure
@@ -32,8 +53,8 @@ export const systemRouter = router({
       ok: true,
     })),
 
-  /** In-process operator snapshot only: no document, credential or upstream probe. */
-  scannerStatus: ownerProcedure.query(() => {
+  /** Report broker counts or direct engine freshness. Never send a file or expose a host. */
+  scannerStatus: ownerProcedure.query(async () => {
     const selected = process.env.UPLOAD_SCANNER_MODE || "clamav";
     const mode = selected === "remote" ? "remote" : selected === "clamav" ? "clamav" : "unsupported";
     const configured = mode === "remote"
@@ -46,57 +67,26 @@ export const systemRouter = router({
       try { counts = remoteScannerStatus(); }
       catch { throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Scanner status is temporarily unavailable." }); }
     }
-    const state = bypassed ? "disabled" : !configured ? "not_configured" : !counts ? "not_monitored"
+    const engines = new Set([mode === "clamav" ? process.env.CLAMAV_HOST?.trim() : undefined,
+      process.env.CLAMAV_FALLBACK_HOST?.trim()].filter((host): host is string => Boolean(host)));
+    const direct = !bypassed && configured && engines.size > 0
+      ? await Promise.all([...engines].map(host => verifyPrivateScanner(host).then(() => true, () => false)))
+      : [];
+    const healthy = direct.filter(Boolean).length;
+    const state = bypassed ? "disabled" : !configured ? "not_configured" : healthy > 0 ? "ready" : !counts ? "unavailable"
       : counts.available > 0 ? "ready"
       : counts.connected > 0 && counts.active === counts.connected ? "busy" : "unavailable";
     return { mode, configured, required, state, checkedAt: new Date().toISOString(),
+      directHealthy: healthy, directChecked: direct.length,
       connected: counts?.connected ?? null, available: counts?.available ?? null, active: counts?.active ?? null } as const;
   }),
 
-  /** Owner-only AI provider probe — does not leak the API key. */
-  aiStatus: ownerProcedure.query(async ({ ctx }) => {
-    const configured = Boolean(ENV.llmApiKey && ENV.llmApiUrl);
-    const budget = await inspectLlmBudget(ctx.user.id).catch(() => null);
-    if (!configured) {
-      return {
-        configured: false,
-        ok: false,
-        provider: ENV.llmProvider,
-        model: ENV.llmModel,
-        baseUrl: providerOrigin(),
-        error: "LLM_API_KEY / LLM_API_URL not set",
-        budget,
-      } as const;
-    }
-    try {
-      const reservation = await reserveLlmCall(ctx.user.id);
-      if (!reservation.ok) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Daily AI budget exhausted." });
-      const result = await invokeLLM({
-        messages: [{ role: "user", content: "Reply with exactly: OK" }],
-        maxTokens: 16,
-      });
-      const content = result.choices?.[0]?.message?.content;
-      const text = typeof content === "string" ? content : "";
-      return {
-        configured: true,
-        ok: text.trim() === "OK",
-        provider: ENV.llmProvider,
-        model: ENV.llmModel,
-        baseUrl: providerOrigin(),
-        sample: text.trim() === "OK" ? "OK" : "",
-        budget,
-      } as const;
-    } catch (err) {
-      return {
-        configured: true,
-        ok: false,
-        provider: ENV.llmProvider,
-        model: ENV.llmModel,
-        baseUrl: providerOrigin(),
-        error: ownerAiDiagnostic(err),
-        budget,
-      } as const;
-    }
+  // A billable check must be an explicit POST. Coalesce simultaneous clicks
+  // and return only fixed diagnostic codes, never a provider response.
+  aiStatus: ownerProcedure.mutation(async ({ ctx }) => {
+    currentProbe ??= probeAi(ctx.user.id).finally(() => { currentProbe = undefined; });
+    const state = await currentProbe;
+    return { state, ok: state === "ok", checkedAt: new Date().toISOString() };
   }),
 
   notifyOwner: adminProcedure

@@ -1,54 +1,45 @@
 #!/usr/bin/env node
-/**
- * Probe the local (or BASE) server's AI provider via owner login + system.aiStatus.
- * Usage: PORT=3010 node scripts/check-ai.mjs
- * Env: OWNER_EMAIL / OWNER_PASSWORD (explicit isolated test credentials)
- */
-const PORT = process.env.PORT ?? "3010";
-const BASE = process.env.BASE_URL ?? `http://127.0.0.1:${PORT}`;
-if (!["localhost", "127.0.0.1"].includes(new URL(BASE).hostname)) throw new Error("AI probe is restricted to a controlled loopback test server.");
-const email = process.env.OWNER_EMAIL;
-const password = process.env.OWNER_PASSWORD;
-if (!email || !password) throw new Error("Explicit isolated test credentials are required.");
+// One explicit, potentially billable check against an isolated loopback server.
+// Provide disposable OWNER_EMAIL and OWNER_PASSWORD only to this process.
+const states = new Set(["disabled", "not_configured", "billing", "authentication",
+  "rate_limit", "budget", "timeout", "unexpected_reply", "unavailable"]);
 
-const jar = new Map();
-function cookieHeader() {
-  return Array.from(jar.entries()).map(([k, v]) => `${k}=${v}`).join("; ");
-}
-
-async function request(path, opts = {}) {
-  const res = await fetch(`${BASE}${path}`, {
-    ...opts,
-    headers: {
-      "content-type": "application/json",
-      ...(jar.size ? { cookie: cookieHeader() } : {}),
-      ...(opts.headers || {}),
-    },
-  });
-  for (const sc of res.headers.getSetCookie?.() ?? []) {
-    const [pair] = sc.split(";");
-    const idx = pair.indexOf("=");
-    jar.set(pair.slice(0, idx).trim(), pair.slice(idx + 1).trim());
+async function check() {
+  const url = new URL(process.env.BASE_URL ?? `http://127.0.0.1:${process.env.PORT ?? "3010"}`);
+  if (!["http:", "https:"].includes(url.protocol) ||
+      !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
+      url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error();
   }
-  return res;
+  const { OWNER_EMAIL: email, OWNER_PASSWORD: password } = process.env;
+  if (!email || !password) throw new Error();
+  const post = (path, data, cookie) => fetch(url.origin + path, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(25_000),
+    headers: { "content-type": "application/json", origin: url.origin, ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify(data),
+  });
+  const login = await post("/api/auth/login", { email, password });
+  await login.body?.cancel();
+  const session = login.headers.getSetCookie().find(value => value.startsWith("app_session_id="))?.split(";")[0];
+  if (!login.ok || !session) throw new Error();
+  const response = await post("/api/trpc/system.aiStatus", { json: null }, session);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error();
+  }
+  const data = (await response.json())?.result?.data?.json;
+  if (data?.ok === true && data.state === "ok") return "AI_OK";
+  if (data?.ok === false && states.has(data.state)) return "AI_" + data.state.toUpperCase();
+  throw new Error();
 }
 
-const login = await request("/api/auth/login", {
-  method: "POST",
-  body: JSON.stringify({ email, password }),
-});
-if (!login.ok) {
-  console.error("LOGIN_FAIL", login.status, await login.text());
-  process.exit(1);
+try {
+  const result = await check();
+  console.log(result);
+  process.exitCode = result === "AI_OK" ? 0 : 2;
+} catch {
+  console.error("AI_CHECK_UNAVAILABLE. Check the loopback URL, isolated owner login and server availability.");
+  process.exitCode = 1;
 }
-
-const statusRes = await request("/api/trpc/system.aiStatus");
-const body = await statusRes.json();
-const data = body?.result?.data?.json ?? body?.error?.json ?? body;
-console.log(JSON.stringify(data, null, 2));
-if (data?.ok) {
-  console.log("\nAI_OK");
-  process.exit(0);
-}
-console.log("\nAI_NOT_OK — top up LLM credits or set a working LLM_API_KEY on the host.");
-process.exit(2);

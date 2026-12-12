@@ -1,6 +1,6 @@
 # IRB Saudi Arabia 2.7.0 · Review candidate
 
-[Public site](https://irb-sa.org) · [Review guide, registration checklist and release steps](docs/release-2.7.0.md) · [Previous release](docs/release-2.6.md)
+[Public site](https://irb-sa.org) · [Linux pilot and storage migration](infra/vps/README.md) · [Review guide, registration checklist and release steps](docs/release-2.7.0.md) · [Previous release](docs/release-2.6.md)
 
 IRB Saudi Arabia (repository: IRB Ultimate) is a bilingual Arabic/English research ethics workflow platform being prepared for a controlled Saudi Arabia pilot. It supports protocol drafting, advisory AI checks, qualified human committee review, decision records, and public verification of eligible decisions.
 

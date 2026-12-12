@@ -77,6 +77,7 @@ type Fixture = {
   allowUnready?: boolean;
   renderUrl?: string;
   publicUrl?: string;
+  target?: string;
 };
 
 function runStep(name: string, input: Fixture, source = workflow) {
@@ -95,6 +96,7 @@ function runStep(name: string, input: Fixture, source = workflow) {
     encoding: "utf8", timeout: 15_000,
     env: { PATH: process.env.PATH, FIXTURE_DIR: path, VERIFIED_SHA: sha,
       RENDER_API_KEY: "synthetic-test-key", RENDER_SERVICE_ID: "srv-fixture",
+      DEPLOY_TARGET: input.target ?? "",
       RENDER_URL: input.renderUrl ?? "https://fixture.invalid", PUBLIC_URL: input.publicUrl ?? "https://public.invalid",
       GITHUB_STEP_SUMMARY: join(path, "summary.md"), GITHUB_OUTPUT: join(path, "outputs"),
       RECEIPT_CODE: input.receiptCode ?? "201",
@@ -185,6 +187,25 @@ describe("production readiness monitoring", () => {
       expect(result.calls).toBe("");
     }
   );
+
+  it("checks the VPS alone and rejects the previous host after cutover", () => {
+    expect(workflow).toContain("(vars.IRB_DEPLOY_TARGET == '' || vars.IRB_DEPLOY_TARGET == 'render-vercel') &&");
+    const vps = { target: "vps", renderUrl: "", health: { ok: true, host: "vps", version: sha } };
+    const result = runStep(monitorStep, vps, monitorWorkflow);
+    expect(result.status, result.output).toBe(0);
+    expect(result.calls.trim().split("\n")).toEqual(["GET https://public.invalid/api/health",
+      "GET https://public.invalid/api/ready", "GET https://public.invalid/api/uploads/ready"]);
+    for (const host of ["render", "unknown"]) {
+      const failure = runStep(monitorStep, { ...vps, health: { ...vps.health, host, diagnostic: "secret-info" } }, monitorWorkflow);
+      expect(failure.status).toBe(1);
+      expect(failure.output + failure.report).not.toContain("secret-info");
+    }
+    for (const overrides of [{ target: "unknown" }, { publicUrl: "" }, { publicUrl: "http://invalid" }]) {
+      const bad = runStep(monitorStep, { ...vps, ...overrides }, monitorWorkflow);
+      expect(bad.status).toBe(1);
+      expect(bad.calls).toBe("");
+    }
+  });
 
   it("passes only when all four endpoints return HTTP 200 and their valid JSON contracts", () => {
     const result = runStep(monitorStep, {}, monitorWorkflow);

@@ -38,11 +38,19 @@ export default function AdminObservability() {
     enabled: isOwner,
     refetchInterval: 60_000,
   });
-  const { data: aiStatus, refetch: refetchAi } = trpc.system.aiStatus.useQuery(undefined, {
-    enabled: isOwner,
-    staleTime: 30_000,
-    retry: false,
-  });
+  const ai = trpc.system.aiStatus.useMutation({ retry: false, networkMode: "always" });
+  const aiMessages = {
+    disabled: isAr ? "الذكاء الاصطناعي معطّل في الإعدادات. لم يُستهلك أي طلب." : "AI is disabled in settings. No request was charged.",
+    not_configured: isAr ? "أكمل إعداد اتصال النموذج أولاً." : "Complete the model connection settings before testing.",
+    ok: isAr ? "وصل الرد المتوقع على طلب الاختبار." : "The test returned the expected reply.",
+    billing: isAr ? "تعذّر الطلب بسبب الفوترة. تحقّق من الرصيد وأعد المحاولة بعد دقيقة." : "Billing blocked the request. Check available credit and retry after one minute.",
+    authentication: isAr ? "تعذّر توثيق الاتصال. راجع مفتاح الخدمة وأعد المحاولة بعد دقيقة." : "Authentication failed. Check the service key and retry after one minute.",
+    rate_limit: isAr ? "تجاوزت الخدمة حد الطلبات المؤقت. انتظر قليلاً قبل إعادة الفحص." : "The service rate limit was reached. Wait before testing again.",
+    budget: isAr ? "نفدت الحصة اليومية. تتجدد عند منتصف الليل بالتوقيت العالمي." : "The daily allowance is exhausted. It resets at midnight UTC.",
+    timeout: isAr ? "انتهت مهلة الاختبار. راجع الاتصال قبل إعادة المحاولة." : "The test timed out. Check connectivity before retrying.",
+    unexpected_reply: isAr ? "وصل رد غير متوقع. راجع إعدادات النموذج." : "The test returned an unexpected reply. Check model settings.",
+    unavailable: isAr ? "تعذر تأكيد التوفر. راجع الاتصال والإعدادات ثم أعد المحاولة." : "Availability could not be confirmed. Check the connection and settings before retrying.",
+  };
   const { data: scannerStatus, error: scannerError, isLoading: scannerLoading, isFetching: scannerFetching, refetch: refetchScanner } = trpc.system.scannerStatus.useQuery(undefined, {
     enabled: isOwner && isAdmin,
     refetchInterval: 60_000,
@@ -53,7 +61,6 @@ export default function AdminObservability() {
     busy: isAr ? "جميع الماسحات المتصلة مشغولة حالياً. أعد المحاولة بعد قليل." : "All connected scanners are busy. Retry shortly.",
     unavailable: isAr ? "لا يوجد ماسح جاهز حالياً. تظل عمليات الرفع التي تتطلب الفحص موقوفة بأمان." : "No scanner is ready. Uploads requiring scanning are safely paused.",
     not_configured: isAr ? "اتصال الماسح غير مُهيأ." : "The scanner connection is not configured.",
-    not_monitored: isAr ? "مراقبة العمال البعيدين غير نشطة في هذا الوضع. لم تُفحص سلامة المحرك هنا." : "Remote worker monitoring is inactive in this mode. Engine health was not probed here.",
     disabled: isAr ? "الفحص معطل وفق الإعداد الحالي. لا تُعد الاتصالات دليلاً على فحص الملفات." : "Scanning is disabled by the current policy. Worker connections do not establish that uploads are scanned.",
   };
 
@@ -147,7 +154,7 @@ export default function AdminObservability() {
             <CardTitle className="flex items-center gap-2 text-base">
               <Shield className="h-4 w-4" /> {isAr ? "حالة فحص الملفات" : "Upload scanner status"}
             </CardTitle>
-            <CardDescription>{isAr ? "حالة اتصالات الماسحات الحالية — تُحدّث كل دقيقة." : "Current scanner connections, refreshed every minute."}</CardDescription>
+            <CardDescription>{isAr ? "تُحدّث حالة محركات الفحص كل دقيقة." : "Scanner health refreshes every minute."}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3 text-sm" aria-live="polite">
             {scannerError ? (
@@ -161,11 +168,17 @@ export default function AdminObservability() {
                   {isAr ? "الاتصال مُهيأ: " : "Connection configured: "}{scannerStatus.configured ? (isAr ? "نعم" : "Yes") : (isAr ? "لا" : "No")}
                   {" · "}{isAr ? "الفحص إلزامي: " : "Scanning required: "}{scannerStatus.required ? (isAr ? "نعم" : "Yes") : (isAr ? "لا" : "No")}
                 </p>
-                <div className="grid gap-3 sm:grid-cols-3">
+                {scannerStatus.directChecked > 0 && (
+                  <p className={scannerStatus.directHealthy < scannerStatus.directChecked ? "text-amber-700 dark:text-amber-300" : ""}>
+                    {isAr ? "محركات الفحص المحلية السليمة والمحدّثة" : "Healthy local scanners with current signatures"}
+                    {" "}{scannerStatus.directHealthy} / {scannerStatus.directChecked}
+                  </p>
+                )}
+                {scannerStatus.mode === "remote" && <div className="grid gap-3 sm:grid-cols-3">
                   <MetricCard icon={Activity} label={isAr ? "متصلة" : "Connected"} value={scannerStatus.connected ?? "—"} />
                   <MetricCard icon={Shield} label={isAr ? "جاهزة" : "Available"} value={scannerStatus.available ?? "—"} />
                   <MetricCard icon={Clock} label={isAr ? "فحوص نشطة" : "Active scans"} value={scannerStatus.active ?? "—"} />
-                </div>
+                </div>}
                 <p className="text-xs text-muted-foreground">{isAr ? "وقت التحقق: " : "Checked: "}<time dateTime={scannerStatus.checkedAt}>{new Date(scannerStatus.checkedAt).toLocaleString(isAr ? "ar-SA" : "en-GB")}</time></p>
                 <p className="text-xs text-muted-foreground">{isAr ? "يعرض هذا الفحص الحالة الحالية فقط، ولا يحدد سبب الانقطاع أو يضمن توافر الجهاز المضيف." : "This snapshot does not identify outage causes or guarantee host availability."}</p>
               </>
@@ -176,57 +189,35 @@ export default function AdminObservability() {
           </CardContent>
         </Card>
 
-        <Card className={aiStatus?.ok ? "border-emerald-500/40" : "border-amber-500/40"}>
+        <Card className={ai.isIdle || ai.isPending ? "" : ai.data?.ok ? "border-emerald-500/40" : "border-amber-500/40"}>
           <CardHeader className="pb-2">
             <CardTitle className="flex items-center gap-2 text-base">
-              <Bot className="h-4 w-4" />
-              {isAr ? "حالة الذكاء الاصطناعي" : "AI generation status"}
+              <Bot className="h-4 w-4" /> {isAr ? "فحص اتصال الذكاء الاصطناعي" : "AI connection check"}
             </CardTitle>
             <CardDescription>
               {isAr
-                ? "فحص مباشر لمزوّد النموذج (Stage 1/2، التحسين، السرب)"
-                : "Live probe of the LLM provider (Stage 1/2, enhance, swarm)"}
+                ? "كل فحص يرسل طلب اختبار واحداً قد يُحتسب ضمن التكلفة والحصة اليومية. لا تُرسل بيانات الطلبات البحثية."
+                : "Each check can use one billable request from the daily allowance. It sends no application data."}
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-2 text-sm">
-            {!aiStatus ? (
-              <p className="text-muted-foreground flex items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                {isAr ? "جارٍ الفحص…" : "Checking…"}
-              </p>
-            ) : (
-              <>
-                <p className={aiStatus.ok ? "text-emerald-700 dark:text-emerald-400 font-medium" : "text-amber-700 dark:text-amber-400 font-medium"}>
-                  {aiStatus.ok
-                    ? (isAr ? "يعمل — جاهز للتوليد" : "OK — generation ready")
-                    : (isAr ? "غير متاح" : "Unavailable")}
-                </p>
-                <p className="font-mono text-[12px] text-muted-foreground">
-                  {[aiStatus.provider, aiStatus.model, aiStatus.baseUrl].filter(Boolean).join(" · ") || "—"}
-                </p>
-                {"error" in aiStatus && aiStatus.error && (
-                  <p className="text-destructive text-[13px]">{aiStatus.error}</p>
-                )}
-                {"sample" in aiStatus && aiStatus.sample && (
-                  <p className="font-mono text-[11px] text-muted-foreground">sample: {aiStatus.sample}</p>
-                )}
-                {aiStatus.budget && (
-                  <p className="text-muted-foreground text-[12px]">
-                    {isAr ? "ميزانية اليوم:" : "Today's budget:"}{" "}
-                    {aiStatus.budget.userUsed}/{aiStatus.budget.userLimit} (you) ·{" "}
-                    {aiStatus.budget.globalUsed}/{aiStatus.budget.globalLimit} (global)
-                  </p>
-                )}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="mt-1"
-                  onClick={() => { void refetchAi(); }}
-                >
-                  {isAr ? "إعادة الفحص" : "Re-probe"}
-                </Button>
-              </>
-            )}
+          <CardContent className="space-y-3 text-sm">
+            <div role="status" aria-live="polite" className="space-y-1">
+              {ai.isIdle ? (isAr ? "لم يُجرَ فحص في هذه الصفحة بعد." : "No check has run on this page yet.")
+                : ai.isPending ? (isAr ? "جارٍ التحقق من الاتصال…" : "Checking the connection…")
+                : ai.isError ? aiMessages.unavailable
+                : aiMessages[ai.data.state] ?? aiMessages.unavailable}
+              {ai.isSuccess && ai.data.checkedAt && <p className="text-xs text-muted-foreground">
+                {isAr ? "آخر فحص " : "Last checked "}
+                <time dateTime={ai.data.checkedAt}>{new Date(ai.data.checkedAt).toLocaleString(isAr ? "ar-SA" : "en-GB")}</time>
+              </p>}
+            </div>
+            <Button variant="outline" size="sm" disabled={ai.isPending}
+              onClick={() => { if (!ai.isPending) ai.mutate(); }}>
+              {ai.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />}
+              {ai.isPending ? (isAr ? "جارٍ الفحص…" : "Checking…")
+                : ai.isIdle ? (isAr ? "فحص الاتصال" : "Run one check")
+                : (isAr ? "إعادة الفحص" : "Check again")}
+            </Button>
           </CardContent>
         </Card>
 

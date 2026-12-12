@@ -21,6 +21,7 @@ jobs:
       - name: Probe backend and public proxy
         id: probe
         env:
+          DEPLOY_TARGET: ${{ vars.IRB_DEPLOY_TARGET }}
           RENDER_URL: ${{ vars.RENDER_URL }}
           PUBLIC_URL: ${{ vars.PUBLIC_SITE_URL }}
         run: |
@@ -32,7 +33,22 @@ jobs:
             printf '%b' "$report" > /tmp/report.md
             echo "failures=$failures" >> "$GITHUB_OUTPUT"
           }
-          if [ -z "$RENDER_URL" ] || [ -z "$PUBLIC_URL" ]; then
+          case "${DEPLOY_TARGET:-render-vercel}" in
+            vps)
+              if [[ ! "$PUBLIC_URL" =~ ^https://[a-zA-Z0-9.-]+$ ]]; then
+                failures=1
+                report+='| Configuration | — | — | fail — Set PUBLIC_SITE_URL to the HTTPS origin. |\n'
+                write_report
+                exit 1
+              fi ;;
+            render-vercel) ;;
+            *)
+              failures=1
+              report+='| Configuration | — | — | fail — Unknown IRB_DEPLOY_TARGET. |\n'
+              write_report
+              exit 1 ;;
+          esac
+          if [ "${DEPLOY_TARGET:-}" != vps ] && { [ -z "$RENDER_URL" ] || [ -z "$PUBLIC_URL" ]; }; then
             failures=1
             report+='| Configuration | — | — | fail — Set both RENDER_URL and PUBLIC_SITE_URL repository variables. No endpoint requests were made. |\n'
             echo '::error::Set RENDER_URL and PUBLIC_SITE_URL repository variables.'
@@ -53,18 +69,21 @@ jobs:
               [ "$code" = 000 ] || break
               sleep 5
             done
-            body=$(head -c 300 /tmp/body.json 2>/dev/null | tr -d '\n|' || true)
+            # Never publish response bodies or transport errors in a public issue.
+            body=""
             ok=fail
             if [ "$code" = 200 ]; then
               if [ "$expect" = uploads ]; then
                 jq -e '. == {"ready":true}' /tmp/body.json >/dev/null 2>&1 && ok=pass
+              elif [ "$expect" = vps ]; then
+                jq -e '.ok == true and .host == "vps" and (.version | test("^[0-9a-f]{40}$"))' /tmp/body.json >/dev/null 2>&1 && ok=pass
               elif [ "$expect" = ready ]; then
                 jq -e '.ok == true and (.appVersion | type == "string")' /tmp/body.json >/dev/null 2>&1 && ok=pass
               else
                 jq -e '.ok == true' /tmp/body.json >/dev/null 2>&1 && ok=pass
               fi
             fi
-            [ "$code" = 000 ] && body="no response ($(head -c 120 /tmp/curl.err | tr -d '\n|'))"
+            [ "$code" = 000 ] && body="no response"
             if [ "$expect" = uploads ]; then
               body="Upload dependencies available"
               if [ "$ok" != pass ]; then
@@ -75,8 +94,12 @@ jobs:
             report+="| \`$url\` | $code | $time | $ok ${body:+— $body} |\n"
             [ "$ok" = pass ] || failures=$((failures + 1))
           }
-          probe "$RENDER_URL/api/health" health
-          probe "$RENDER_URL/api/ready" ready
+          if [ "${DEPLOY_TARGET:-}" = vps ]; then
+            probe "$PUBLIC_URL/api/health" vps
+          else
+            probe "$RENDER_URL/api/health" health
+            probe "$RENDER_URL/api/ready" ready
+          fi
           probe "$PUBLIC_URL/api/ready" ready
           probe "$PUBLIC_URL/api/uploads/ready" uploads
           write_report
@@ -89,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
           title="Production readiness failing"
-          body="$(printf 'Automated monitor run: %s\n\n' "$RUN_URL"; cat /tmp/report.md; printf '\n\nTriage: Render logs show `[migrate]`/`[ready]` lines with a safe driver code (e.g. `code=ECONNREFUSED`, `hint=database_quota_exhausted`). See docs/operations-runbook.md.\n')"
+          body="$(printf 'Automated monitor run: %s\n\n' "$RUN_URL"; cat /tmp/report.md; printf '\n\nTriage: Application logs show `[migrate]`/`[ready]` lines with a safe driver code (e.g. `code=ECONNREFUSED`, `hint=database_quota_exhausted`). See docs/operations-runbook.md.\n')"
           number=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
           # One issue per outage; later runs refresh its body instead of adding noisy comments.
           if [ -n "$number" ]; then gh issue edit "$number" -R "$GITHUB_REPOSITORY" --body "$body"

@@ -1,3 +1,4 @@
+import { governanceRouter, seniorProcedure, appointmentInput, appoint, permitRevision, qualified, canReviewAppeal, assignedReviews } from "./services/governance";
 import { canEditApplication, type ApplicationEditState } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
 import { randomBytes } from "node:crypto";
@@ -14,7 +15,7 @@ import { TRPCError } from "@trpc/server";
 import * as db from "./db";
 import { runStage1AiReview, runStage2AiReview, aiAutoCompleteFields, aiResolveField, aiFixAllComments, calculateSampleSize, aiEnhanceStage1Fields } from "./aiReview";
 import { runSwarmPanel, SWARM_LLM_CALLS_PER_RUN } from "./aiSwarmReview";
-import { generateAndStoreCertificatePdf } from "./certificateV2";
+import { generateAndStoreCertificatePdf, hasDecisionProvenance } from "./certificateV2";
 import { generateRetractionCertificatePdf } from "./retractionCertificate";
 import { notifyOwner } from "./_core/notification";
 import { runApplicationStageReview } from "./services/applicationStageReview";
@@ -30,30 +31,29 @@ import { scanUploadedFile } from "./services/uploadScanner";
 import { assertUploadArchiveSafe } from "./services/uploadArchiveGuard";
 import * as emailService from "./emailService";
 import { searchLiterature } from "./literature";
-import {
-  classifyUa,
-  requestIpHash,
-  resolveCoarseGeo,
-  stripPath,
-} from "./_core/analyticsGeo";
+import { classifyUa, resolveCoarseGeo } from "./_core/analyticsGeo";
+import { analyticsPath } from "@shared/publicPaths";
+import { auditPage, exportReport, intakeMetrics, operationsQueue, performanceReport } from "./services/oversight";
 import { CERT_DOWNLOAD_TTL_SEC } from "@shared/const";
 
 
 // ─── Shared access helpers ──────────────────────────────────────────────────
-// Returns the application if the caller may view it (owner, admin, or
-// committee member assigned to this specific application). Throws 404 if
-// the app is missing and 403 otherwise. Centralised so committee member
-// access cannot accidentally degrade to "any committee member sees any app".
-async function loadApplicationForViewer(ctx: { user: { id: number; role: string; authLevel?: string } }, applicationId: number) {
+// One viewer policy for protocols and attached files. A vote or an unexpired
+// assignment cannot carry access into an appeal or a reopened draft.
+export async function loadApplicationForViewer(ctx: { user: { id: number; role: string; authLevel?: string } }, applicationId: number) {
   const app = await db.getApplicationById(applicationId);
   if (!app) throw new TRPCError({ code: "NOT_FOUND", message: "Application not found" });
   if (app.applicantId === ctx.user.id) return app;
   assertStaffMfa(ctx.user);
   if (ctx.user.role === "admin") return app;
   const member = await db.getCommitteeMemberByUserId(ctx.user.id);
-  if (member?.isActive && member.appointedAt && member.qualificationReference) {
-    const reviews = await db.getReviewsByApplication(applicationId);
-    if (reviews.some(r => r.committeeMemberId === member.id && r.status !== "expired" && r.expiresAt.getTime() > Date.now())) return app;
+  if (member && qualified(member) && app.submittedAt) {
+    if (["under_review","pending_admin"].includes(app.status)) {
+      if (member.isSenior) return app;
+      const reviews = await db.getReviewsByApplication(applicationId);
+      if (reviews.some(r => r.committeeMemberId === member.id && r.status !== "expired" && r.expiresAt.getTime() > Date.now())) return app;
+    } else if (member.isSenior && ["rejected", "permanently_rejected"].includes(app.status)
+        && await canReviewAppeal(ctx.user.id, applicationId)) return app;
   }
   throw new TRPCError({ code: "FORBIDDEN" });
 }
@@ -1038,7 +1038,7 @@ const verifyRouter = router({
       // verify.certificateDownload for a short-lived URL on demand.
       const app = await db.getApplicationByIrbNumber(input.irbNumber.trim().toUpperCase());
       if (!app) return { found: false as const };
-      if (app.status === "hidden" || !app.humanDecisionAt || !app.humanDecisionByUserId) return { found: false as const };
+      if (!hasDecisionProvenance(app)) return { found: false as const };
 
       if (app.status === "retracted") {
         return {
@@ -1050,10 +1050,9 @@ const verifyRouter = router({
           piInstitution: app.piInstitution,
           approvedAt: app.approvedAt,
           retractedAt: app.retractedAt,
-          // Reason is shown — it's the whole point of the public retraction
-          // notice — but we cap its length to defeat exfil-via-reason vectors.
+          // Keep the withdrawal reason inside the authenticated record.
           retractionReason: "Approval has been withdrawn. Contact the responsible committee for details.",
-          hasRetractionCertificate: Boolean(app.retractionCertificateUrl),
+          hasRetractionCertificate: Boolean(app.retractedAt && app.irbNumber),
         };
       }
 
@@ -1069,7 +1068,7 @@ const verifyRouter = router({
         principalInvestigator: app.principalInvestigator,
         piInstitution: app.piInstitution,
         approvedAt: app.approvedAt,
-        hasCertificate: Boolean(app.certificateUrl),
+        hasCertificate: Boolean(app.irbNumber),
       };
     }),
 
@@ -1081,18 +1080,14 @@ const verifyRouter = router({
     }))
     .mutation(async ({ input }) => {
       const app = await db.getApplicationByIrbNumber(input.irbNumber.trim().toUpperCase());
-      if (!app || app.status === "hidden" || !app.humanDecisionAt || !app.humanDecisionByUserId) {
+      if (!app || !hasDecisionProvenance(app)) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Certificate not found" });
       }
-      const stored =
-        input.kind === "retraction"
-          ? app.status === "retracted"
-            ? app.retractionCertificateUrl
-            : null
-          : app.status === "approved"
-            ? app.certificateUrl
-            : null;
-      if (!stored || !app.irbNumber) {
+      // Public copies are always redacted and regenerated from the current decision.
+      const available = input.kind === "retraction"
+        ? app.status === "retracted" && app.retractedAt
+        : app.status === "approved";
+      if (!available || !app.irbNumber) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Certificate not available" });
       }
       return { url: `/api/export/public-certificate/${encodeURIComponent(app.irbNumber)}`, expiresInSec: CERT_DOWNLOAD_TTL_SEC };
@@ -1154,31 +1149,21 @@ const supportRouter = router({
 const reviewRouter = router({
   myPendingReviews: staffProcedure.query(async ({ ctx }) => {
     const member = await db.getCommitteeMemberByUserId(ctx.user.id);
-    if (!member?.isActive || !member.appointedAt || !member.qualificationReference) return [];
-    // Only live assignments; the background sweep renews or reassigns lapsed ones.
-    const reviews = await db.getPendingReviewsByMember(member.id);
-    const enriched = await Promise.all(reviews.map(async (r) => {
-      const app = await db.getApplicationById(r.applicationId);
-      return { ...r, application: app };
-    }));
-    return enriched;
+    if (!member || !qualified(member)) return [];
+    return assignedReviews(member, true);
   }),
 
   myAllReviews: staffProcedure.query(async ({ ctx }) => {
     const member = await db.getCommitteeMemberByUserId(ctx.user.id);
-    if (!member?.isActive || !member.appointedAt || !member.qualificationReference) return [];
-    const reviews = (await db.getReviewsByCommitteeMember(member.id)).filter(r => r.status !== "expired" && r.expiresAt.getTime() > Date.now());
-    const enriched = await Promise.all(reviews.map(async (r) => {
-      const app = await db.getApplicationById(r.applicationId);
-      return { ...r, application: app };
-    }));
-    return enriched;
+    if (!member || !qualified(member)) return [];
+    return assignedReviews(member, false);
   }),
 
   getByApplication: protectedProcedure
     .input(z.object({ applicationId: z.number().int().positive() }))
     .query(async ({ ctx, input }) => {
-      await loadApplicationForViewer(ctx, input.applicationId);
+      const app = await loadApplicationForViewer(ctx, input.applicationId);
+      if (app.applicantId === ctx.user.id) return [];
       const reviews = await db.getReviewsByApplication(input.applicationId);
       // Single fetch of committee members + users to avoid the N+1 that
       // bites the admin dashboard on large review lists.
@@ -1205,12 +1190,13 @@ const reviewRouter = router({
     .input(z.object({
       reviewId: z.number().int().positive(),
       decision: z.enum(["approved", "rejected"]),
-      comments: z.string().max(20_000).optional(),
+      comments: z.string().trim().min(10).max(4000),
+      independent: z.literal(true),
     }))
     .mutation(async ({ ctx, input }) => {
       const result = await db.recordHumanReview({ ...input, userId: ctx.user.id });
       try {
-        await emailService.notifyReviewReceived(result.applicantId, result.applicationId, input.decision, result.approvals, result.approvals + result.rejections);
+        await emailService.notifyReviewReceived(result.applicantId, result.applicationId);
       } catch { /* Review is durable; notifications are best effort. */ }
       return { success: true, approvals: result.approvals, rejections: result.rejections };
 
@@ -1234,88 +1220,40 @@ async function storeDecisionCertificate(app: Awaited<ReturnType<typeof db.finali
       await emailService.notifyAdminApproved(app.applicantId, app.id, app.irbNumber);
       if (certificateUrl) await emailService.notifyCertificateIssued(app.applicantId, app.id, app.irbNumber);
     } else {
-      await emailService.notifyAdminRejected(app.applicantId, app.id, app.rejectionReason || "Committee rejected the application", app.submissionCount < 2);
+      await emailService.notifyAdminRejected(app.applicantId, app.id);
     }
   } catch { /* Decision is durable; notifications are best effort. */ }
   return { success: true, irbNumber: app.irbNumber, certificateUrl, certificatePending: !certificateUrl };
 }
 
 const adminRouter = router({
-  allApplications: adminProcedure.query(async () => {
-    const apps = await db.getAllApplications();
-    const enriched = await Promise.all(apps.map(async (app) => {
-      const applicant = await db.getUserById(app.applicantId);
-      return { ...app, applicantName: applicant?.name, applicantEmail: applicant?.email };
-    }));
-    return enriched;
-  }),
+  allApplications: adminProcedure.query(() => db.getAdminApplicationList()),
 
   stats: adminProcedure.query(async () => {
     return db.getApplicationStats();
   }),
 
-  // Compatibility entry point with the same human authority gates as finalDecision.
-  directApproval: adminProcedure
-    .input(z.object({
-      applicationId: z.number().int().positive(),
-      notes: z.string().max(2000).optional(),
-      // SA-10: typed-confirmation defeats CSRF / mis-click. The client must
-      // echo back the exact string `APPROVE-<applicationId>`. A
-      // CSRF-induced auto-submit can't guess the right value, and a
-      // typo'd click can't accidentally mint an IRB number.
-      confirm: z.string().max(20_000),
-    }))
-    .mutation(async ({ ctx, input }) => {
-      if (input.confirm !== `APPROVE-${input.applicationId}`) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Confirmation token missing or incorrect",
-        });
-      }
-      const approved = await db.finalizeApplicationDecision({ applicationId: input.applicationId, actorUserId: ctx.user.id, decision: "approved", notes: input.notes, direct: true });
-      return storeDecisionCertificate(approved);
-
-    }),
-
-  finalDecision: adminProcedure
-    .input(z.object({
-      applicationId: z.number().int().positive(),
-      decision: z.enum(["approved", "rejected"]),
-      notes: z.string().max(20000).optional(),
-      // SA-10 (parity with directApproval): the client must echo back
-      // `DECIDE-<applicationId>`. A CSRF-induced auto-submit or a stray
-      // click can't mint an IRB number or reject a study by accident.
-      confirm: z.string().max(20_000),
-    }))
-    .mutation(async ({ ctx, input }) => {
-      if (input.confirm !== `DECIDE-${input.applicationId}`) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Confirmation token missing or incorrect",
-        });
-      }
-      const decided = await db.finalizeApplicationDecision({ applicationId: input.applicationId, actorUserId: ctx.user.id, decision: input.decision, notes: input.notes });
-      return storeDecisionCertificate(decided);
-
-    }),
+  finalDecision: seniorProcedure.input(z.object({
+    applicationId:z.number().int().positive(), round:z.number().int().positive(),
+    decision:z.enum(["approved","rejected"]), notes:z.string().trim().min(20).max(4000),
+    minutesReference:z.string().trim().min(5).max(200), independent:z.literal(true),
+    assessedCategory:z.enum(["full_board","expedited","exempt"]), confirm:z.string().max(64)
+  }).strict()).mutation(async({ctx,input})=>{
+    if(input.confirm!==`DECIDE-${input.applicationId}`)throw new TRPCError({code:"BAD_REQUEST",message:"Confirmation does not match the application."});
+    const decided=await db.finalizeApplicationDecision({...input,actorUserId:ctx.user.id});
+    return storeDecisionCertificate(decided);
+  }),
 
   // Retract an approved application (generates red/white retraction PDF)
   retractApplication: adminProcedure
     .input(z.object({
       applicationId: z.number().int().positive(),
       reason: z.string().trim().min(10).max(2000),
+      minutesReference: z.string().trim().min(5).max(200),
+      independent: z.literal(true),
     }))
     .mutation(async ({ ctx, input }) => {
-      const app = await db.getApplicationById(input.applicationId);
-      if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-      if (app.status !== "approved") {
-        throw new TRPCError({ code: "BAD_REQUEST", message: "Only approved applications can be retracted" });
-      }
-
-      const changed = await db.transitionApplicationStatus(input.applicationId, ["approved"], {
-        status: "retracted", retractionReason: input.reason, retractedAt: new Date(), retractionCertificateUrl: null,
-      });
-      if (!changed) throw new TRPCError({ code: "CONFLICT", message: "Application decision changed. Refresh and try again." });
+      const app = await db.retractApprovedStudy({...input,actorUserId:ctx.user.id});
       const applicant = await db.getUserById(app.applicantId);
       let retractionUrl = "";
       try {
@@ -1325,13 +1263,6 @@ const adminRouter = router({
       } catch (e) {
         console.error("Retraction certificate generation failed:", safeLogError(e));
       }
-
-      await db.addAuditLog({
-        applicationId: input.applicationId,
-        userId: ctx.user.id,
-        action: "admin_retracted",
-        details: `Retraction reason: ${input.reason}`,
-      });
 
       try {
         await emailService.notifyApplicationRetracted(app.applicantId, input.applicationId, input.reason, app.irbNumber || "");
@@ -1344,23 +1275,12 @@ const adminRouter = router({
   hideApplication: adminProcedure
     .input(z.object({
       applicationId: z.number().int().positive(),
-      reason: z.string().max(20_000).optional(),
+      reason: z.string().trim().min(10).max(2000),
     }))
     .mutation(async ({ ctx, input }) => {
       const app = await db.getApplicationById(input.applicationId);
-      if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-
-      await db.updateApplication(input.applicationId, {
-        status: "hidden",
-        adminNotes: input.reason || "Hidden by admin",
-      });
-
-      await db.addAuditLog({
-        applicationId: input.applicationId,
-        userId: ctx.user.id,
-        action: "admin_hidden",
-        details: input.reason || "Application hidden by admin",
-      });
+      if (!app) throw new TRPCError({code:"NOT_FOUND"});
+      await db.archiveApplication(input.applicationId, ctx.user.id, input.reason, "admin_hidden");
 
       try {
         await emailService.notifyApplicationHidden(app.applicantId, input.applicationId, input.reason || "Hidden by admin");
@@ -1373,24 +1293,12 @@ const adminRouter = router({
   deleteApplication: adminProcedure
     .input(z.object({
       applicationId: z.number().int().positive(),
-      reason: z.string().max(20_000).optional(),
+      reason: z.string().trim().min(10).max(2000),
     }))
     .mutation(async ({ ctx, input }) => {
       const app = await db.getApplicationById(input.applicationId);
-      if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-
-      // We use "hidden" status for deleted items too, but mark in audit log
-      await db.updateApplication(input.applicationId, {
-        status: "hidden",
-        adminNotes: `DELETED: ${input.reason || "Deleted by admin"}`,
-      });
-
-      await db.addAuditLog({
-        applicationId: input.applicationId,
-        userId: ctx.user.id,
-        action: "admin_deleted",
-        details: input.reason || "Application deleted by admin",
-      });
+      if (!app) throw new TRPCError({code:"NOT_FOUND"});
+      await db.archiveApplication(input.applicationId, ctx.user.id, input.reason, "admin_deleted");
 
       try {
         await emailService.notifyApplicationDeleted(app.applicantId, input.applicationId, input.reason || "Deleted by admin");
@@ -1401,28 +1309,7 @@ const adminRouter = router({
 
   allowResubmission: adminProcedure
     .input(z.object({ applicationId: z.number().int().positive() }))
-    .mutation(async ({ ctx, input }) => {
-      const app = await db.getApplicationById(input.applicationId);
-      if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-      if (app.status !== "rejected" || app.submissionCount >= 2) throw new TRPCError({ code: "BAD_REQUEST", message: "Only a rejected first submission can be opened for revision." });
-      const changed = await db.transitionApplicationStatus(input.applicationId, ["rejected"], {
-        status: "resubmission_required", stage1Passed: false, stage2Passed: false,
-        stage1AiScore: null, stage2AiScore: null, stage1AiFeedback: null, stage2AiFeedback: null, stage2AiFieldScores: null,
-        proceedDespiteStage1: false, proceedDespiteStage2: false,
-        proceedDespiteStage1Reason: null, proceedDespiteStage2Reason: null,
-        certificateUrl: null,
-      });
-      if (!changed) throw new TRPCError({ code: "CONFLICT", message: "Application changed. Refresh and try again." });
-
-      await db.addAuditLog({
-        applicationId: input.applicationId,
-        userId: ctx.user.id,
-        action: "resubmission_allowed",
-        details: "Admin allowed resubmission",
-      });
-
-      return { success: true };
-    }),
+    .mutation(({ctx,input}) => permitRevision(ctx.user.id,input.applicationId)),
 
   manualAssign: adminProcedure
     .input(z.object({
@@ -1442,53 +1329,15 @@ const adminRouter = router({
       return { success: true };
     }),
 
-  allCommitteeMembers: adminProcedure.query(async () => {
-    const members = await db.getAllCommitteeMembers();
-    const enriched = await Promise.all(members.map(async (m) => {
-      const user = await db.getUserById(m.userId);
-      return { ...m, userName: user?.name, userEmail: user?.email };
-    }));
-    return enriched;
-  }),
+  allCommitteeMembers: adminProcedure.query(() => db.getAdminCommitteeList()),
 
-  addCommitteeMember: adminProcedure
-    .input(z.object({
-      userId: z.number().int().positive(),
-      qualificationReference: z.string().trim().min(10).max(2000),
-      specialization: z.string().max(20_000).optional(),
-      title: z.string().max(20_000).optional(),
-      institution: z.string().max(20_000).optional(),
-    }))
-    .mutation(async ({ ctx, input }) => {
-      const user = await db.getUserById(input.userId);
-      if (!user || user.loginMethod === "digital_reviewer" || user.loginMethod === "deleted" || user.openId.startsWith("digital-reviewer:")) throw new TRPCError({ code: "BAD_REQUEST", message: "Only a verified human account may be appointed." });
-      const appointment = { qualificationReference: input.qualificationReference, appointedByUserId: ctx.user.id, appointedAt: new Date(), isActive: true };
-      const existing = await db.getCommitteeMemberByUserId(input.userId);
-      let memberId: number;
-      if (existing) {
-        await db.updateCommitteeMember(existing.id, { ...appointment, specialization: input.specialization || null, title: input.title || null, institution: input.institution || null });
-        memberId = existing.id;
-      } else {
-        memberId = await db.addCommitteeMember({ userId: input.userId, ...appointment, specialization: input.specialization || null, title: input.title || null, institution: input.institution || null });
-      }
-      await db.addAuditLog({
-        userId: ctx.user.id,
-        action: "committee_member_added",
-        details: `User #${input.userId} added as committee member (id #${memberId})`,
-      });
-
-      return { id: memberId };
-    }),
+  addCommitteeMember: seniorProcedure.input(appointmentInput)
+    .mutation(({ctx,input})=>appoint(ctx.user.id,input)),
 
   removeCommitteeMember: adminProcedure
     .input(z.object({ id: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
-      await db.removeCommitteeMember(input.id);
-      await db.addAuditLog({
-        userId: ctx.user.id,
-        action: "committee_member_removed",
-        details: `Committee member #${input.id} deactivated`,
-      });
+      await db.removeCommitteeMember(input.id,ctx.user.id);
       return { success: true };
     }),
 
@@ -1496,38 +1345,8 @@ const adminRouter = router({
     const users = await db.getAllUsers();
     // Flag the platform-owner row so the UI can show an Owner badge and
     // suppress the demote action against it.
-    return users.map(u => ({ ...u, isOwner: isPlatformOwner(u) }));
+    return users.map(({openId,...u}) => ({ ...u, isOwner: isPlatformOwner({openId,role:u.role}) }));
   }),
-
-  searchUsers: adminProcedure
-    .input(z.object({ query: z.string() }))
-    .query(async ({ input }) => {
-      const users = await db.searchUsersByEmail(input.query);
-      return users.map(u => ({ ...u, isOwner: isPlatformOwner(u) }));
-    }),
-
-  // OWNER-ONLY: promoting/demoting between admin and user is reserved for
-  // the platform owner. Admins can do everything else but cannot change
-  // roles — so a compromised or rogue admin can't mint more admins or strip
-  // the owner. Secondary admins get the same FORBIDDEN as any non-owner.
-  updateUserRole: ownerProcedure
-    .input(z.object({ userId: z.number().int().positive(), role: z.enum(["user", "admin"]) }))
-    .mutation(async ({ ctx, input }) => {
-      if (input.userId === ctx.user.id) throw new TRPCError({ code: "BAD_REQUEST", message: "Cannot change your own role" });
-      // Refuse to demote the platform owner account itself.
-      const target = await db.getUserById(input.userId);
-      if (!target) throw new TRPCError({ code: "NOT_FOUND", message: "User not found" });
-      if (target && isPlatformOwner(target) && input.role !== "admin") {
-        throw new TRPCError({ code: "FORBIDDEN", message: "Platform owner cannot be demoted" });
-      }
-      await db.updateUserRole(input.userId, input.role);
-      await db.addAuditLog({
-        userId: ctx.user.id,
-        action: "user_role_changed",
-        details: `User ${input.userId} role changed to ${input.role}`,
-      });
-      return { success: true };
-    }),
 
   // Disposable development databases only. Production erasure uses the
   // durable object and identity deletion workflow, including for test accounts.
@@ -1546,7 +1365,18 @@ const adminRouter = router({
     return db.getUserCount();
   }),
 
-  auditLog: adminProcedure
+  operations: adminProcedure.query(() => operationsQueue()),
+
+  auditPage: ownerProcedure
+    .input(z.object({
+      role: z.enum(["user", "committee", "senior", "admin", "unattributed"]).optional(),
+      applicationId: z.number().int().positive().optional(),
+      userId: z.number().int().positive().optional(),
+      before: z.number().int().positive().optional(),
+    }))
+    .query(({ input }) => auditPage(input)),
+
+  auditLog: ownerProcedure
     .input(z.object({ applicationId: z.number().int().positive().optional() }).optional())
     .query(async ({ input }) => {
       if (input?.applicationId) {
@@ -1560,13 +1390,13 @@ const adminRouter = router({
   }),
 
   // Analytics endpoints
-  monthlyAnalytics: adminProcedure
+  monthlyAnalytics: ownerProcedure
     .input(z.object({ months: z.number().int().min(1).max(60).optional() }).optional())
     .query(async ({ input }) => {
       return db.getMonthlyAnalytics(input?.months || 12);
     }),
 
-  periodAnalytics: adminProcedure
+  periodAnalytics: ownerProcedure
     .input(z.object({
       granularity: z.enum(["day", "week", "month", "quarter", "year"]).default("month"),
     }).optional())
@@ -1574,11 +1404,11 @@ const adminRouter = router({
       return db.getPeriodAnalytics(input?.granularity || "month");
     }),
 
-  statusDistribution: adminProcedure.query(async () => {
+  statusDistribution: ownerProcedure.query(async () => {
     return db.getStatusDistribution();
   }),
 
-  researchTypeDistribution: adminProcedure.query(async () => {
+  researchTypeDistribution: ownerProcedure.query(async () => {
     return db.getResearchTypeDistribution();
   }),
 
@@ -1633,75 +1463,32 @@ const notificationRouter = router({
   }),
 });
 
-// ─── Reports Router (Admin) ────────────────────────────────────────────────
+// ─── Reports Router (owner only) ───────────────────────────────────────────
 
 const reportsRouter = router({
-  performance: adminProcedure
+  intake: ownerProcedure
+    .input(z.object({ days: z.union([z.literal(7), z.literal(30), z.literal(90)]) }))
+    .query(({ input }) => intakeMetrics(input.days)),
+
+  download: ownerProcedure
+    .input(z.object({
+      type: z.enum(["summary", "applications", "committee"]),
+      before: z.number().int().positive().optional(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const result = await exportReport(input.type, input.before);
+      await db.addAuditLog({ userId: ctx.user.id, action: "report_export_requested",
+        details: `${input.type} · ${result.rows.length} rows` });
+      return result;
+    }),
+
+  performance: ownerProcedure
     .input(z.object({
       period: z.enum(["monthly", "annual"]),
       year: z.number().int().min(1900).max(3000).optional(),
       month: z.number().int().min(1).max(12).optional(),
     }))
-    .query(async ({ input }) => {
-      const stats = await db.getApplicationStats();
-      const allApps = await db.getAllApplications();
-      const members = await db.getAllCommitteeMembers();
-
-      const now = new Date();
-      const year = input.year || now.getFullYear();
-      const month = input.month || (now.getMonth() + 1);
-
-      const filtered = allApps.filter(app => {
-        const d = new Date(app.createdAt);
-        if (input.period === "monthly") {
-          return d.getFullYear() === year && (d.getMonth() + 1) === month;
-        }
-        return d.getFullYear() === year;
-      });
-
-      const approved = filtered.filter(a => a.status === "approved").length;
-      const rejected = filtered.filter(a => ["rejected", "permanently_rejected"].includes(a.status)).length;
-      const pending = filtered.filter(a => ["under_review", "pending_admin", "submitted"].includes(a.status)).length;
-
-      const avgProcessingDays = filtered
-        .filter(a => a.approvedAt && a.submittedAt)
-        .map(a => (new Date(a.approvedAt!).getTime() - new Date(a.submittedAt!).getTime()) / (1000 * 60 * 60 * 24));
-      const avgDays = avgProcessingDays.length > 0 ? avgProcessingDays.reduce((a, b) => a + b, 0) / avgProcessingDays.length : null;
-
-      const memberStats = await Promise.all(members.map(async (m) => {
-        const user = await db.getUserById(m.userId);
-        return {
-          name: user?.name || "Unknown",
-          totalAssignments: m.totalAssignments,
-          totalResponses: m.totalResponses,
-          totalApprovals: m.totalApprovals,
-          totalRejections: m.totalRejections,
-          responseRate: m.totalAssignments > 0 ? Math.round((m.totalResponses / m.totalAssignments) * 100) : 0,
-          avgResponseHours: m.totalResponses > 0 && m.averageResponseTimeMs != null ? Math.round(m.averageResponseTimeMs / (1000 * 60 * 60) * 10) / 10 : null,
-        };
-      }));
-
-      const typeDistribution: Record<string, number> = {};
-      filtered.forEach(a => {
-        const t = a.researchType || "unknown";
-        typeDistribution[t] = (typeDistribution[t] || 0) + 1;
-      });
-
-      return {
-        period: input.period,
-        year,
-        month: input.period === "monthly" ? month : undefined,
-        totalApplications: filtered.length,
-        approved,
-        rejected,
-        pending,
-        approvalRate: filtered.length > 0 ? Math.round((approved / filtered.length) * 100) : 0,
-        avgProcessingDays: avgDays == null ? null : Math.round(avgDays * 10) / 10,
-        memberStats,
-        typeDistribution,
-        overallStats: stats,
-      };
-    }),
+    .query(({ input }) => performanceReport(input)),
 });
 
 // ─── Public Stats Router ───────────────────────────────────────────────────
@@ -1746,9 +1533,8 @@ const adverseEventsRouter = router({
     .mutation(async ({ ctx, input }) => {
       const app = await db.getApplicationById(input.applicationId);
       if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-      // Applicant on the study OR an admin can file. Co-investigators
-      // would need to be added; not in scope for MVP.
-      if (app.applicantId !== ctx.user.id && ctx.user.role !== "admin") {
+      // Applicants retain access to their own study and the owner manages the queue.
+      if (app.applicantId !== ctx.user.id && !isPlatformOwner(ctx.user)) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
       if (app.applicantId !== ctx.user.id) assertStaffMfa(ctx.user);
@@ -1758,7 +1544,7 @@ const adverseEventsRouter = router({
         status: isCritical ? "escalated" : "reported",
         applicationId: input.applicationId,
         reportedByUserId: ctx.user.id,
-        occurredAt: new Date(input.occurredAt as any),
+        occurredAt: new Date(input.occurredAt),
         severity: input.severity,
         expected: input.expected ?? false,
         relatedToStudy: input.relatedToStudy,
@@ -1766,22 +1552,12 @@ const adverseEventsRouter = router({
         actionTaken: input.actionTaken || null,
         outcome: input.outcome || null,
       });
-      // Auto-escalate serious / life-threatening / fatal events to
-      // admin attention via notification + audit.
-      try {
-        await db.addAuditLog({
-          applicationId: input.applicationId,
-          userId: ctx.user.id,
-          action: "adverse_event_reported",
-          details: `${input.severity}, related=${input.relatedToStudy}${isCritical ? " — ESCALATED" : ""}`,
-        });
-        if (isCritical) {
-          await notifyOwner({
-            title: `IRB adverse event — ${input.severity.toUpperCase()}`,
-            content: `Application #${input.applicationId} ("${(app.researchTitle || "Untitled").slice(0, 80)}") reported a ${input.severity} adverse event. Open the admin panel for details.`,
-          });
-        }
-      } catch { /* best-effort */ }
+      if (isCritical) {
+        await notifyOwner({
+          title: "IRB safety review required",
+          content: "Sign in to the safety queue to review an escalated adverse event.",
+        }).catch(() => false);
+      }
       return { id, escalated: isCritical };
     }),
 
@@ -1790,33 +1566,28 @@ const adverseEventsRouter = router({
     .query(async ({ ctx, input }) => {
       const app = await db.getApplicationById(input.applicationId);
       if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-      if (app.applicantId !== ctx.user.id && ctx.user.role !== "admin") {
+      if (app.applicantId !== ctx.user.id && !isPlatformOwner(ctx.user)) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
       if (app.applicantId !== ctx.user.id) assertStaffMfa(ctx.user);
       return db.getAdverseEventsByApplication(input.applicationId);
     }),
 
-  // Admin queue
-  all: adminProcedure.query(async () => db.getAllAdverseEvents()),
+  // Owner queue
+  all: ownerProcedure
+    .input(z.object({ before: z.number().int().positive().optional(), openOnly: z.boolean().optional() }).optional())
+    .query(({ input }) => db.getAllAdverseEvents(input)),
 
   // Admin updates an AE — change status, add notes
-  adminUpdate: adminProcedure
+  adminUpdate: ownerProcedure
     .input(z.object({
       id: z.number().int().positive(),
       status: z.enum(["reported", "under_review", "acknowledged", "escalated", "closed"]).optional(),
       adminNotes: z.string().max(20000).optional(),
     }))
     .mutation(async ({ ctx, input }) => {
-      await db.updateAdverseEvent(input.id, {
-        status: input.status,
-        adminNotes: input.adminNotes,
-      });
-      await db.addAuditLog({
-        userId: ctx.user.id,
-        action: "ae_admin_update",
-        details: `AE #${input.id} → ${input.status || "(notes only)"}`,
-      });
+      if (!input.status && input.adminNotes === undefined) throw new TRPCError({ code: "BAD_REQUEST" });
+      await db.updateAdverseEvent(input.id, ctx.user.id, { status: input.status, adminNotes: input.adminNotes });
       return { success: true };
     }),
 });
@@ -1840,7 +1611,7 @@ const amendmentsRouter = router({
     .mutation(async ({ ctx, input }) => {
       const app = await db.getApplicationById(input.applicationId);
       if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-      if (app.applicantId !== ctx.user.id && ctx.user.role !== "admin") {
+      if (app.applicantId !== ctx.user.id && !isPlatformOwner(ctx.user)) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
       if (app.applicantId !== ctx.user.id) assertStaffMfa(ctx.user);
@@ -1857,18 +1628,10 @@ const amendmentsRouter = router({
         rationale: input.rationale,
         changedFieldsJson: input.changedFields ? JSON.stringify(input.changedFields) : null,
       });
-      try {
-        await db.addAuditLog({
-          applicationId: input.applicationId,
-          userId: ctx.user.id,
-          action: "amendment_submitted",
-          details: `${input.type} — ${input.title.slice(0, 80)}`,
-        });
-        await notifyOwner({
-          title: `IRB amendment submitted (${input.type})`,
-          content: `Application #${input.applicationId}: "${input.title.slice(0, 80)}". Review in the admin panel.`,
-        });
-      } catch { /* best-effort */ }
+      await notifyOwner({
+        title: "IRB amendment submitted",
+        content: "Sign in to the safety queue to review a protocol amendment.",
+      }).catch(() => false);
       return { id };
     }),
 
@@ -1877,16 +1640,18 @@ const amendmentsRouter = router({
     .query(async ({ ctx, input }) => {
       const app = await db.getApplicationById(input.applicationId);
       if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-      if (app.applicantId !== ctx.user.id && ctx.user.role !== "admin") {
+      if (app.applicantId !== ctx.user.id && !isPlatformOwner(ctx.user)) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
       if (app.applicantId !== ctx.user.id) assertStaffMfa(ctx.user);
       return db.getAmendmentsByApplication(input.applicationId);
     }),
 
-  all: adminProcedure.query(async () => db.getAllAmendments()),
+  all: ownerProcedure
+    .input(z.object({ before: z.number().int().positive().optional(), openOnly: z.boolean().optional() }).optional())
+    .query(({ input }) => db.getAllAmendments(input)),
 
-  adminDecide: adminProcedure
+  adminDecide: ownerProcedure
     .input(z.object({
       id: z.number().int().positive(),
       decision: z.enum(["approved", "rejected"]),
@@ -2097,26 +1862,25 @@ const analyticsRouter = router({
       dwellMs: z.number().int().min(0).max(120_000).default(0),
     }))
     .mutation(async ({ ctx, input }) => {
-      const path = stripPath(input.path);
-      // Skip self-noise from the owner dashboard.
-      if (path.startsWith("/admin/observability")) return { ok: true as const };
+      const path = analyticsPath(input.path);
+      if (!path || input.eventType !== "pageview" || ctx.req.headers.dnt === "1" || ctx.req.headers["sec-gpc"] === "1") {
+        return { ok: true as const };
+      }
       const geo = await resolveCoarseGeo(ctx.req);
       const ua = typeof ctx.req.headers["user-agent"] === "string"
         ? ctx.req.headers["user-agent"]
         : undefined;
-      await db.ingestAnalyticsEvent({
+      if (classifyUa(ua) === "bot") return { ok: true as const };
+      return db.ingestAnalyticsEvent({
         sessionId: input.sessionId,
         path,
         eventType: input.eventType,
-        dwellMs: input.dwellMs,
-        userId: ctx.user?.id ?? null,
-        ipHash: requestIpHash(ctx.req),
+        dwellMs: 0,
         country: geo.country,
         region: geo.region,
         city: geo.city,
         uaClass: classifyUa(ua),
       });
-      return { ok: true as const };
     }),
 
   metrics: ownerProcedure.query(async () => db.getObservabilityMetrics()),
@@ -2152,6 +1916,7 @@ const chatApplicationRouter = router({
       const rows = await db.getChatApplicationMessages(input.applicationId, app.applicantId);
       const { listMissingRequirements } = await import("./services/irb.validation");
       return {
+        editable: app.applicantId === ctx.user.id && canEditApplication(app),
         messages: rows
           .filter(r => r.role === "user" || r.role === "assistant")
           .map(r => ({ role: r.role as "user" | "assistant", content: r.content })),
@@ -2165,6 +1930,7 @@ const chatApplicationRouter = router({
 export const appRouter = router({
   mailAdmin: mailAdminRouter,
   system: systemRouter,
+  governance: governanceRouter,
   auth: router({
     me: publicProcedure.query(opts => {
       const u = opts.ctx.user;
@@ -2221,11 +1987,6 @@ export const appRouter = router({
           });
         }
         const result = await db.eraseUserAccount(ctx.user.id);
-        await db.addAuditLog({
-          userId: ctx.user.id,
-          action: "account_self_deleted",
-          details: `Drafts removed: ${result.deletedDraftApplications}; regulatory records retained: ${result.retainedRegulatoryApplications}; object deletions queued: ${result.queuedStorageDeletions}; object deletions blocked for review: ${result.blockedStorageDeletions}`,
-        }).catch(() => {});
         const cookieOptions = getSessionCookieOptions(ctx.req);
         ctx.res.clearCookie(COOKIE_NAME, cookieOptions);
         return { success: true, ...result };

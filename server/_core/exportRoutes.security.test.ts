@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import { createServer, type Server } from "node:http";
-vi.mock("../db", () => ({ getApplicationByIrbNumber: vi.fn(), getApplicationById: vi.fn() }));
+vi.mock("../db", () => ({ getApplicationByIrbNumber: vi.fn(), getApplicationById: vi.fn(),
+  getAuthorsByApplication: vi.fn(async () => []), getAuditLogByApplication: vi.fn(async () => []),
+  getUserById: vi.fn(async () => null) }));
+vi.mock("./ownerAuthority", () => ({ isPlatformOwner: (user: { openId?: string }) => user?.openId === "fixture-owner" }));
 vi.mock("./sdk", () => ({ sdk: { authenticateRequest: vi.fn().mockResolvedValue(null) } }));
-vi.mock("../certificateV2", () => ({ renderCertificateArtifact: vi.fn().mockResolvedValue({ buffer: Buffer.from("%PDF-test"), contentType: "application/pdf", extension: "pdf" }), renderCertificateHtml: vi.fn(), renderCertificateDocx: vi.fn(), isCertificateEligibleStatus: vi.fn() }));
+vi.mock("./budget", () => ({ reserveLlmCall: vi.fn() }));
+vi.mock("./llm", async importOriginal => ({ ...await importOriginal<typeof import("./llm")>(), invokeLLM: vi.fn() }));
+vi.mock("../certificateV2", async importOriginal => ({ ...await importOriginal<typeof import("../certificateV2")>(), renderCertificateArtifact: vi.fn().mockResolvedValue({ buffer: Buffer.from("%PDF-test"), contentType: "application/pdf", extension: "pdf" }) }));
 import * as db from "../db";
 import { sdk } from "./sdk";
+import { reserveLlmCall } from "./budget";
+import { invokeLLM } from "./llm";
 import { renderCertificateArtifact } from "../certificateV2";
 import { registerExportRoutes } from "./exportRoutes";
 let server: Server;
@@ -18,11 +25,44 @@ async function endpoint() {
 }
 afterEach(async () => {
   if (server) await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
-  vi.clearAllMocks(); vi.mocked(sdk.authenticateRequest).mockResolvedValue(null as never);
+  vi.unstubAllEnvs(); vi.clearAllMocks(); vi.mocked(sdk.authenticateRequest).mockResolvedValue(null as never);
 });
 describe("document export access boundaries", () => {
+  it.each(["unavailable", "exhausted", "disabled"])("exports a local draft with no model call if AI is %s", async reason => {
+    vi.stubEnv("AI_ENABLED", reason === "disabled" ? "0" : "1");
+    if (reason === "unavailable") vi.mocked(reserveLlmCall).mockRejectedValueOnce(new Error("accounting unavailable"));
+    if (reason === "exhausted") vi.mocked(reserveLlmCall).mockResolvedValueOnce({ ok: false, reason: "global", resetAt: "tomorrow" });
+    vi.mocked(sdk.authenticateRequest).mockResolvedValue({ id: 3, role: "user" } as never);
+    const fields = ["researchTitle", "principalInvestigator", "researchObjectives", "methodology", "sampleSize", "targetPopulation", "inclusionCriteria", "exclusionCriteria", "dataCollectionMethods", "informedConsentProcess", "riskAssessment", "benefitAssessment", "confidentialityMeasures"];
+    vi.mocked(db.getApplicationById).mockResolvedValue({ id: 7, applicantId: 3, ...Object.fromEntries(fields.map(field => [field, "Synthetic test"])) } as never);
+    const response = await fetch(`${await endpoint()}/api/export/proposal/7.docx`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("wordprocessingml.document");
+    expect(Buffer.from(await response.arrayBuffer()).subarray(0, 2).toString()).toBe("PK");
+    expect(reserveLlmCall).toHaveBeenCalledTimes(reason === "disabled" ? 0 : 1);
+    expect(invokeLLM).not.toHaveBeenCalled();
+  });
+  it("excludes audit records from both export formats for a non-owner administrator", async () => {
+    vi.mocked(sdk.authenticateRequest).mockResolvedValue({ id: 3, role: "admin", openId: "other-admin", authLevel: "aal2" } as never);
+    vi.mocked(db.getApplicationById).mockResolvedValue({ id: 7, applicantId: 10 } as never);
+    const origin = await endpoint();
+    expect((await fetch(origin + "/api/export/inspector/7")).status).toBe(403);
+    expect(db.getApplicationById).not.toHaveBeenCalled();
+    const report = await fetch(origin + "/api/export/application/7");
+    expect(report.status).toBe(200);
+    expect(await report.text()).not.toContain("Audit Trail");
+    expect(db.getAuditLogByApplication).not.toHaveBeenCalled();
+  });
+  it("includes the saved actor role in the owner's inspection copy", async () => {
+    vi.mocked(sdk.authenticateRequest).mockResolvedValue({ id: 1, role: "admin", openId: "fixture-owner", authLevel: "aal2" } as never);
+    vi.mocked(db.getApplicationById).mockResolvedValue({ id: 7, applicantId: 10 } as never);
+    vi.mocked(db.getAuditLogByApplication).mockResolvedValueOnce([{ actorRole: "senior", userId: 4, action: "test", createdAt: new Date() }] as never);
+    const response = await fetch(`${await endpoint()}/api/export/application/7`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("senior #4");
+  });
   it("regenerates only redacted public artifacts from a proven human decision", async () => {
-    vi.mocked(db.getApplicationByIrbNumber).mockResolvedValue({ id: 7, status: "approved", irbNumber: "IRB-TEST-2026-001", humanDecisionByUserId: 99, humanDecisionAt: new Date() } as never);
+    vi.mocked(db.getApplicationByIrbNumber).mockResolvedValue({ id: 7, applicantId: 10, status: "approved", irbNumber: "IRB-TEST-2026-001", humanDecisionByUserId: 99, humanDecisionAt: new Date(), approvedAt: new Date() } as never);
     const response = await fetch(`${await endpoint()}/api/export/public-certificate/IRB-TEST-2026-001`);
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toContain("no-store");
@@ -33,6 +73,16 @@ describe("document export access boundaries", () => {
   it("never exposes an old automated approval as a public certificate", async () => {
     vi.mocked(db.getApplicationByIrbNumber).mockResolvedValue({ id: 7, status: "approved", irbNumber: "IRB-TEST-2026-001", humanDecisionByUserId: null, humanDecisionAt: null } as never);
     expect((await fetch(`${await endpoint()}/api/export/public-certificate/IRB-TEST-2026-001`)).status).toBe(404);
+    expect(renderCertificateArtifact).not.toHaveBeenCalled();
+  });
+  it("withholds self-signed decisions from public and private downloads", async () => {
+    const invalid = { id: 7, applicantId: 4, status: "approved", irbNumber: "IRB-TEST-2026-001", humanDecisionByUserId: 4, humanDecisionAt: new Date(), approvedAt: new Date() } as never;
+    vi.mocked(db.getApplicationByIrbNumber).mockResolvedValue(invalid);
+    vi.mocked(db.getApplicationById).mockResolvedValue(invalid);
+    vi.mocked(sdk.authenticateRequest).mockResolvedValue({ id: 4, role: "user" } as never);
+    const origin = await endpoint();
+    expect((await fetch(origin + "/api/export/public-certificate/IRB-TEST-2026-001")).status).toBe(404);
+    expect((await fetch(origin + "/api/export/certificate/7")).status).toBe(409);
     expect(renderCertificateArtifact).not.toHaveBeenCalled();
   });
   it("requires authentication to generate documents from supplied answers", async () => {

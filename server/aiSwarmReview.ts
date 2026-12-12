@@ -38,11 +38,9 @@ export interface SwarmPanelResult {
   unavailable?: boolean; // AI provider outage — result not persisted as a verdict
 }
 
-// Strictness gates — enforced in code AFTER the LLM responds, so prompt
-// injection or a generous model cannot flip a fail into a pass.
+// Deterministic consistency checks apply after schema validation.
 const SWARM_PASS_SCORE = 80; // chair score must be >= 80
-const CLUSTER_FLOOR = 60; // every cluster must individually clear 60
-const APPROVE_SUPERMAJORITY = 0.7; // >= 70% of simulated agents must vote approve
+const CLUSTER_FLOOR = 70;
 
 const AGENTS_PER_CLUSTER = 1;
 
@@ -116,7 +114,7 @@ const PANEL_PROFILES = [
   },
   {
     panel: 2,
-    panelName: "Panel Beta — Independent Standards Review",
+    panelName: "Panel Beta — Standards Review",
     temperament:
       "Deliberate as a formal standards committee: walk the written rubric item by item and score strictly against published international and Saudi standards. Judge only what is written — give zero credit for what the applicant probably meant.",
   },
@@ -136,9 +134,8 @@ function applicationSnapshot(app: Application): Record<string, string> {
     researchTitle: app.researchTitle || "",
     researchType: app.researchType || "",
     irbCategory: app.irbCategory || "",
-    principalInvestigator: app.principalInvestigator || "",
-    piInstitution: app.piInstitution || "",
-    piDepartment: app.piDepartment || "",
+    clinicalTrialDetails: app.clinicalTrialDetails || "",
+    retrospectiveDataSource: app.retrospectiveDataSource || "",
     fundingSource: app.fundingSource || "",
     estimatedDuration: app.estimatedDuration || "",
     researchObjectives: app.researchObjectives || "",
@@ -153,8 +150,6 @@ function applicationSnapshot(app: Application): Record<string, string> {
     benefitAssessment: app.benefitAssessment || "",
     confidentialityMeasures: app.confidentialityMeasures || "",
     conflictOfInterest: app.conflictOfInterest || "",
-    stage1AiScore: app.stage1AiScore != null ? String(app.stage1AiScore) : "n/a",
-    stage2AiScore: app.stage2AiScore != null ? String(app.stage2AiScore) : "n/a",
   };
 }
 
@@ -231,7 +226,7 @@ Respond with strict JSON only.`;
     votesApprove: z.number().int().min(0).max(1),
     votesRevise: z.number().int().min(0).max(1),
     votesReject: z.number().int().min(0).max(1),
-    keyFindings: z.array(z.string().max(4000)).min(1).max(12),
+    keyFindings: z.array(z.string().trim().min(1).max(4000)).min(1).max(12),
     redFlags: z.array(z.string().max(4000)).max(12),
     requiredChanges: z.array(z.string().max(4000)).max(12),
     dissentingOpinions: z.array(z.string().max(4000)).max(8),
@@ -321,7 +316,7 @@ Respond with strict JSON only.`;
   const content = response.choices[0]?.message?.content;
   const parsed = z.object({
     score: z.number().finite().min(0).max(100),
-    summary: z.string().min(1).max(10000),
+    summary: z.string().trim().min(1).max(10000),
     strengths: z.array(z.string().max(4000)).max(12),
     weaknesses: z.array(z.string().max(4000)).max(12),
     requiredChanges: z.array(z.string().max(4000)).max(20),
@@ -344,8 +339,10 @@ export async function runSwarmPanel(app: Application, panelIndex: 0 | 1): Promis
   const fenced = fenceUserData("IRB APPLICATION UNDER DEEP AUDIT", applicationSnapshot(app));
 
   try {
-    // Clusters deliberate in parallel — they are independent by design.
-    const clusters = await Promise.all(CLUSTERS.map(spec => runCluster(spec, profile, fenced)));
+    // The owner route runs both panels concurrently. Serializing each
+    // panel's six calls prevents a 12-request burst on a two-slot provider.
+    const clusters: SwarmClusterResult[] = [];
+    for (const spec of CLUSTERS) clusters.push(await runCluster(spec, profile, fenced));
     const chair = await synthesizePanel(profile, clusters);
 
     // ── Server-enforced verdict gates (the model cannot override these) ──
@@ -366,10 +363,11 @@ export async function runSwarmPanel(app: Application, panelIndex: 0 | 1): Promis
     if (chair.score < SWARM_PASS_SCORE) verdictBasis.push(`Panel score ${chair.score} is below the ${SWARM_PASS_SCORE} pass bar.`);
     if (allRedFlags.length > 0) verdictBasis.push(`${allRedFlags.length} blocking red flag(s) raised.`);
     for (const c of weakClusters) verdictBasis.push(`${c.cluster} cluster scored ${c.score}, below the ${CLUSTER_FLOOR} floor.`);
-    if (approveRate < APPROVE_SUPERMAJORITY) {
-      verdictBasis.push(
-        `Only ${Math.round(approveRate * 100)}% of ${totalAgents} AI domain analyses recommended readiness (supermajority of ${Math.round(APPROVE_SUPERMAJORITY * 100)}% required).`,
-      );
+    if (votes.approve !== totalAgents) {
+      verdictBasis.push(`${votes.revise} domain(s) recommend revision, ${votes.reject} recommend rejection. Human assessment is needed.`);
+    }
+    if (chair.requiredChanges.length || clusters.some(c => c.requiredChanges.length)) {
+      verdictBasis.push("At least one required change remains unresolved.");
     }
     const verdict: "pass" | "fail" = verdictBasis.length === 0 ? "pass" : "fail";
     if (verdict === "pass") {

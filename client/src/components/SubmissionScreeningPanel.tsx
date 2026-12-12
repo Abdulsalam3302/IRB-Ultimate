@@ -2,16 +2,32 @@ import { Stage2ReviewResult } from "@/components/Stage2ReviewResult";
 import { Button } from "@/components/ui/button";
 import { reviewView } from "@/lib/aiReviewPresentation";
 import { stage1FieldLabel, labelStage1Text } from "@shared/stage1Fields";
+import { SWARM_DOMAINS, SWARM_PASSES, swarmDomains, swarmPasses, type SubmissionSwarm } from "@shared/submissionSwarm";
 export type ScreeningView = {
   status: "pending" | "running" | "completed" | "escalated";
   outcome?: "ready_for_human_decision" | "human_review_required";
   stage1?: unknown;
   stage2?: unknown;
+  swarm?: SubmissionSwarm;
   /** Applicants receive progress only; screening findings stay in the confidential review workspace. */
   audience?: "applicant";
   /** Deterministic checks that need a reviewer's attention (staff view only). */
   attention?: { id: string; titleEn: string; titleAr: string }[];
 };
+
+function isSwarm(value: unknown): value is SubmissionSwarm {
+  if (!value || typeof value !== "object") return false;
+  return swarmPasses.every(pass => {
+    const panel = (value as SubmissionSwarm)[pass];
+    if (panel === "unavailable") return true;
+    return panel && swarmDomains.every(domain => {
+      const item = panel[domain];
+      return item && ["red_flag", "clarify", "clear"].includes(item.signal)
+        && typeof item.finding === "string" && typeof item.action === "string";
+    });
+  });
+}
+
 export function screeningView(value: unknown): ScreeningView | null {
   if (
     !value ||
@@ -32,6 +48,7 @@ export function screeningView(value: unknown): ScreeningView | null {
         : undefined,
     stage1: source.stage1,
     stage2: source.stage2,
+    swarm: isSwarm(source.swarm) ? source.swarm : undefined,
     audience: source.audience === "applicant" ? "applicant" : undefined,
     attention: Array.isArray(source.attention)
       ? source.attention.filter(
@@ -44,6 +61,56 @@ export function screeningView(value: unknown): ScreeningView | null {
         )
       : undefined,
   };
+}
+
+function SwarmFindings({ swarm, isAr }: { swarm: SubmissionSwarm; isAr: boolean }) {
+  const language = isAr ? 1 : 0;
+  const items = swarmPasses.flatMap(pass => {
+    const panel = swarm[pass];
+    if (panel === "unavailable") return [];
+    return swarmDomains.map(domain => ({ ...panel[domain], pass, domain }));
+  });
+  const urgent = items.filter(item => item.signal === "red_flag");
+  const clarify = items.filter(item => item.signal === "clarify");
+  const clear = items.filter(item => item.signal === "clear");
+  function rows(list: typeof items) {
+    return list.map(({ pass, domain, finding, action, signal }) => (
+      <div key={pass + domain} className="space-y-1 border-t py-3 text-sm break-words">
+        <p className="font-medium">
+          {signal === "red_flag" && <span className="text-destructive">{isAr ? "تنبيه مهم · " : "Red flag · "}</span>}
+          {signal === "clarify" && (isAr ? "استيضاح · " : "Clarify · ")}
+          {SWARM_DOMAINS[domain][language]} · {SWARM_PASSES[pass][language]}
+        </p>
+        <p dir="auto">{finding}</p>
+        {action && <p dir="auto" className="font-medium">{action}</p>}
+      </div>
+    ));
+  }
+  return (
+    <div className="space-y-2 rounded-lg border p-3">
+      <h3 className="font-semibold">{isAr ? "الفحص الآلي لمجالات الأخلاقيات" : "Automatic ethics checks"}</h3>
+      <p className="text-xs text-muted-foreground">
+        {isAr
+          ? "قراءتان آليتان لنص البروتوكول. راجع المرفقات والأدلة الأصلية قبل تقديم توصيتك."
+          : "Two AI assessments of the protocol text. Check the original evidence and attachments before recommending a decision."}
+      </p>
+      {swarmPasses.map(pass => swarm[pass] === "unavailable" && (
+        <p key={pass} className="text-sm font-medium">
+          {SWARM_PASSES[pass][language]} · {isAr ? "الفحص غير متاح، راجع يدوياً." : "Assessment unavailable. Review manually."}
+        </p>
+      ))}
+      {rows(urgent)}
+      {rows(clarify)}
+      {clear.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-sm">
+            {isAr ? "نتائج بلا ملاحظات" : "Findings without concerns"} ({clear.length})
+          </summary>
+          {rows(clear)}
+        </details>
+      )}
+    </div>
+  );
 }
 
 function ApplicantProgress({
@@ -166,6 +233,7 @@ export function SubmissionScreeningPanel({
           </ul>
         </div>
       )}
+      {screening.swarm && <SwarmFindings swarm={screening.swarm} isAr={isAr} />}
       {[1, 2].map(stage => {
         const result = stage === 1 ? screening.stage1 : screening.stage2;
         return result ? (

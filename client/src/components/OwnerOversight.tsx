@@ -1,0 +1,689 @@
+import { useState, type ReactNode } from "react";
+import {
+  BarChart3,
+  ChevronDown,
+  Download,
+  RefreshCw,
+  ShieldCheck,
+} from "lucide-react";
+import { useLocation } from "wouter";
+import { toast } from "sonner";
+import { csvCell } from "@/lib/files";
+import { trpc } from "@/lib/trpc";
+import { useT } from "@/contexts/LanguageContext";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+function useLanguage() {
+  const { lang } = useT();
+  return (en: string, ar: string) => (lang === "ar" ? ar : en);
+}
+
+export function ReadError({ retry }: { retry: () => void }) {
+  const l = useLanguage();
+  return (
+    <div role="alert" className="flex items-center gap-3 py-4">
+      {l("Could not load this data.", "تعذر تحميل البيانات.")}
+      <Button variant="outline" size="sm" onClick={() => retry()}>
+        {l("Retry", "إعادة المحاولة")}
+      </Button>
+    </div>
+  );
+}
+
+export function PageNavigation({
+  pages,
+  setPages,
+  next,
+}: {
+  pages: number[];
+  setPages: (pages: number[]) => void;
+  next: number | null;
+}) {
+  const l = useLanguage();
+  if (!pages.length && !next) return null;
+  return (
+    <div className="mt-4 flex items-center justify-between gap-2">
+      <Button
+        disabled={!pages.length}
+        variant="outline"
+        size="sm"
+        onClick={() => setPages(pages.slice(0, -1))}
+      >
+        {l("Newer", "الأحدث")}
+      </Button>
+      <span className="text-sm text-muted-foreground">
+        {l("Page", "صفحة")} {pages.length + 1}
+      </span>
+      <Button
+        disabled={!next}
+        variant="outline"
+        size="sm"
+        onClick={() => next && setPages([...pages, next])}
+      >
+        {l("Older", "الأقدم")}
+      </Button>
+    </div>
+  );
+}
+
+function Metric({ label, value }: { label: string; value?: string | number }) {
+  return (
+    <div className="rounded-xl border bg-card px-4 py-3">
+      <dt className="text-sm text-muted-foreground">{label}</dt>
+      <dd className="mt-1 text-2xl font-semibold tabular-nums">
+        {value ?? "—"}
+      </dd>
+    </div>
+  );
+}
+
+export function OperationsOverview({ open }: { open: (tab: string) => void }) {
+  const l = useLanguage();
+  const [, visit] = useLocation();
+  const stats = trpc.admin.stats.useQuery();
+  const queue = trpc.admin.operations.useQuery(undefined, {
+    refetchInterval: 60_000,
+  });
+  const refresh = () => {
+    void stats.refetch();
+    void queue.refetch();
+  };
+  const data = queue.data;
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold">
+            {l("Review workload", "عبء المراجعة")}
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            {l(
+              "Submitted applications awaiting a human decision. The queue refreshes every minute.",
+              "الطلبات المقدمة بانتظار قرار بشري. تتحدث القائمة كل دقيقة."
+            )}
+          </p>
+        </div>
+        <Button
+          onClick={refresh}
+          disabled={queue.isFetching || stats.isFetching}
+          variant="outline"
+          size="sm"
+        >
+          <RefreshCw className="size-4" /> {l("Refresh", "تحديث")}
+        </Button>
+      </div>
+      {queue.isError ? (
+        <ReadError retry={refresh} />
+      ) : (
+        <>
+          <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Metric
+              label={l("In review", "قيد المراجعة")}
+              value={data?.pendingReview}
+            />
+            <Metric
+              label={l("Needs coordination", "يحتاج إلى تنسيق")}
+              value={data?.pendingAdmin}
+            />
+            <Metric
+              label={l("Waiting 24+ hours", "الانتظار ٢٤ ساعة فأكثر")}
+              value={data?.overdue}
+            />
+            <Metric
+              label={l("Open support tickets", "تذاكر الدعم المفتوحة")}
+              value={data?.tickets}
+            />
+          </dl>
+          <Card>
+            <CardHeader>
+              <CardTitle>{l("Longest waits", "الأطول انتظارًا")}</CardTitle>
+              <CardDescription>
+                {l(
+                  "Up to eight cases, ordered by time since submission.",
+                  "حتى ثمانية طلبات مرتبة حسب مدة الانتظار منذ التقديم."
+                )}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {queue.isLoading ? (
+                <p role="status">{l("Loading…", "جارٍ التحميل…")}</p>
+              ) : !data?.queue?.length ? (
+                <p className="text-sm text-muted-foreground">
+                  {l(
+                    "No cases awaiting a decision.",
+                    "لا توجد طلبات بانتظار القرار."
+                  )}
+                </p>
+              ) : (
+                <div className="divide-y">
+                  {data.queue.map(row => (
+                    <button
+                      key={row.id}
+                      onClick={() => visit(`/application/${row.id}`)}
+                      className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-sm p-3 text-start text-sm hover:bg-muted focus-visible:ring-2"
+                    >
+                      <strong className="text-primary">
+                        {l("Application", "طلب")} <bdi>#{row.id}</bdi>
+                      </strong>
+                      <span className="text-muted-foreground">
+                        {row.status === "pending_admin"
+                          ? l(
+                              "Check assignments or decision",
+                              "تحقق من التكليفات أو القرار"
+                            )
+                          : l("Review", "مراجعة")}
+                      </span>
+                      <span
+                        className={`ms-auto font-medium tabular-nums ${row.waitingHours >= 24 ? "text-destructive" : ""}`}
+                      >
+                        {row.waitingHours < 1
+                          ? l("Under 1 hour", "أقل من ساعة")
+                          : row.waitingHours + l(" h", " س")}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => open("applications")}>
+                  {l("All applications", "جميع الطلبات")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => open("tickets")}
+                >
+                  {l("Support tickets", "تذاكر الدعم")}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </>
+      )}
+      {stats.isError ? (
+        <ReadError retry={refresh} />
+      ) : (
+        <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
+          <span>
+            {l("All records", "جميع السجلات")}{" "}
+            <strong>{stats.data?.total ?? "—"}</strong>
+          </span>
+          <span>
+            {l("Submitted at least once", "قُدِّمت مرة على الأقل")}{" "}
+            <strong>{stats.data?.submissions ?? "—"}</strong>
+          </span>
+          <span>
+            {l("Current approvals", "الموافقات الحالية")}{" "}
+            <strong>{stats.data?.approved ?? "—"}</strong>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function OwnerOversight({ safety }: { safety: ReactNode }) {
+  const l = useLanguage();
+  return (
+    <Tabs
+      defaultValue="audit"
+      dir={l("ltr", "rtl") as "ltr" | "rtl"}
+      className="min-w-0 gap-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="flex items-center gap-2 text-lg font-semibold">
+          <ShieldCheck className="size-5 text-primary" />
+          {l("Owner oversight", "رقابة المالك")}
+        </h2>
+        <TabsList className="h-auto max-w-full flex-wrap">
+          <TabsTrigger value="audit">{l("Audit", "التدقيق")}</TabsTrigger>
+          <TabsTrigger value="safety">{l("Safety", "السلامة")}</TabsTrigger>
+          <TabsTrigger value="reports">{l("Reports", "التقارير")}</TabsTrigger>
+        </TabsList>
+      </div>
+      <TabsContent value="audit" className="min-w-0 space-y-5">
+        <IntakeMetrics />
+        <AuditHistory />
+      </TabsContent>
+      <TabsContent value="safety">{safety}</TabsContent>
+      <TabsContent value="reports">
+        <ReportDownloads />
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+function IntakeMetrics() {
+  const l = useLanguage();
+  const [days, setDays] = useState<7 | 30 | 90>(30);
+  const query = trpc.reports.intake.useQuery({ days }, { staleTime: 60_000 });
+  const metrics = query.data;
+  const percent = new Intl.NumberFormat(l("en", "ar-SA"), {
+    style: "percent",
+    maximumFractionDigits: 1,
+  });
+  return (
+    <Card>
+      <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+        <CardTitle>
+          {l("Visits and application completion", "الزيارات وإتمام الطلبات")}
+        </CardTitle>
+        <div className="flex flex-wrap gap-1">
+          {([7, 30, 90] as const).map(d => (
+            <Button
+              size="sm"
+              variant={d === days ? "default" : "outline"}
+              key={d}
+              aria-pressed={d === days}
+              onClick={() => setDays(d)}
+            >
+              {d} {l("days", d === 7 ? "أيام" : "يومًا")}
+            </Button>
+          ))}
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {query.isError ? (
+          <ReadError retry={query.refetch} />
+        ) : !metrics ? (
+          <p role="status">{l("Loading…", "جارٍ التحميل…")}</p>
+        ) : (
+          <>
+            <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <Metric
+                label={l("Recorded visits", "الزيارات المسجلة")}
+                value={metrics.visits || "—"}
+              />
+              <Metric
+                label={l("Public pageviews", "مشاهدات الصفحات العامة")}
+                value={metrics.views || "—"}
+              />
+              <Metric
+                label={l("Applications started", "الطلبات التي بدأت")}
+                value={metrics.starts}
+              />
+              <Metric
+                label={l("Submission conversion", "نسبة التحويل إلى تقديم")}
+                value={
+                  metrics.conversion === null
+                    ? "—"
+                    : percent.format(metrics.conversion)
+                }
+              />
+            </dl>
+            <p className="text-sm">
+              {l(
+                `${metrics.submitted} of ${metrics.starts} applications started in this period have been submitted. Resubmissions count once.`,
+                `قُدّم ${metrics.submitted} من أصل ${metrics.starts} طلبًا بدأ خلال هذه الفترة. لا تتكرر الطلبات المعاد تقديمها.`
+              )}
+            </p>
+            {metrics.channels.map(row => (
+              <div key={row.channel}>
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span>
+                    {row.channel === "chatbot"
+                      ? l("Guided chat", "المحادثة الموجهة")
+                      : l("Form", "النموذج")}
+                  </span>
+                  <bdi>
+                    {row.submitted} / {row.starts} ·{" "}
+                    {percent.format(row.submitted / row.starts)}
+                  </bdi>
+                </div>
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-primary"
+                    style={{ width: `${(row.submitted / row.starts) * 100}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {l(
+                "Visits are distinct recorded browser sessions on eligible public pages. No visitor identities are matched to applications. A dash indicates no observations.",
+                "تُحسب الزيارات حسب جلسات المتصفح المسجّلة على الصفحات العامة المؤهلة. لا نربط هويات الزوار بالطلبات. تشير الشرطة إلى عدم توفر مشاهدات."
+              )}
+              {import.meta.env.VITE_PUBLIC_ANALYTICS_ENABLED !== "1" && (
+                <strong>
+                  {" "}
+                  {l(
+                    "Visit collection is off in this build.",
+                    "جمع الزيارات معطّل في هذا الإصدار."
+                  )}
+                </strong>
+              )}
+            </p>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function AuditHistory() {
+  const l = useLanguage();
+  const roles = {
+    all: l("All events", "كل الأحداث"),
+    user: l("Users", "المستخدمون"),
+    committee: l("IRB committee", "لجنة الأخلاقيات"),
+    senior: l("Senior committee", "كبار أعضاء اللجنة"),
+    admin: l("Admins", "المسؤولون"),
+    unattributed: l("System or unrecorded", "النظام أو دور غير مسجل"),
+  };
+  const [role, setRole] = useState<keyof typeof roles>("all");
+  const [pages, setPages] = useState<number[]>([]);
+  const [filter, setFilter] = useState<{
+    applicationId?: number;
+    userId?: number;
+  }>({});
+  const logs = trpc.admin.auditPage.useQuery({
+    ...filter,
+    role: role === "all" ? undefined : role,
+    before: pages.at(-1),
+  });
+  const when = new Intl.DateTimeFormat(l("en-GB", "ar-SA-u-ca-gregory"), {
+    timeZone: "Asia/Riyadh",
+    dateStyle: "medium",
+    timeStyle: "medium",
+  });
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <CardTitle>{l("Activity by role", "الأنشطة حسب الدور")}</CardTitle>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={logs.isFetching}
+            onClick={() => {
+              setPages([]);
+              if (!pages.length) void logs.refetch();
+            }}
+          >
+            <RefreshCw className="size-4" />{" "}
+            {l("Latest events", "أحدث الأحداث")}
+          </Button>
+        </div>
+        <CardDescription>
+          {l(
+            "Roles reflect the account at the time of the action. Earlier entries without a recorded role stay separate. Times are in Riyadh.",
+            "يظهر دور الحساب وقت تنفيذ الإجراء. تُعرض السجلات السابقة بلا دور مسجّل في قسم مستقل. التوقيت بتوقيت الرياض."
+          )}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex flex-wrap gap-1.5">
+          {(Object.keys(roles) as (keyof typeof roles)[]).map(key => (
+            <Button
+              key={key}
+              size="sm"
+              aria-pressed={role === key}
+              onClick={() => {
+                setRole(key);
+                setPages([]);
+              }}
+              variant={role === key ? "default" : "outline"}
+            >
+              {roles[key]}
+            </Button>
+          ))}
+        </div>
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={event => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            setFilter({
+              applicationId: Number(form.get("app")) || undefined,
+              userId: Number(form.get("user")) || undefined,
+            });
+            setPages([]);
+          }}
+          onReset={() => {
+            setFilter({});
+            setPages([]);
+          }}
+        >
+          <label className="grid gap-1 text-xs">
+            {l("Application ID", "رقم الطلب")}
+            <Input name="app" type="number" min={1} max={2147483647} />
+          </label>
+          <label className="grid gap-1 text-xs">
+            {l("Internal user ID", "معرف المستخدم الداخلي")}
+            <Input name="user" type="number" min={1} max={2147483647} />
+          </label>
+          <Button type="submit">{l("Filter", "تصفية")}</Button>
+          <Button type="reset" variant="ghost">
+            {l("Clear", "مسح")}
+          </Button>
+        </form>
+        {logs.isError ? (
+          <ReadError retry={logs.refetch} />
+        ) : logs.isLoading ? (
+          <p role="status">{l("Loading…", "جارٍ التحميل…")}</p>
+        ) : !logs.data?.entries.length ? (
+          <p className="text-sm text-muted-foreground">
+            {l("No matching events.", "لا توجد أحداث مطابقة.")}
+          </p>
+        ) : (
+          <ol className="divide-y">
+            {logs.data.entries.map(log => (
+              <li key={log.id} className="space-y-1 py-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-md bg-muted px-2 py-1 text-xs">
+                    {roles[log.actorRole ?? "unattributed"]}
+                  </span>
+                  <strong dir="auto" className="break-all">
+                    {log.action.replace(/_/g, " ")}
+                  </strong>
+                  <time className="ms-auto text-xs text-muted-foreground">
+                    {when.format(new Date(log.createdAt))}
+                  </time>
+                </div>
+                <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+                  <span>
+                    {l("Event", "حدث")} <bdi>#{log.id}</bdi>
+                  </span>
+                  {log.userId && (
+                    <span>
+                      {l("Internal user ID", "معرف المستخدم الداخلي")}{" "}
+                      <bdi>#{log.userId}</bdi>
+                    </span>
+                  )}
+                  {log.applicationId && (
+                    <span>
+                      {l("Application", "طلب")} <bdi>#{log.applicationId}</bdi>
+                    </span>
+                  )}
+                </div>
+                {log.details && (
+                  <details>
+                    <summary className="flex w-fit cursor-pointer items-center gap-1 text-primary">
+                      <ChevronDown className="size-3" />
+                      {l("Details", "التفاصيل")}
+                    </summary>
+                    <p
+                      dir="auto"
+                      className="whitespace-pre-wrap break-words pt-2"
+                    >
+                      {log.details}
+                    </p>
+                  </details>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+        <PageNavigation
+          pages={pages}
+          setPages={setPages}
+          next={logs.data?.next ?? null}
+        />
+      </CardContent>
+    </Card>
+  );
+}
+
+function ReportDownloads() {
+  const l = useLanguage();
+  const [period, setPeriod] = useState<
+    "day" | "week" | "month" | "quarter" | "year"
+  >("month");
+  const periods = {
+    day: l("Day", "يوم"),
+    week: l("Week", "أسبوع"),
+    month: l("Month", "شهر"),
+    quarter: l("Quarter", "ربع سنة"),
+    year: l("Year", "سنة"),
+  };
+  const trends = trpc.admin.periodAnalytics.useQuery({ granularity: period });
+  const download = trpc.reports.download.useMutation();
+  const exports = {
+    summary: l("Summary", "الملخص"),
+    applications: l("Applications", "الطلبات"),
+    committee: l("Committee", "اللجنة"),
+  };
+  async function save(type: keyof typeof exports) {
+    try {
+      const parts: BlobPart[] = ["\uFEFF"];
+      const csv = (cells: unknown[]) => cells.map(csvCell).join(",") + "\r\n";
+      let before: number | undefined;
+      do {
+        const page = await download.mutateAsync({ type, before });
+        if (!before && !page.rows.length)
+          return toast.info(l("No rows to export.", "لا توجد بيانات للتصدير."));
+        if (!before) parts.push(csv(page.headings));
+        parts.push(page.rows.map(csv).join(""));
+        before = page.next ?? undefined;
+      } while (before);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(
+        new Blob(parts, { type: "text/csv;charset=utf-8" })
+      );
+      link.download = `irb-${type}-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch {
+      toast.error(
+        l("Export failed. Please retry.", "تعذر التصدير. أعد المحاولة.")
+      );
+    }
+  }
+  return (
+    <div className="space-y-5">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <BarChart3 className="size-5" />
+            {l("Application trends", "اتجاهات الطلبات")}
+          </CardTitle>
+          <CardDescription>
+            {l(
+              "Grouped by creation date in UTC. Only decisions with a recorded independent signer count. Empty periods are omitted.",
+              "حسب تاريخ الإنشاء بالتوقيت العالمي. تُحتسب فقط القرارات المسجلة باسم موقّع مستقل. تُستبعد الفترات الخالية."
+            )}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="min-w-0 space-y-4">
+          <div className="flex flex-wrap gap-1">
+            {(Object.keys(periods) as (keyof typeof periods)[]).map(key => (
+              <Button
+                key={key}
+                size="sm"
+                variant={period === key ? "default" : "outline"}
+                aria-pressed={period === key}
+                onClick={() => setPeriod(key)}
+              >
+                {periods[key]}
+              </Button>
+            ))}
+          </div>
+          {trends.isError ? (
+            <ReadError retry={trends.refetch} />
+          ) : trends.isLoading ? (
+            <p role="status">{l("Loading…", "جارٍ التحميل…")}</p>
+          ) : !trends.data?.length ? (
+            <p>
+              {l(
+                "No applications in this period.",
+                "لا توجد طلبات ضمن هذه الفترة."
+              )}
+            </p>
+          ) : (
+            <div className="overflow-auto">
+              <table className="w-full text-start text-sm tabular-nums">
+                <thead>
+                  <tr>
+                    {[
+                      l("Period", "الفترة"),
+                      l("Started", "بدأ"),
+                      l("Submitted", "مقدّم"),
+                      l("Approved", "مقبول"),
+                      l("Rejected", "مرفوض"),
+                      l("Retracted", "مسحوب"),
+                    ].map(label => (
+                      <th key={label} className="p-2 text-start">
+                        {label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {trends.data.map((row: Record<string, string | number>) => (
+                    <tr key={row.period} className="border-t">
+                      {[
+                        "period",
+                        "total",
+                        "submissions",
+                        "approved",
+                        "rejected",
+                        "retracted",
+                      ].map(key => (
+                        <td key={key} className="whitespace-nowrap p-2">
+                          <bdi>{row[key]}</bdi>
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>{l("Download reports", "تنزيل التقارير")}</CardTitle>
+          <CardDescription>
+            {l(
+              "All dates. Exports exclude contact details, protocol text and attachments.",
+              "جميع التواريخ. لا تتضمن الملفات بيانات الاتصال أو نصوص البروتوكولات أو المرفقات."
+            )}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap gap-2">
+          {(Object.keys(exports) as (keyof typeof exports)[]).map(key => (
+            <Button
+              key={key}
+              variant="outline"
+              disabled={download.isPending}
+              onClick={() => void save(key)}
+            >
+              <Download className="size-4" />
+              {exports[key]} · CSV
+            </Button>
+          ))}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

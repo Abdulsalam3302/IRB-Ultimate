@@ -1,6 +1,6 @@
-# IRB Saudi Arabia 2.6.0
+# IRB Saudi Arabia 2.7.0 · Review candidate
 
-Official site: **[irb-sa.org](https://irb-sa.org)** · Release notes: [docs/release-2.6.md](docs/release-2.6.md)
+[Public site](https://irb-sa.org) · [Review guide, registration checklist and release steps](docs/release-2.7.0.md) · [Previous release](docs/release-2.6.md)
 
 IRB Saudi Arabia (repository: IRB Ultimate) is a bilingual Arabic/English research ethics workflow platform being prepared for a controlled Saudi Arabia pilot. It supports protocol drafting, advisory AI checks, qualified human committee review, decision records, and public verification of eligible decisions.
 
@@ -10,10 +10,11 @@ IRB Saudi Arabia (repository: IRB Ultimate) is a bilingual Arabic/English resear
 
 - Guides applicants through declarations, classification, detailed protocols, uploads, and revisions in Arabic and English.
 - Provides bounded AI drafting and advisory review. Missing information, malformed output, and unavailable providers remain explicit; AI does not issue approval or manufacture evidence.
-- Runs two advisory model panels, each comprising six domain analyses and a synthesis. These are model outputs, not hundreds of experts, independent human votes, or a committee quorum.
+- Automatically queues two stage checks and two structured six-domain assessments for every submission. The owner can request a supplementary advisory assessment. All decisions require authorized human review.
+- Separates applicant, committee, senior committee and administrator permissions. The owner has a consolidated oversight area. Appeals require a senior reviewer independent of the original decision.
 - Records human committee assignments, decisions, audit history and decision provenance. Draft edits invalidate prior AI checks, and locked applications reject chat changes.
 - Generates status-aware PDF/DOCX decision records, draft proposals, and bilingual resource templates. Public decision copies are redacted and require recorded human provenance; legacy automated approvals are not retroactively attested.
-- Screens every submission automatically as a confidential reviewer aid (AI stage reviews plus deterministic attention checks). Applicants see progress only; reviewers and administrators see findings, and anything needing judgement is escalated to people.
+- Protects confidential screening results. Applicants see progress while assigned reviewers can inspect findings and deterministic checks.
 - Helps applicants exceed the minimum with instant, bilingual pre-submission quality tips and a coaching chat assistant.
 - Runs a 24-hour first-review service standard: 24-hour assignment windows, due-soon reminders, automatic renewal/reassignment of lapsed assignments (least-loaded independent reviewer first) and administrator escalation, with measured results in Observability.
 - Exposes public information for search/answer engines and read-only browser WebMCP tools and authenticated server MCP workflow tools (including draft edits and submission). Automation receives no authority to approve research or bypass authentication.

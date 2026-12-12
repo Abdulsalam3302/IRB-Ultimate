@@ -35,7 +35,7 @@ beforeEach(() => {
   vi.clearAllMocks(); vi.stubEnv("STAFF_MFA_REQUIRED", "true");
   login(7);
   mocks.file.mockResolvedValue({ id: 123, userId: 8, applicationId: 42, fileKey: "8/synthetic-staff-document.pdf" });
-  mocks.application.mockResolvedValue({ id: 42, applicantId: 7 });
+  mocks.application.mockResolvedValue({ id: 42, applicantId: 7, status: "under_review", submittedAt: new Date() });
   mocks.committee.mockResolvedValue(null); mocks.reviews.mockResolvedValue([]);
   mocks.storageGet.mockResolvedValue({ key: "8/synthetic-staff-document.pdf", url: "https://storage.example.invalid/synthetic-signed-download" });
 });
@@ -84,6 +84,14 @@ describe("private downloads follow application ownership and staff authority", (
     login(10, "reviewer", "aal2");
     mocks.committee.mockResolvedValue({ id: 50, isActive: true, appointedAt: new Date(), qualificationReference: "Synthetic appointment evidence" });
     mocks.reviews.mockResolvedValue(condition === "unassigned" ? [] : [{ committeeMemberId: 50, status: "expired", expiresAt: new Date(Date.now() - 60_000) }]);
+    expect((await download()).status).toBe(403);
+    expect(mocks.storageGet).not.toHaveBeenCalled();
+  });
+  it.each(["rejected", "resubmission_required", "draft"])("ends assignment access to %s even with a future expiry", async status => {
+    login(10, "user", "aal2");
+    mocks.application.mockResolvedValue({ id: 42, applicantId: 7, status, submittedAt: new Date() });
+    mocks.committee.mockResolvedValue({ id: 50, isActive: true, appointedAt: new Date(), qualificationReference: "Synthetic appointment evidence" });
+    mocks.reviews.mockResolvedValue([{ committeeMemberId: 50, status: "rejected", expiresAt: new Date(Date.now() + 60_000) }]);
     expect((await download()).status).toBe(403);
     expect(mocks.storageGet).not.toHaveBeenCalled();
   });

@@ -3,10 +3,23 @@ import { notifyOwner } from "./notification";
 import { adminProcedure, ownerProcedure, publicProcedure, router } from "./trpc";
 import { ENV } from "./env";
 import { invokeLLM } from "./llm";
-import { describeAiOutage } from "../aiReview";
 import { inspectLlmBudget, reserveLlmCall } from "./budget";
 import { TRPCError } from "@trpc/server";
 import { remoteScannerStatus } from "../services/remoteScanner";
+
+function ownerAiDiagnostic(error: unknown) {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "LLM provider unavailable (HTTP 402)") return "Provider billing blocked the request. Check available credit, then retry after one minute.";
+  if (message === "LLM provider unavailable (HTTP 401)") return "The provider refused authentication. Verify the configured key, then retry after one minute.";
+  if (message === "LLM provider unavailable (HTTP 429)") return "The AI provider rate limit was reached. Wait before testing again.";
+  if (error instanceof TRPCError && error.code === "TOO_MANY_REQUESTS") return "Daily AI budget exhausted.";
+  if (process.env.AI_ENABLED === "0") return "AI processing is disabled by the operator.";
+  return "The AI provider check failed. Review the configured model, network and provider status.";
+}
+
+function providerOrigin() {
+  try { return new URL(ENV.llmApiUrl).origin; } catch { return null; }
+}
 
 export const systemRouter = router({
   health: publicProcedure
@@ -50,7 +63,7 @@ export const systemRouter = router({
         ok: false,
         provider: ENV.llmProvider,
         model: ENV.llmModel,
-        baseUrl: ENV.llmApiUrl || null,
+        baseUrl: providerOrigin(),
         error: "LLM_API_KEY / LLM_API_URL not set",
         budget,
       } as const;
@@ -69,8 +82,8 @@ export const systemRouter = router({
         ok: text.trim() === "OK",
         provider: ENV.llmProvider,
         model: ENV.llmModel,
-        baseUrl: ENV.llmApiUrl,
-        sample: text.slice(0, 80),
+        baseUrl: providerOrigin(),
+        sample: text.trim() === "OK" ? "OK" : "",
         budget,
       } as const;
     } catch (err) {
@@ -79,8 +92,8 @@ export const systemRouter = router({
         ok: false,
         provider: ENV.llmProvider,
         model: ENV.llmModel,
-        baseUrl: ENV.llmApiUrl,
-        error: describeAiOutage(err),
+        baseUrl: providerOrigin(),
+        error: ownerAiDiagnostic(err),
         budget,
       } as const;
     }

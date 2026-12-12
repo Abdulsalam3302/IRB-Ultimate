@@ -7,71 +7,55 @@ import { Progress } from "@/components/ui/progress";
 import { trpc } from "@/lib/trpc";
 import { useLocation, useSearch } from "wouter";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
 import { Loader2, Sparkles, AlertCircle, RefreshCw } from "lucide-react";
 import { useT } from "@/contexts/LanguageContext";
 import { getLoginUrl } from "@/const";
-import { friendlyChatSendError, sendChatApplicationTurn } from "@/lib/chatSend";
+import { friendlyChatSendError, sendChatApplicationTurn, type ChatSendResult } from "@/lib/chatSend";
 
-const CHAT_HISTORY_CAP = 16;
+import { requirementPath } from "@shared/applicationRequirements";
+import { STAGE2_FIELDS, stage2FieldLabel } from "@shared/stage2Fields";
+import { stage1FieldLabel } from "@shared/stage1Fields";
+import { useQueryClient } from "@tanstack/react-query";
 
 function introMessage(isAr: boolean): Message {
   return {
     role: "assistant",
     content: isAr
-      ? "مرحباً. أنا مساعد طلبات لجنة أخلاقيات البحث (IRB) في المملكة العربية السعودية. سأعمل معك لإكمال طلبك عبر المحادثة بدل تعبئة النموذج الطويل، وسأرتّب إجاباتك حتى يصبح الطلب جاهزاً للتقديم. لنبدأ: ما عنوان دراستك البحثية؟"
-      : "Hello. I am the IRB Saudi Arabia application assistant. I will work with you to complete your IRB application through conversation rather than a long form, and I will refine your answers until the application is ready to submit. Let's start: what is the title of your research study?",
+      ? "لنبدأ بعنوان الدراسة وهدفها. يمكنك أيضاً لصق ملخّص البروتوكول دون أي بيانات تعريفية. سأرتّب الإجابات في مسودتك وأطلب توضيح ما ينقص."
+      : "Start with your study title and objective, or paste a short protocol summary without identifying details. I’ll organize your answers in the draft and ask about gaps.",
   };
 }
 
-const FIELD_LABELS: Record<string, { en: string; ar: string }> = {
-  researchTitle: { en: "Research title", ar: "عنوان البحث" },
-  researchType: { en: "Study type", ar: "نوع الدراسة" },
-  irbCategory: { en: "IRB category", ar: "فئة IRB" },
-  principalInvestigator: { en: "Principal investigator", ar: "الباحث الرئيسي" },
-  piEmail: { en: "PI email", ar: "بريد الباحث" },
-  piInstitution: { en: "Institution", ar: "المؤسسة" },
-  piDepartment: { en: "Department", ar: "القسم" },
-  researchObjectives: { en: "Objectives", ar: "الأهداف" },
-  methodology: { en: "Methodology", ar: "المنهجية" },
-  sampleSize: { en: "Sample size", ar: "حجم العينة" },
-  targetPopulation: { en: "Target population", ar: "المجتمع المستهدف" },
-  inclusionCriteria: { en: "Inclusion criteria", ar: "معايير التضمين" },
-  exclusionCriteria: { en: "Exclusion criteria", ar: "معايير الاستبعاد" },
-  dataCollectionMethods: { en: "Data collection", ar: "جمع البيانات" },
-  informedConsentProcess: { en: "Informed consent", ar: "الموافقة المستنيرة" },
-  riskAssessment: { en: "Risks", ar: "المخاطر" },
-  benefitAssessment: { en: "Benefits", ar: "المنافع" },
-  confidentialityMeasures: { en: "Confidentiality", ar: "السرية" },
-  conflictOfInterest: { en: "Conflicts of interest", ar: "تعارض المصالح" },
-  declaration_honesty: { en: "Honesty declaration", ar: "إقرار الأمانة" },
-  stage1_ai_review_pass: { en: "Stage 1 AI review", ar: "مراجعة AI المرحلة 1" },
-  stage2_ai_review_pass: { en: "Stage 2 AI review", ar: "مراجعة AI المرحلة 2" },
-};
-
-function labelFor(key: string, isAr: boolean): string {
-  const row = FIELD_LABELS[key];
-  if (!row) return key.replace(/_/g, " ");
-  return isAr ? row.ar : row.en;
+const isProtocolField = (key: string) => STAGE2_FIELDS.some(field => field.key === key);
+function labelFor(key: string, isAr: boolean) {
+  if (key.startsWith("declaration_")) return isAr ? "مراجعة الإقرارات" : "Review declarations";
+  if (isProtocolField(key)) return stage2FieldLabel(key, isAr);
+  return stage1FieldLabel(key === "questionnaire_file" ? "questionnaireFileUrl"
+    : key === "retrospective_data_source" ? "retrospectiveDataSource" : key, isAr);
 }
 
 export default function ChatApplication() {
-  const { isAuthenticated, loading } = useAuth();
+  const { user, isAuthenticated, loading } = useAuth();
+  const cache = useQueryClient();
   const [, setLocation] = useLocation();
   const search = useSearch();
   const params = useMemo(() => new URLSearchParams(search), [search]);
-  const rawAppId = Number(params.get("id") || 0);
+  const rawAppId = /^\d+$/.test(params.get("id") ?? "") ? Number(params.get("id")) : 0;
   const appId = Number.isSafeInteger(rawAppId) && rawAppId > 0 ? rawAppId : 0;
   const { lang } = useT();
   const isAr = lang === "ar";
   const started = useRef(false);
   const invalidAppId = params.has("id") && !appId;
 
+  const utils = trpc.useUtils();
+  const [updated, setUpdated] = useState<string[]>([]);
   const [messages, setMessages] = useState<Message[]>(() => [
     introMessage(isAr),
   ]);
   const [missing, setMissing] = useState<string[] | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
+  const [manual, setManual] = useState(false);
+  const fallback = useRef<HTMLDivElement>(null);
   const [sending, setSending] = useState(false);
   const pendingUserText = useRef<string | null>(null);
   const hydrated = useRef(false);
@@ -86,12 +70,17 @@ export default function ChatApplication() {
     pendingUserText.current = null;
     setMessages([introMessage(isAr)]);
     setMissing(null);
+    setUpdated([]);
     setLastError(null);
+    setManual(false);
   }, [appId]);
+  useEffect(() => {
+    if (lastError) fallback.current?.scrollIntoView({ block: "center" });
+  }, [lastError]);
 
   const history = trpc.chatApplication.history.useQuery(
     { applicationId: appId },
-    { enabled: isAuthenticated && appId > 0 },
+    { enabled: isAuthenticated && appId > 0, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0 },
   );
 
   useEffect(() => {
@@ -105,12 +94,13 @@ export default function ChatApplication() {
 
   const createApp = trpc.application.create.useMutation({
     onSuccess: data => {
-      setLocation(`/chat-apply?id=${data.id}`);
+      if (!mounted.current || activeAppId.current) return;
+      setLocation(`/chat-apply?id=${data.id}`, { replace: true });
     },
     onError: e => {
-      started.current = false;
-      setLastError(e.message);
-      toast.error(e.message);
+      if (e.data?.code === "TOO_MANY_REQUESTS") {
+        setLastError(isAr ? "بلغت حد المسودات المفتوحة. افتح طلباً موجوداً من لوحة التحكم." : "Open draft limit reached. Resume an existing application from the dashboard.");
+      }
     },
   });
 
@@ -122,17 +112,20 @@ export default function ChatApplication() {
 
   const chat = trpc.chatApplication.sendMessage.useMutation();
 
-  const applyReply = (data: { reply: string; missing: string[]; updatesApplied: string[] }) => {
+  const applyReply = (data: ChatSendResult) => {
     setLastError(null);
     pendingUserText.current = null;
-    setMessages(prev => [...prev, { role: "assistant", content: data.reply }]);
+    setMessages(prev => [
+      ...(data.withheld ? prev.slice(0, -1) : prev),
+      { role: "assistant", content: data.reply },
+    ]);
     setMissing(data.missing);
     if (data.updatesApplied.length > 0) {
-      toast.success(
-        isAr
-          ? `تم تحديث: ${data.updatesApplied.map(k => labelFor(k, true)).join("، ")}`
-          : `Updated: ${data.updatesApplied.map(k => labelFor(k, false)).join(", ")}`,
-      );
+      setUpdated(data.updatesApplied);
+      // Never initialize the editor from an earlier cached copy after a chat edit.
+      utils.application.getById.reset({ id: appId });
+      utils.application.getSubmissionReadiness.reset({ id: appId });
+      void utils.application.myApplications.invalidate();
     }
   };
 
@@ -145,15 +138,16 @@ export default function ChatApplication() {
     inFlight.current = true;
     setSending(true);
     setLastError(null);
+    setManual(false);
     try {
       const data = await sendChatApplicationTurn(payload, () => chat.mutateAsync(payload));
       if (!mounted.current || activeAppId.current !== payload.applicationId) return;
       applyReply(data);
-    } catch {
+    } catch (error) {
       if (!mounted.current || activeAppId.current !== payload.applicationId) return;
-      const friendly = friendlyChatSendError(isAr);
-      setLastError(friendly);
-      toast.error(friendly);
+      const code = (error as { data?: { code?: string } })?.data?.code;
+      setManual(code === "SERVICE_UNAVAILABLE" || code === "TOO_MANY_REQUESTS");
+      setLastError(friendlyChatSendError(isAr, code));
     } finally {
       inFlight.current = false;
       if (mounted.current) setSending(false);
@@ -165,33 +159,14 @@ export default function ChatApplication() {
     const next = [...messages, { role: "user" as const, content }];
     setMessages(next);
     pendingUserText.current = content;
-    const payload = next
-      .filter(
-        (m): m is { role: "user" | "assistant"; content: string } =>
-          m.role === "user" || m.role === "assistant"
-      )
-      .slice(-CHAT_HISTORY_CAP);
-    void dispatchTurn({
-      applicationId: appId,
-      messages: payload,
-      lang: isAr ? "ar" : "en",
-    });
+    // The service retrieves its own trusted history. Only send this new answer.
+    void dispatchTurn({ applicationId: appId, messages: [{ role: "user", content }], lang });
   };
 
   const retry = () => {
-    const text = pendingUserText.current;
-    if (!text) return;
-    const payload = messages
-      .filter(
-        (m): m is { role: "user" | "assistant"; content: string } =>
-          m.role === "user" || m.role === "assistant"
-      )
-      .slice(-CHAT_HISTORY_CAP);
-    void dispatchTurn({
-      applicationId: appId,
-      messages: payload,
-      lang: isAr ? "ar" : "en",
-    });
+    const content = pendingUserText.current;
+    if (!content || history.isError || history.data?.editable === false) return;
+    void dispatchTurn({ applicationId: appId, messages: [{ role: "user", content }], lang });
   };
 
   if (loading) {
@@ -253,15 +228,22 @@ export default function ChatApplication() {
     );
   }
 
-  const remaining = missing?.length;
-  const progress =
-    remaining == null ? 0 : remaining === 0 ? 100 : Math.max(8, Math.min(95, 100 - remaining * 4));
+  const editable = history.data?.editable !== false;
+  const required = new Set(missing);
+  const protocolGaps = STAGE2_FIELDS.filter(({ key }) => required.has(key));
+  const hasDeclarations = missing?.some(key => key.startsWith("declaration_"));
+  const studyGaps = missing?.filter(key => !isProtocolField(key) && !key.startsWith("declaration_")) ?? [];
+  const nextField = hasDeclarations ? "declaration_phase" : studyGaps[0] || protocolGaps[0]?.key;
+  const nextPath = nextField
+    ? requirementPath(appId, nextField, isProtocolField(nextField) ? 2 : 1)
+    : `/apply/${appId}/submit`;
+  const answered = STAGE2_FIELDS.length - protocolGaps.length;
 
   return (
     <div className="min-h-screen bg-background">
       <Navbar showBack backTo="/dashboard" />
       <div className="container py-6 max-w-3xl">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-wrap items-center gap-3 justify-between mb-4">
           <div>
             <h1 className="text-xl font-bold flex items-center gap-2">
               <Sparkles className="h-5 w-5 text-primary" />
@@ -269,58 +251,97 @@ export default function ChatApplication() {
             </h1>
             <p className="text-sm text-muted-foreground">
               {isAr
-                ? `طلب #${appId} — بديل عن النموذج التقليدي`
-                : `Application #${appId} — alternative to the traditional form`}
+                ? `رقم الطلب ${appId}`
+                : `Application #${appId}`}
             </p>
           </div>
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setLocation(`/apply/${appId}/declaration`)}
+            disabled={sending || !missing}
+            onClick={() => setLocation(editable ? nextPath : `/application/${appId}`)}
           >
-            {isAr ? "المسار التقليدي" : "Traditional form"}
+            {!editable ? (isAr ? "عرض حالة الطلب" : "View status")
+              : nextField ? labelFor(nextField, isAr)
+              : isAr ? "مراجعة الطلب قبل التقديم" : "Review before submitting"}
           </Button>
         </div>
 
-        <Card className="mb-4">
-          <CardContent className="py-3 space-y-2">
-            <div className="flex items-center justify-between text-sm">
-              <span className="font-medium">
-                {isAr ? "تقدم الطلب" : "Application progress"}
-              </span>
-              <span className="text-muted-foreground">
-                {remaining == null
-                  ? (isAr ? "جارٍ التحقق من المتطلبات" : "Checking requirements")
-                  : remaining === 0
-                  ? isAr
-                    ? "جاهز للمتابعة في النموذج التقليدي لإكمال الإقرار والمراجعة"
-                    : "Ready — finish declaration & AI review in the traditional form"
-                  : isAr
-                    ? `${remaining} متطلبات متبقية`
-                    : `${remaining} items remaining`}
-              </span>
-            </div>
-            <Progress value={progress} className="h-1.5" />
-            {missing && missing.length > 0 && (
-              <p className="text-xs text-muted-foreground">
-                <span className="font-medium">
-                  {isAr ? "التالي:" : "Next:"}
-                </span>{" "}
-                {missing.slice(0, 6).map(k => labelFor(k, isAr)).join(isAr ? "، " : ", ")}
-              </p>
-            )}
-          </CardContent>
-        </Card>
+        {missing && editable && (
+          <Card className="mb-4">
+            <CardContent className="py-3 space-y-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className="font-medium">{isAr ? "إجابات البروتوكول" : "Protocol answers"}</span>
+                <span dir="ltr">{answered} / {STAGE2_FIELDS.length}</span>
+              </div>
+              <Progress aria-label={isAr ? "إجابات البروتوكول" : "Protocol answers"} value={100 * answered / STAGE2_FIELDS.length} className="h-1.5" />
+              {protocolGaps.length > 0 && (
+                <p className="text-muted-foreground">
+                  {isAr ? "تابع الحديث عن " : "Continue with "}
+                  {protocolGaps.slice(0, 3).map(field => isAr ? field.ar : field.en).join(isAr ? "، " : ", ")}
+                </p>
+              )}
+              {(hasDeclarations || studyGaps.length > 0) && (
+                <p className="text-xs text-muted-foreground">
+                  {isAr ? "أكمل الإقرارات وبيانات الدراسة والباحث في النموذج قبل التقديم." : "Complete the declarations and study and investigator details in the form before submission."}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" disabled={sending} onClick={() => setLocation(`/apply/${appId}/stage1`)}>
+                  {isAr ? "بيانات الدراسة" : "Study details"}
+                </Button>
+                <Button size="sm" variant="outline" disabled={sending} onClick={() => setLocation(`/apply/${appId}/stage2`)}>
+                  {isAr ? "تعديل البروتوكول" : "Edit protocol"}
+                </Button>
+              </div>
+              {updated.length > 0 && (
+                <div role="status" className="border-t pt-2">
+                  <p className="font-medium">{isAr ? "راجع آخر التعديلات المحفوظة" : "Check the latest saved changes"}</p>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1">
+                    {updated.map(key => (
+                      <button key={key} disabled={sending} className="text-primary underline" onClick={() => setLocation(requirementPath(appId, key, isProtocolField(key) ? 2 : 1))}>
+                        {labelFor(key, isAr)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {!editable && <p role="status">{isAr ? "المحادثة للقراءة فقط بعد التقديم." : "This conversation is read-only after submission."}</p>}
 
         {lastError && (
-          <Card className="mb-4 border-destructive/40 bg-destructive/5">
-            <CardContent className="py-3 flex items-center justify-between gap-3 text-sm">
-              <span>
-                {isAr
-                  ? "تعذر إرسال الرسالة. تحقق من الاتصال وحاول مرة أخرى."
-                  : "Could not send that message. Check your connection and try again."}
-              </span>
-              <Button size="sm" variant="outline" onClick={retry} disabled={sending}>
+          <Card ref={fallback} className="mb-4 border-amber-500/40 bg-amber-500/5">
+            <CardContent className="py-3 space-y-3 text-sm">
+              <p role="alert">{lastError}</p>
+              {manual && editable && (
+                <>
+                  <p className="font-medium">
+                    {isAr ? "تابع يدوياً في المسودة نفسها دون ذكاء اصطناعي" : "Continue in the same draft without AI"}
+                  </p>
+                  {protocolGaps[0] && (
+                    <p>
+                      {isAr ? protocolGaps[0].helpAr : protocolGaps[0].helpEn}
+                      {" "}
+                      {isAr ? "ستظهر رسالتك الأخيرة للمراجعة قبل استخدامها." : "You can review your last message before using it."}
+                    </p>
+                  )}
+                  <Button size="sm" className="whitespace-normal h-auto" onClick={() => {
+                    const gap = protocolGaps[0];
+                    if (gap && pendingUserText.current && user) {
+                      // Private temporary handoff. Never put an answer in the URL or browser history.
+                      cache.setQueryData(["manual-chat-answer", user.id, appId], pendingUserText.current);
+                    }
+                    setLocation(gap ? requirementPath(appId, gap.key, 2) : nextPath);
+                  }}>
+                    {protocolGaps[0] ? (isAr ? `أكمل «${protocolGaps[0].ar}»` : `Complete ${protocolGaps[0].en.toLowerCase()}`)
+                      : isAr ? "الانتقال إلى النموذج" : "Continue in the form"}
+                  </Button>
+                </>
+              )}
+              <Button size="sm" variant="outline" className="ms-2" onClick={retry} disabled={sending}>
                 <RefreshCw className="h-3.5 w-3.5 me-1" />
                 {isAr ? "إعادة" : "Retry"}
               </Button>
@@ -340,21 +361,13 @@ export default function ChatApplication() {
         </p>
         {history.isError && <div role="alert" className="mb-4 rounded-lg border p-3"><p>{isAr ? "تعذر تحميل سجل الطلب. أعد المحاولة قبل إرسال معلومات جديدة." : "The application history could not be loaded. Retry before sending more information."}</p><Button variant="outline" onClick={() => history.refetch()}>{isAr ? "إعادة التحميل" : "Reload history"}</Button></div>}
         <AIChatBox
+          key={appId}
           messages={messages}
+          readOnly={!editable}
           isLoading={sending || history.isLoading || history.isError || !hydrated.current}
           onSendMessage={send}
           placeholder={
             isAr ? "اكتب إجابتك هنا..." : "Type your answer here..."
-          }
-          suggestedPrompts={
-            messages.length <= 1
-              ? isAr
-                ? ["دراسة سريرية على مرضى السكري", "استبيان عن جودة الحياة"]
-                : [
-                    "Clinical trial on diabetes patients",
-                    "Survey on quality of life",
-                  ]
-              : undefined
           }
           height={520}
         />

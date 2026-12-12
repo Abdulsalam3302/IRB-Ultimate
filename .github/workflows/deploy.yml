@@ -34,6 +34,35 @@ jobs:
           SUCCESS=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?head_sha=$CANDIDATE&status=completed" --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
           test "$SUCCESS" -gt 0 || { echo 'No passing CI for this revision.'; exit 1; }
           echo "sha=$CANDIDATE" >> "$GITHUB_OUTPUT"
+      - name: Check deployment credential rotation date
+        env:
+          VERCEL_TOKEN_EXPIRES_AT: ${{ vars.VERCEL_TOKEN_EXPIRES_AT }}
+        run: |
+          python3 - <<'PY'
+          import datetime, os
+          value = os.environ.get('VERCEL_TOKEN_EXPIRES_AT', '')
+          if not value:
+              raise SystemExit('Set VERCEL_TOKEN_EXPIRES_AT to the token expiration date (YYYY-MM-DD).')
+          remaining = (datetime.date.fromisoformat(value) - datetime.datetime.now(datetime.timezone.utc).date()).days
+          if remaining <= 0:
+              raise SystemExit('The deployment token has reached its rotation date. Replace VERCEL_TOKEN before deploying.')
+          if remaining <= 14:
+              print(f'::warning::Rotate the Vercel deployment token within {remaining} days.')
+          PY
+      - name: Verify frontend access before backend rollout
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
+        run: |
+          set -euo pipefail
+          test -n "$VERCEL_ORG_ID" && test -n "$VERCEL_PROJECT_ID" && test -n "$VERCEL_TOKEN" && test -n "$PUBLIC_SITE_URL" || exit 1
+          curl -fsS --max-time 20 -H "Authorization: Bearer $VERCEL_TOKEN" \
+            "https://api.vercel.com/v9/projects/${VERCEL_PROJECT_ID}?teamId=${VERCEL_ORG_ID}" |
+            jq -es --arg id "$VERCEL_PROJECT_ID" --arg team "$VERCEL_ORG_ID" 'length == 1 and .[0].id == $id and .[0].accountId == $team' >/dev/null || {
+              echo '::error::Check Vercel credentials and project scope. Backend rollout cancelled.'; exit 1;
+            }
   deploy-render:
     needs: verified-revision
     runs-on: ubuntu-24.04
@@ -135,21 +164,6 @@ jobs:
       - uses: actions/setup-node@v7
         with: {node-version: 24, cache: pnpm}
       - run: npm install -g vercel@55.0.0
-      - name: Check deployment credential rotation date
-        env:
-          VERCEL_TOKEN_EXPIRES_AT: ${{ vars.VERCEL_TOKEN_EXPIRES_AT }}
-        run: |
-          python3 - <<'PY'
-          import datetime, os
-          value = os.environ.get('VERCEL_TOKEN_EXPIRES_AT', '')
-          if not value:
-              raise SystemExit('Set VERCEL_TOKEN_EXPIRES_AT to the token expiration date (YYYY-MM-DD).')
-          remaining = (datetime.date.fromisoformat(value) - datetime.datetime.now(datetime.timezone.utc).date()).days
-          if remaining <= 0:
-              raise SystemExit('The deployment token has reached its rotation date. Replace VERCEL_TOKEN before deploying.')
-          if remaining <= 14:
-              print(f'::warning::Rotate the Vercel deployment token within {remaining} days.')
-          PY
       - name: Deploy verified frontend revision
         env:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
@@ -159,6 +173,7 @@ jobs:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
           VITE_PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
+          VITE_PUBLIC_ANALYTICS_ENABLED: ${{ vars.VITE_PUBLIC_ANALYTICS_ENABLED }}
         run: |
           set -euo pipefail
           test -n "$VERCEL_TOKEN" && test -n "$VITE_PUBLIC_SITE_URL"
@@ -167,6 +182,7 @@ jobs:
             --build-env "VITE_SUPABASE_URL=$VITE_SUPABASE_URL" \
             --build-env "VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_ANON_KEY" \
             --build-env "VITE_PUBLIC_SITE_URL=$VITE_PUBLIC_SITE_URL" \
+            --build-env "VITE_PUBLIC_ANALYTICS_ENABLED=$VITE_PUBLIC_ANALYTICS_ENABLED" \
             --build-env 'VITE_APP_ID=irb-sa-prod'
       - name: Notify search engines (IndexNow)
         continue-on-error: true

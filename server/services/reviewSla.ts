@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { applications, auditLog, committeeMembers, notifications, reviewAssignments, users } from "../../drizzle/schema";
-import { getDb } from "../db";
+import { auditActorRole, getDb } from "../db";
 import { enqueueAdministrativeEmail } from "../emailService";
 import { startAdaptivePoller } from "../_core/adaptivePoller";
 import { safeLogError } from "../_core/safeLog";
@@ -48,7 +48,7 @@ async function activeAdmins(excludeUserId?: number): Promise<number[]> {
 
 const scoped = (ids?: number[]) => (ids && ids.length ? inArray(applications.id, ids) : undefined);
 
-/** Awaiting applications (never a decision on the current submission). A resubmission keeps an older humanDecisionAt. */
+/** Awaiting applications (never a decision on the current submission). Legacy resubmissions may retain an older humanDecisionAt. */
 const awaitingDecision = () => and(
   inArray(applications.status, [...AWAITING]),
   sql`${applications.submittedAt} IS NOT NULL`,
@@ -68,7 +68,9 @@ async function topUpApplication(applicationId: number, now: Date, scope: SweepSc
     await tx.update(reviewAssignments).set({ status: "expired" })
       .where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "pending"), lte(reviewAssignments.expiresAt, now)));
     const rows = await tx.select({ memberId: reviewAssignments.committeeMemberId, status: reviewAssignments.status, expiresAt: reviewAssignments.expiresAt })
-      .from(reviewAssignments).where(eq(reviewAssignments.applicationId, app.id));
+      .from(reviewAssignments)
+      .innerJoin(committeeMembers,eq(reviewAssignments.committeeMemberId, committeeMembers.id))
+      .where(and(eq(committeeMembers.isActive,true),eq(reviewAssignments.applicationId, app.id)));
     // Votes on this submission round plus live assignments count toward the requirement
     // (earlier rounds were marked expired at resubmission).
     const active = rows.filter(row => row.status === "approved" || row.status === "rejected" || (row.status === "pending" && row.expiresAt.getTime() > now.getTime()));
@@ -107,9 +109,10 @@ export async function reassignExpiredReviews(actorUserId: number | null = null, 
   const short = await db.select({ id: applications.id }).from(applications)
     .leftJoin(reviewAssignments, and(eq(reviewAssignments.applicationId, applications.id),
       or(inArray(reviewAssignments.status, ["approved", "rejected"]), and(eq(reviewAssignments.status, "pending"), gt(reviewAssignments.expiresAt, now)))))
+    .leftJoin(committeeMembers, and(eq(committeeMembers.id,reviewAssignments.committeeMemberId),eq(committeeMembers.isActive,true)))
     .where(and(awaitingDecision(), scoped(scope.applicationIds)))
     .groupBy(applications.id, applications.irbCategory, applications.submittedAt)
-    .having(sql`COUNT(${reviewAssignments.id}) < CASE WHEN ${applications.irbCategory} = 'full_board' THEN 5 ELSE 1 END`)
+    .having(sql`COUNT(DISTINCT ${committeeMembers.userId}) < CASE WHEN ${applications.irbCategory} = 'full_board' THEN 5 ELSE 1 END`)
     .orderBy(applications.submittedAt).limit(SWEEP_LIMIT);
   let reassigned = 0, renewed = 0;
   for (const { id } of short) {
@@ -133,7 +136,7 @@ export async function reassignExpiredReviews(actorUserId: number | null = null, 
     .where(and(eq(reviewAssignments.status, "pending"), lte(reviewAssignments.expiresAt, now), scope.applicationIds?.length ? inArray(reviewAssignments.applicationId, scope.applicationIds) : undefined));
   const expired = Number(lapsedCount?.cnt ?? 0);
   if (expired || reassigned || renewed) {
-    await db.insert(auditLog).values({ userId: actorUserId, action: "review_sla_reassign", details: `Retired ${expired} lapsed assignments; assigned ${reassigned} reviewers; renewed ${renewed}.` });
+    await db.insert(auditLog).values({ userId: actorUserId, actorRole: auditActorRole(actorUserId), action: "review_sla_reassign", details: `Retired ${expired} lapsed assignments; assigned ${reassigned} reviewers; renewed ${renewed}.` });
   }
   return { expired, reassigned, renewed };
 }

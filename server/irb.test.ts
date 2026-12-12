@@ -398,7 +398,7 @@ describe("review.submitReview input validation", () => {
       await caller.review.submitReview({
         reviewId: 999999,
         decision: "approved",
-        comments: "Looks good",
+        comments: "Looks good", independent: true,
       });
     } catch (e: any) {
       expect(e.code).not.toBe("BAD_REQUEST");
@@ -739,22 +739,9 @@ describe("application.submitAiFeedback", () => {
   });
 });
 
-describe("admin.directApproval", () => {
-  it("rejects non-admin users", async () => {
-    const ctx = createUserContext({ role: "user" });
-    const caller = appRouter.createCaller(ctx);
-    await expect(
-      caller.admin.directApproval({ applicationId: 1 })
-    ).rejects.toThrow();
-  });
-
-  it("rejects unauthenticated users", async () => {
-    const ctx = createUnauthContext();
-    const caller = appRouter.createCaller(ctx);
-    await expect(
-      caller.admin.directApproval({ applicationId: 1 })
-    ).rejects.toThrow();
-  });
+it("does not register bypass or administrator promotion procedures", () => {
+  expect(appRouter._def.procedures).not.toHaveProperty(["admin.directApproval"]);
+  expect(appRouter._def.procedures).not.toHaveProperty(["admin.updateUserRole"]);
 });
 
 // ─── AI Review Module Extended Tests ──────────────────────────────────────
@@ -1089,10 +1076,9 @@ describe("Round 6 - AI Review enhanced functions", () => {
 // ─── Round 7: Analytics & Profile Tests ──────────────────────────────────────
 
 describe("admin.monthlyAnalytics", () => {
-  it("returns analytics data for admin users", async () => {
+  it("restricts analytics for secondary admins", async () => {
     const caller = appRouter.createCaller(createAdminContext());
-    const result = await caller.admin.monthlyAnalytics();
-    expect(Array.isArray(result)).toBe(true);
+    await expect(caller.admin.monthlyAnalytics()).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
   it("rejects non-admin users", async () => {
@@ -1102,17 +1088,15 @@ describe("admin.monthlyAnalytics", () => {
 });
 
 describe("admin.statusDistribution", () => {
-  it("returns status distribution for admin users", async () => {
+  it("restricts status distribution for secondary admins", async () => {
     const caller = appRouter.createCaller(createAdminContext());
-    const result = await caller.admin.statusDistribution();
-    expect(Array.isArray(result)).toBe(true);
+    await expect(caller.admin.statusDistribution()).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 });
 
 describe("admin.researchTypeDistribution", () => {
-  it("returns research type distribution for admin users", async () => {
+  it("restricts research type distribution for secondary admins", async () => {
     const caller = appRouter.createCaller(createAdminContext());
-    const result = await caller.admin.researchTypeDistribution();
-    expect(Array.isArray(result)).toBe(true);
+    await expect(caller.admin.researchTypeDistribution()).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 });

@@ -32,6 +32,7 @@ export const committeeMembers = mysqlTable("committee_members", {
   specialization: varchar("specialization", { length: 255 }),
   title: varchar("title", { length: 128 }),
   institution: varchar("institution", { length: 255 }),
+  isSenior: boolean("isSenior").default(false).notNull(),
   isActive: boolean("isActive").default(true).notNull(),
   qualificationReference: text("qualificationReference"),
   appointedByUserId: int("appointedByUserId"),
@@ -160,6 +161,7 @@ export const applications = mysqlTable("applications", {
   humanDecisionByUserId: int("humanDecisionByUserId"),
   humanDecisionAt: timestamp("humanDecisionAt"),
   retractedAt: timestamp("retractedAt"),
+  retractedByUserId: int("retractedByUserId"),
 
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
@@ -233,6 +235,7 @@ export const auditLog = mysqlTable("audit_log", {
   id: int("id").autoincrement().primaryKey(),
   applicationId: int("applicationId"),
   userId: int("userId"),
+  actorRole: mysqlEnum("actorRole", ["user", "committee", "senior", "admin"]),
   action: varchar("action", { length: 128 }).notNull(),
   details: text("details"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
@@ -469,7 +472,7 @@ export const analyticsEvents = mysqlTable("analytics_events", {
   id: int("id").autoincrement().primaryKey(),
   sessionId: varchar("sessionId", { length: 64 }).notNull(),
   path: varchar("path", { length: 255 }).notNull(),
-  eventType: mysqlEnum("analyticsEventType", ["pageview", "heartbeat", "leave"]).notNull(),
+  eventType: mysqlEnum("eventType", ["pageview", "heartbeat", "leave"]).notNull(),
   dwellMs: int("dwellMs").default(0).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });

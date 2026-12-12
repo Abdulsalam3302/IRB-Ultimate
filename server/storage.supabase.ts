@@ -126,13 +126,13 @@ async function signedDownload(config: Config, key: string, signal: AbortSignal, 
   return url.href;
 }
 
-async function operation<T>(fn: (config: Config, signal: AbortSignal) => Promise<T>): Promise<T> {
+async function operation<T>(fn: (config: Config, signal: AbortSignal) => Promise<T>, timeoutMs = SUPABASE_STORAGE_TIMEOUT_MS): Promise<T> {
   const config = configuration();
   return storageSemaphore.run(async () => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { controller.abort(); reject(new Error("Private storage operation timed out")); }, SUPABASE_STORAGE_TIMEOUT_MS);
+      timer = setTimeout(() => { controller.abort(); reject(new Error("Private storage operation timed out")); }, timeoutMs);
       timer.unref?.();
     });
     try {
@@ -148,6 +148,13 @@ async function operation<T>(fn: (config: Config, signal: AbortSignal) => Promise
       throw new Error("Private storage operation failed; please retry later");
     } finally { clearTimeout(timer!); controller.abort(); }
   });
+}
+
+/** Reuse the actual server credential, egress and private-bucket checks.
+ * No object enumeration, file access, writes or signed URLs.
+ */
+export async function verifySupabasePrivateBucket(): Promise<void> {
+  await operation(async () => undefined, 5000);
 }
 
 export async function supabasePut(relKey: string, data: Buffer | Uint8Array | string, contentType: string): Promise<{ key: string; url: string }> {

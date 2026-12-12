@@ -21,6 +21,7 @@ const otherSubject = "22222222-2222-4222-8222-222222222222";
 const storageKey = "sb-synthetic-auth-auth-token";
 const checks = [];
 const sourceFiles = ["client/src/pages/Auth.tsx", "client/src/pages/Profile.tsx", "client/src/components/StaffMfaNotice.tsx", "client/src/components/MfaSettings.tsx", "client/src/lib/institutionalAuth.ts", "client/src/lib/mfa.ts", "client/src/lib/supabase.ts", "client/src/main.tsx"];
+sourceFiles.push("client/src/pages/AdminDashboard.tsx", "client/src/components/OwnerOversight.tsx", "client/src/components/NativeStaffTotp.tsx");
 const sourceHashes = Object.fromEntries(await Promise.all(sourceFiles.map(async file => [file, createHash("sha256").update(await readFile(path.join(root, file))).digest("hex")])));
 const user = (id = subject, extra = {}) => ({ id: 123, openId: `sb:${id}`, name: "Synthetic Reviewer", email: "synthetic@example.invalid", role: "admin", authLevel: "aal1", staffMfaRequired: true, isOwner: false, createdAt: "2026-01-01T00:00:00.000Z", ...extra });
 const providerUser = id => ({ id, aud: "authenticated", role: "authenticated", email: "synthetic@example.invalid", app_metadata: { provider: "email" }, user_metadata: {}, factors: [{ id: "factor-synthetic", factor_type: "totp", status: "verified", friendly_name: "Synthetic authenticator" }] });
@@ -70,6 +71,20 @@ async function fixture(lang, options = {}) {
     if (url.origin !== base) { state.unexpected.push("external request blocked"); return route.abort(); }
     if (url.pathname === "/api/auth/login") { state.native++; if (state.nativeDelay) await new Promise(resolve => setTimeout(resolve, state.nativeDelay)); return json(state.nativeSuccess ? { ok: true } : { code: "INVALID_CREDENTIALS" }, state.nativeSuccess ? 200 : 401); }
     if (url.pathname === "/api/auth/register") { state.registration++; return json({ code: "EMAIL_EXISTS" }, 409); }
+    if (url.pathname === "/api/auth/staff-totp") {
+      const body = req.postDataJSON();
+      const challenge = "a".repeat(64);
+      if (body.step === "begin" && body.openId === state.currentUser?.openId && body.password === "Synthetic-staff-only!") {
+        state.nativeBegin = (state.nativeBegin || 0) + 1;
+        return json({ challenge, qr: null, setup: null });
+      }
+      if (body.step === "verify" && body.challenge === challenge && !body.password && body.code === "123456") {
+        state.nativeVerify = (state.nativeVerify || 0) + 1;
+        state.currentUser = { ...state.currentUser, authLevel: "aal2" };
+        return json({ ok: true });
+      }
+      return json({ ok: false }, 403);
+    }
     if (url.pathname === "/api/auth/supabase/session") {
       state.bridges++;
       if (state.bridgeFail) return json({ error: "Synthetic session rejection" }, 401);
@@ -80,8 +95,21 @@ async function fixture(lang, options = {}) {
     }
     if (url.pathname.startsWith("/api/trpc/")) {
       const names = url.pathname.slice("/api/trpc/".length).split(",");
-      const responses = names.map(name => {
+      const inputs = JSON.parse(url.searchParams.get("input") || "{}");
+      const responses = names.map((name, index) => {
         state.procedures.push(name);
+        const input = inputs[index]?.json ?? inputs.json;
+        if (name === "admin.auditPage") {
+          const role = input?.role ?? "all";
+          const event = { id: 42, action: "fixture_" + role, actorRole: role === "all" ? null : role, userId: 15, applicationId: 44, createdAt: "2026-01-01T00:00:00.000Z" };
+          return { result: { data: { json: { entries: [event], next: null } } } };
+        }
+        if (name === "reports.intake") {
+          const intake = input?.days === 7
+            ? { visits: 5, views: 8, starts: 4, submitted: 3, conversion: 0.75, channels: [{ channel: "chatbot", starts: 4, submitted: 3 }] }
+            : { visits: 0, views: 0, starts: 0, submitted: 0, conversion: null, channels: [] };
+          return { result: { data: { json: intake } } };
+        }
         const data = name === "auth.me" ? state.currentUser : name === "aiSwarm.amOwner" ? { isOwner: state.currentUser?.isOwner === true } : name === "admin.stats" ? { total: 0, approved: 0, pending: 0, rejected: 0 } : [];
         return { result: { data: { json: data } } };
       });
@@ -169,7 +197,46 @@ try {
       check(`${lang} owner Profile does not initialize provider MFA`, f.state.factors === 0 && f.state.settings === 0);
       await f.navigate("/admin");
       check(`${lang} owner bypass follows authoritative server requirement flag`, f.state.procedures.includes("admin.stats") && await f.page.locator("#account-security").count() === 0);
+      check(`${lang} overview skips full record lists`, !f.state.procedures.some(name => ["admin.allApplications", "admin.auditPage", "reports.intake"].includes(name)));
+      const tab = name => f.page.getByRole("tab", { name, exact: true });
+      await tab(lang === "ar" ? "التدقيق والسلامة" : "Audit & safety").click();
+      await f.page.getByText("fixture all").waitFor();
+      const conversion = f.page.getByText(lang === "ar" ? "نسبة التحويل إلى تقديم" : "Submission conversion", { exact: true }).locator("..").locator("dd");
+      await conversion.waitFor();
+      check(`${lang} empty cohort has no invented conversion`, await conversion.innerText() === "—");
+      await f.page.getByRole("button", { name: lang === "ar" ? "7 أيام" : "7 days", exact: true }).click();
+      await f.page.getByText(/3 \/ 4/).waitFor();
+      check(`${lang} conversion tracks selected period`, (await conversion.innerText()) === new Intl.NumberFormat(lang === "ar" ? "ar-SA" : "en", { style: "percent" }).format(.75));
+      for (const [role, en, ar] of [["user", "Users", "المستخدمون"], ["committee", "IRB committee", "لجنة الأخلاقيات"], ["senior", "Senior committee", "كبار أعضاء اللجنة"], ["admin", "Admins", "المسؤولون"]]) {
+        const filter = f.page.getByRole("button", { name: lang === "ar" ? ar : en, exact: true });
+        await filter.click();
+        await f.page.getByText("fixture " + role).waitFor();
+        check(`${lang} audit filters ${role} on server`, await filter.getAttribute("aria-pressed") === "true");
+      }
+      check(`${lang} oversight fits mobile viewport`, await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      await f.page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+      await f.page.screenshot({ path: path.join(output, `oversight-${lang}.png`), fullPage: true, animations: "disabled" });
+      await tab(lang === "ar" ? "السلامة" : "Safety").click();
+      await f.page.getByRole("checkbox").waitFor();
+      await tab(lang === "ar" ? "التقارير" : "Reports").click();
+      await f.page.getByRole("button", { name: /CSV/ }).first().waitFor();
+      check(`${lang} reports defer data exports`, !f.state.procedures.includes("reports.download"));
       await f.finish("owner presentation");
+    }
+    {
+      const f = await fixture(lang, { user: user(subject, { openId: "local:synthetic", loginMethod: "password" }) });
+      await f.navigate("/admin");
+      const form = f.page.locator("#native-staff-verification form");
+      await form.locator('input[type="password"]').fill("Synthetic-staff-only!");
+      await form.evaluate(element => { element.requestSubmit(); element.requestSubmit(); });
+      await form.locator('input[autocomplete="one-time-code"]').waitFor();
+      check(`${lang} native staff password recheck cannot unlock administration`, f.state.nativeBegin === 1 && !f.state.procedures.includes("admin.stats"));
+      await form.locator("input").fill(lang === "ar" ? "١٢٣٤٥٦" : "123456");
+      await form.locator('button[type="submit"]').click();
+      await form.waitFor({ state: "detached" });
+      await f.page.waitForLoadState("networkidle");
+      check(`${lang} verified native staff session opens administration without provider access`, f.state.nativeVerify === 1 && f.state.currentUser.authLevel === "aal2" && f.state.providerLogin === 0 && f.state.settings === 0 && f.state.bridges === 0);
+      await f.finish("native authenticator");
     }
     {
       const f = await fixture(lang, { user: user(), providerSubject: otherSubject });
@@ -188,6 +255,7 @@ try {
       await f.page.locator("#mfa-code").fill("123456"); await f.page.locator('#account-security form button[type="submit"]').click();
       await f.page.locator("#account-security").waitFor({ state: "detached" });
       check(`${lang} verified challenge bridges once and unlocks staff view`, f.state.challenge === 1 && f.state.verify === 1 && f.state.bridges === 1 && f.state.currentUser.authLevel === "aal2");
+      check(`${lang} verified nonowner has no oversight tab`, await f.page.getByRole("tab", { name: lang === "ar" ? "التدقيق والسلامة" : "Audit & safety", exact: true }).count() === 0);
       await f.finish("MFA challenge completion");
     }
   }

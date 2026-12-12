@@ -9,7 +9,7 @@ export function staffMfaRequired(user: OwnerIdentity | null | undefined): boolea
   return ENV.isProduction && process.env.STAFF_MFA_REQUIRED !== "false" && !isPlatformOwner(user);
 }
 
-/** Assurance is signed into our session only after verifying the identity provider JWT. */
+/** Assurance comes from a verified provider JWT or the native staff factor exchange. */
 export function assertStaffMfa(user: OwnerIdentity & { authLevel?: string }): void {
   if (staffMfaRequired(user) && user.authLevel !== "aal2") {
     throw new TRPCError({ code: "FORBIDDEN", message: "Complete multi-factor verification to continue to staff tools." });

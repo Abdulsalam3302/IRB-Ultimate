@@ -18,9 +18,13 @@ export async function verifyDatabaseReadiness(
     sql`SELECT tokenHash FROM session_revocations LIMIT 1`
   );
   await database.execute(
-    sql`SELECT appointedAt FROM committee_members LIMIT 1`
+    sql`SELECT isSenior, appointedAt FROM committee_members LIMIT 1`
   );
-  await database.execute(sql`SELECT humanDecisionAt FROM applications LIMIT 1`);
+  await database.execute(sql`SELECT humanDecisionAt, retractedByUserId FROM applications LIMIT 1`);
+  await database.execute(sql`SELECT actorRole FROM audit_log LIMIT 1`);
+  await database.execute(sql`SELECT outcome FROM application_appeals LIMIT 1`);
+  await database.execute(sql`SELECT memberNumber FROM account_directory LIMIT 1`);
+  await database.execute(sql`SELECT encryptedSecret, verifiedAt, lastCounter, challengeHash, challengeUntil FROM native_staff_totp LIMIT 0`);
   await database.execute(sql`SELECT identityIssuer FROM users LIMIT 1`);
   await database.execute(sql`SELECT version FROM account_auth_state LIMIT 1`);
   await database.execute(sql`SELECT tokenHash FROM password_reset_tokens LIMIT 1`);

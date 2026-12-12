@@ -13,9 +13,13 @@ export function useStage2Draft(
 ) {
   const cache = useQueryClient();
   const key = ["stage2-unsaved", userId, applicationId] as const;
-  const [value, setValue] = useState(
-    () => cache.getQueryData<Stage2Draft>(key) ?? initial
-  );
+  // A failed save can survive a history navigation. Never replay the whole
+  // cached draft over a fresh server copy without an applicant's selection.
+  const [recovery, setRecovery] = useState(() => {
+    const cached = cache.getQueryData<Stage2Draft>(key);
+    return cached && JSON.stringify(cached) !== JSON.stringify(initial) ? cached : null;
+  });
+  const [value, setValue] = useState(initial);
   const latest = useRef(value);
   const saveFn = useRef(save);
   saveFn.current = save;
@@ -52,7 +56,8 @@ export function useStage2Draft(
   };
   useEffect(() => {
     mounted.current = true;
-    controller.current!.update(latest.current);
+    if (!recovery && JSON.stringify(cache.getQueryData(key)) === JSON.stringify(initial))
+      cache.removeQueries({ queryKey: key, exact: true });
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (!controller.current!.isDirty()) return;
       event.preventDefault();
@@ -71,6 +76,13 @@ export function useStage2Draft(
   return {
     value,
     update,
+    recovery,
+    resolveRecovery: (choice?: Stage2Draft) => {
+      if (!recovery) return;
+      cache.removeQueries({ queryKey: key, exact: true });
+      setRecovery(null);
+      if (choice) update(choice);
+    },
     status,
     statusRef,
     latest,

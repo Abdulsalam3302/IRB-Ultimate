@@ -5,7 +5,7 @@ Use this runbook with the environment's authorized operator, privacy lead and co
 ## Release acceptance
 
 1. Record the source SHA, Node 24/pnpm version, migration journal, build identity, public origin and hosting regions. Apply tested checked-in migrations with `pnpm db:migrate`; production also applies them at startup. Confirm `/api/health` and `/api/ready` on both the API host and the public proxy.
-2. Use separate synthetic applicant, assigned reviewer, unrelated reviewer, admin and owner identities. Verify private access denials, owner-only functions, role-specific permissions and no confidential data in public registry/verification. Production staff `aal1` must fail; institutional MFA `aal2` must succeed, including downloads and exports.
+2. Use separate synthetic applicant, assigned reviewer, unrelated reviewer, admin and owner identities. Verify private access denials, owner-only functions, role-specific permissions and no confidential data in public registry/verification. In production, verify that non-owner staff at `aal1` cannot use staff operations and that authorized `aal2` sessions work for both native password and connected accounts. Include downloads and exports.
 3. Upload a clean synthetic file, a supported scanner test fixture in isolated staging, an oversized/wrong-type file and a file while the scanner is unavailable. Verify rejected/scanner-failed uploads do not become attached persisted documents. Check cancellation and unauthorized private-file reads.
 4. Exercise AI unavailable, malformed output, attempted status injection, locked application chat edits and missing information. Confirm advisory results, visible failure, bounded calls and no fabricated approvals or citations. Run final decisions only under the institution's authorized test process; keep pilot issuance disabled otherwise.
 5. Generate bilingual resources, draft proposals and eligible synthetic decision records. Check long text, Arabic direction, QR, PDF/DOCX content, actual MIME type and public redaction. Reject false-success HTML-as-PDF behavior. Verify browser/font dependencies inside the deployment image.
@@ -14,9 +14,27 @@ Use this runbook with the environment's authorized operator, privacy lead and co
 
 Current automated entry points include `pnpm check`, `pnpm test`, `pnpm build`, `node scripts/check-bundle.mjs`, `node scripts/e2e-readiness.mjs`, and `node scripts/load-readiness.mjs`. E2E/load scripts operate against a running isolated server; follow `.github/workflows/ci.yml` for their environment. Never redirect load or destructive test scripts at production without a separately scoped operational test.
 
+## Native staff authenticator setup and recovery
+
+1. Apply migration `0027_native_staff_totp`. Provision the same server-only `STAFF_TOTP_ENCRYPTION_KEY` on every API replica from a secret manager. Generate 32 random bytes encoded in standard Base64. Keep a separate protected backup of this key, independent of database backups and `JWT_SECRET`. Changing the session signing key does not require changing the factor key. Never put the key in a browser variable, build log or ticket.
+2. Test with an appointed, non-owner synthetic account whose login is a native password. Confirm the password in the staff interface. Enroll by scanning the private QR code in an authenticator app and enter the six-digit time-based code. Future sessions require a fresh password check and code. The QR code and manual setup key are shown only during initial enrollment. No external QR service receives the secret. A challenge expires in five minutes, with up to five attempts per step per 15-minute window, subject to the shared authentication limits. Check server time synchronization.
+3. Verify an old cookie and reused code are denied. The replacement staff session lasts at most 30 minutes and never extends the original expiry. Check the audit entries `staff_totp_enrolled` and `staff_totp_verified`. The exact appointed owner retains the existing exemption. Connected accounts continue using provider verification, and a factor alone confers no committee privileges.
+4. For a lost authenticator, suspend affected authority pending institutional identity verification. Password recovery keeps an enrolled factor in place. There is no public reset endpoint. After documented authorization, an authorized database operator should lock the account, increment its `account_auth_state.version` (create at 1 if absent), remove only its `native_staff_totp` row and record the responsible operator, ticket reference and time in the audit log in one transaction. Require a fresh login and supervised enrollment. Keep passwords, factors and QR images out of all records.
+5. On a missing or incorrect encryption key, restore the correct key through the secret manager. Do not switch off MFA. For a suspected key compromise, restrict affected access and have incident response coordinate session invalidation, key replacement and fresh supervised enrollment. Validate in staging before re-opening access.
+
+References include [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238) and the [OWASP guidance on factor replacement](https://cheatsheetseries.owasp.org/cheatsheets/Multifactor_Authentication_Cheat_Sheet.html).
+
 ## Health and monitoring
 
 `GET /api/health` reports process liveness and build/version metadata. `GET /api/ready` checks database access and required security schema. Alert on repeated readiness failure, elevated 5xx/429, pool saturation, storage errors, scan failures/stale signatures, PDF timeouts, AI provider/quota failures and backup failure. Monitor host memory, restarts and storage capacity externally.
+
+### Upload outage triage
+
+The runtime monitor checks `GET /api/uploads/ready` through the public proxy. For this deployment it expects HTTP 200 with `{"ready":true}`. A 503 with `{"ready":false}` means that one or more dependencies could not be verified. The monitor opens or updates the existing production issue even if database readiness remains green.
+
+1. Inspect the owner scanner status. A connected worker with a current heartbeat and valid signatures may be busy. Check power, network, Docker and signatures if the workers are unavailable. Keep scanning required.
+2. Confirm the correct Supabase project is active, the server credential works, and the configured bucket remains private. The monitor reads only bucket metadata, with one shared request per process, a five-second provider deadline and caches of five minutes for success or one minute for failure. It never lists, writes or signs objects. Real uploads perform their own current checks.
+3. After recovery, verify a clean synthetic upload and access controls in an authorized test account. A positive dependency check alone does not prove throughput, available quota, successful file writes or a clean malware verdict. If moving away from Supabase or remote scanning, implement the replacement provider check before cutover. Unverified deployments return 503.
 
 ### Database outage triage
 
@@ -40,7 +58,7 @@ Idle database load is deliberately small: readiness answers are cached for 30 s 
 
 Assignments carry a 24-hour window. A self-healing background sweep every 30 minutes tops each awaiting application back up to its required reviewers (five for full board, otherwise one, counting votes already cast) under the application row lock, preferring the least-loaded independent reviewer and renewing a lapsed reviewer only when nobody else is available. It reminds reviewers six hours before their window ends and notifies administrators (never the applicant) once per submission when an application waits more than 24 hours for a human decision. Administrators can also run **Expire & reassign** manually. Track results under Observability → Review operations. The target is published as a target, not a guarantee.
 
-The owner observability interface is restricted; staff MFA applies. Optional error reporting must be privacy-filtered and covered by a processor agreement. In-app notifications are not external email delivery. Assign a monitored on-call/security channel and committee escalation owner outside the application.
+The owner observability interface requires the appointed owner identity. Optional error reporting must be privacy-filtered and covered by a processor agreement. In-app notifications are not external email delivery. Assign a monitored on-call/security channel and committee escalation owner outside the application.
 
 Do not log passwords, JWTs, signed download URLs, API keys, raw prompts, attachments or participant information. Diagnose failures using event categories, timestamps and authorized record references.
 

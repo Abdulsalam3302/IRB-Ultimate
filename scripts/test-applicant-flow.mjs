@@ -94,6 +94,10 @@ const ready = {
   },
 };
 const sourceFiles = [
+  "client/src/pages/ChatApplication.tsx",
+  "client/src/components/AIChatBox.tsx",
+  "client/src/pages/Declaration.tsx",
+  "shared/applicationRequirements.ts",
   "client/src/pages/ApplyStage1.tsx",
   "client/src/pages/ApplyStage2.tsx",
   "client/src/pages/SubmitApplication.tsx",
@@ -192,6 +196,9 @@ async function fixture(lang, options = {}) {
     stage1Saves: 0,
     stage1Reviews: 0,
     stage1Enhancements: 0,
+    turns: [],
+    uploads: [],
+    declarations: [],
     procedures: [],
     errors: [],
     unexpected: [],
@@ -266,6 +273,34 @@ async function fixture(lang, options = {}) {
               ?.json || {};
           let data;
           if (name === "auth.me") data = user;
+          else if (name === "chatApplication.history") {
+            data = {
+              messages: [{ role: "user", content: "Synthetic first turn" }, { role: "assistant", content: "Describe your protocol" }],
+              missing: ["declaration_phase", "declaration_honesty", "methodology"],
+              editable: state.app.status !== "under_review",
+            };
+          } else if (name === "chatApplication.sendMessage") {
+            state.turns.push(args);
+            if (state.chatUnavailable) return {
+              error: {
+                json: {
+                  message: "SYNTHETIC_PROVIDER_PRIVATE_ERROR",
+                  code: -32603,
+                  data: { code: "SERVICE_UNAVAILABLE", httpStatus: 503, path: name },
+                },
+              },
+            };
+            state.app.methodology = "Updated protocol answer";
+            data = { reply: "Synthetic assistant response", updatesApplied: ["methodology"], missing: ["declaration_phase", "declaration_honesty"] };
+          } else if (name === "application.saveDeclaration") {
+            state.declarations.push(args);
+            Object.assign(state.app, args, { declarationCompletedAt: new Date().toISOString() });
+            data = { success: true };
+          } else if (name === "application.uploadFile") {
+            state.uploads.push(args.fileName);
+            await pause(250);
+            data = { url: `/api/irb/files/${state.uploads.length}` };
+          }
           else if (name === "application.getById") data = state.app;
           else if (name === "application.getSubmissionReadiness")
             data = state.readiness;
@@ -399,6 +434,105 @@ try {
   browser = await chromium.launch({ headless: true });
   for (const lang of ["en", "ar"]) {
     const isAr = lang === "ar";
+    {
+      const f = await fixture(lang);
+      const { page, state } = f;
+      await f.navigate("/chat-apply?id=42");
+      await page.locator("textarea").fill("New answer only");
+      await page.locator("textarea").press("Enter");
+      await page.getByText("Synthetic assistant response").waitFor();
+      check(`${lang} chat only transmits the latest answer`, state.turns.length === 1 &&
+        state.turns[0].messages.length === 1 && state.turns[0].messages[0].content === "New answer only");
+      check(`${lang} progress counts actual protocol answers`, (await page.getByRole("progressbar").getAttribute("aria-valuenow")) === "100" ||
+        (await page.getByText("12 / 12", { exact: true }).count()) === 1);
+      check(`${lang} chat fits mobile width`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      await page.screenshot({ path: path.join(output, `${lang}-chat.png`), fullPage: true });
+      await page.getByRole("button", { name: isAr ? "مراجعة الإقرارات" : "Review declarations", exact: true }).click();
+      await page.locator("#honesty").waitFor();
+      check(`${lang} late-stage chatbot drafts can complete missing declarations without preselection`,
+        (await page.getByRole("checkbox", { checked: false }).count()) === 4 && state.declarations.length === 0);
+      for (const key of ["honesty", "nbce", "consent", "policy"]) await page.locator(`#${key}`).click();
+      await page.getByRole("button", { name: isAr ? "قبول والمتابعة إلى المرحلة 1" : "Accept & Proceed to Stage 1" }).click();
+      await page.waitForURL("**/apply/42/stage1");
+      await page.locator("#piEmail").fill("invalid");
+      const next = page.getByRole("button", {
+        name: isAr ? "حفظ ومتابعة إلى المرحلة الثانية" : "Save and continue to Stage 2",
+        exact: true,
+      });
+      await next.click();
+      check(`${lang} invalid PI email is identified before saving`,
+        state.stage1Saves === 0 && await page.locator("#piEmail").evaluate(node => document.activeElement === node));
+      await page.locator("#piEmail").fill(user.email);
+      await next.click();
+      await page.locator("#methodology").waitFor();
+      check(`${lang} explicit attestations and chat changes survive switching to the traditional form`,
+        state.declarations.length === 1 && state.app.declarationHonesty &&
+        (await page.locator("#methodology").inputValue()) === "Updated protocol answer");
+      await page.locator("#sampleSize").fill("[MISSING]");
+      await page.getByRole("button", { name: isAr ? "إكمال الحقل التالي «حجم العينة»" : "Continue with sample size" }).click();
+      check(`${lang} unresolved placeholders lead to the corresponding control`,
+        await page.locator("#sampleSize").evaluate(node => node === document.activeElement));
+      await page.locator("#sampleSize").fill("Updated size");
+      await page.getByRole("button", { name: isAr ? "المرحلة 1" : "Stage 1", exact: true }).click();
+      await next.click();
+      await page.locator("#sampleSize").waitFor();
+      check(`${lang} saved protocol survives in-app stage switching`,
+        await page.locator("#sampleSize").inputValue() === "Updated size");
+      await f.finish("chat-to-traditional workflow");
+    }
+    {
+      const f = await fixture(lang, { chatUnavailable: true });
+      const { page, state } = f;
+      state.app.methodology = "";
+      await f.navigate("/chat-apply?id=42");
+      await page.locator("textarea").fill("Synthetic protocol text");
+      await page.locator("textarea").press("Enter");
+      await page.getByRole("button", { name: isAr ? "أكمل «المنهجية»" : "Complete methodology" }).click();
+      const box = page.getByRole("textbox", { name: isAr ? "مراجعة الرسالة" : "Review message", exact: true });
+      await box.waitFor();
+      check(`${lang} AI outage preserves unsaved text for explicit manual review`,
+        await box.inputValue() === "Synthetic protocol text" && !page.url().includes("Synthetic") &&
+        state.saves.length === 0 && state.turns.length === 1 && state.reviews === 0);
+      await box.fill("Human correction");
+      await page.getByRole("button", { name: isAr ? "إضافة إلى الإجابة" : "Add to answer" }).click();
+      await page.getByRole("button", { name: isAr ? "حفظ المسودة" : "Save draft", exact: true }).click();
+      await page.waitForFunction(() => /All changes saved|كل التغييرات محفوظة/.test(document.querySelector("#draft-save-status")?.textContent || ""));
+      check(`${lang} outage recovery saves only the confirmed answer without extra AI calls`,
+        state.app.methodology === "Human correction" && state.saves.length === 1 &&
+        state.turns.length === 1 && state.submissions === 0 && state.reviews === 0);
+      await f.finish("chat outage recovery");
+    }
+    {
+      const f = await fixture(lang);
+      const { page, state } = f;
+      state.app.status = "under_review";
+      state.app.submittedAt = "2026-09-15T10:00:00.000Z";
+      await f.navigate("/chat-apply?id=42");
+      check(`${lang} submitted chat remains readable without new sends`, (await page.locator("textarea").count()) === 0 &&
+        await page.getByText("Synthetic first turn").isVisible());
+      await f.navigate("/apply/42/declaration");
+      await page.waitForURL("**/application/42");
+      check(`${lang} submitted records route to status without declarations`, state.declarations.length === 0);
+      await f.finish("locked declarations and chat");
+    }
+    {
+      const f = await fixture(lang);
+      const { page, state } = f;
+      state.app.researchType = "clinical_trial";
+      await f.navigate("/apply/42/stage1");
+      await page.locator("#supplementary-upload").setInputFiles(["a", "b"].map(label =>
+        ({name: `${label}.txt`, mimeType: "text/plain", buffer: Buffer.from("Synthetic file") })));
+      const next = page.getByRole("button", {
+        name: isAr ? "حفظ ومتابعة إلى المرحلة الثانية" : "Save and continue to Stage 2", exact: true,
+      });
+      await page.waitForFunction(() => document.body.innerText.includes("a.txt"));
+      check(`${lang} stage progression waits for all uploads`, await next.isDisabled());
+      await next.click();
+      await page.waitForURL("**/apply/42/stage2");
+      check(`${lang} both supplementary references retained in order`,
+        JSON.parse(state.app.supplementaryFilesJson).map(row => row.name).join() === "a.txt,b.txt");
+      await f.finish("multiple attachments");
+    }
     {
       const f = await fixture(lang);
       const { page, state } = f;
@@ -925,6 +1059,40 @@ try {
         state.app.methodology === "Keep my unsaved protocol"
       );
       await f.finish("failed save recovery");
+    }
+    {
+      const f = await fixture(lang, { saveFail: true });
+      const { page, state } = f;
+      await f.navigate("/apply/42/stage2");
+      await page.locator("#methodology").fill("Recover this answer");
+      await page.evaluate(() => history.pushState(null, "", "/apply/42/stage1"));
+      await page.locator("#researchTitle").waitFor();
+      await pause(450);
+      state.saveFail = false;
+      state.app.riskAssessment = "Newer saved safeguards";
+      await page.goBack();
+      await page.getByRole("heading", { name: isAr ? "مراجعة التغييرات غير المحفوظة" : "Review unsaved edits" }).waitFor();
+      const blocked = await page.evaluate(async () => {
+        try {
+          await window.__irbFixtureTools.irb_update_stage2_draft.execute({
+            applicationId: 42, fields: { riskAssessment: "Unconfirmed change" },
+          });
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      await pause(900);
+      check(`${lang} stale unsaved draft cannot silently overwrite a newer answer`,
+        blocked && state.saves.length === 1 && state.app.riskAssessment === "Newer saved safeguards");
+      await page.getByRole("checkbox", { name: isAr ? "المنهجية" : "Methodology", exact: true }).check();
+      await page.getByRole("button", { name: isAr ? "استعادة المحدد وحفظه" : "Restore and save selected edits" }).click();
+      await page.locator("#methodology").waitFor();
+      await page.getByRole("button", { name: isAr ? "حفظ المسودة" : "Save draft", exact: true }).click();
+      await page.waitForFunction(() => /All changes saved|كل التغييرات محفوظة/.test(document.querySelector("#draft-save-status")?.textContent || ""));
+      check(`${lang} restoring one edit keeps newer server answers`,
+        state.saves.length === 2 && state.app.methodology === "Recover this answer" && state.app.riskAssessment === "Newer saved safeguards");
+      await f.finish("stale draft recovery");
     }
     {
       const f = await fixture(lang);

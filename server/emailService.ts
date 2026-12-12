@@ -110,13 +110,13 @@ export async function notifyCommitteeAssigned(committeeMemberId: number, applica
   });
 }
 
-export async function notifyReviewReceived(applicantId: number, applicationId: number, decision: string, approvalCount: number, totalReviews: number) {
+export async function notifyReviewReceived(applicantId: number, applicationId: number) {
   await createNotification({
     userId: applicantId,
     applicationId,
     type: "review_received",
     title: "Committee Review Received",
-    message: `A committee member has submitted their review (${decision}). Current progress: ${approvalCount} approvals out of ${totalReviews} reviews received. Progression depends on the applicable review category and qualified human quorum.`,
+    message: "A committee reviewer recorded a recommendation. The final decision is pending. | سجّل أحد أعضاء اللجنة توصيته، والقرار النهائي قيد الانتظار.",
   });
 }
 
@@ -146,15 +146,13 @@ export async function notifyAdminApproved(applicantId: number, applicationId: nu
   await queueApplicationEmail({ applicationId, event: "approved" });
 }
 
-export async function notifyAdminRejected(applicantId: number, applicationId: number, reason: string, canResubmit: boolean) {
+export async function notifyAdminRejected(applicantId: number, applicationId: number) {
   await createNotification({
     userId: applicantId,
     applicationId,
-    type: canResubmit ? "resubmission_required" : "admin_rejected",
-    title: canResubmit ? "Resubmission Required" : "Application Permanently Rejected",
-    message: canResubmit
-      ? `Your application has been returned for revision. Reason: ${reason}. Please address the feedback and resubmit your application.`
-      : `Your application has been permanently rejected after the second review. Reason: ${reason}. You may submit an entirely new application for a substantially different research protocol.`,
+    type: "admin_rejected",
+    title: "Committee decision | قرار اللجنة",
+    message: "The committee rejected this submission. Open the decision to review the reasons or submit an appeal. | رفضت اللجنة هذا الطلب. افتح القرار للاطلاع على الأسباب أو لتقديم تظلم.",
   });
   await queueApplicationEmail({ applicationId, event: "rejected" });
 }

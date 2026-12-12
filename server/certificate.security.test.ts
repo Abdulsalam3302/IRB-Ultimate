@@ -5,6 +5,7 @@ import type { Application } from "../drizzle/schema";
 function fakeApp(over: Partial<Application> = {}): Application {
   return {
     id: 1,
+    applicantId: 2,
     irbNumber: "IRB-SA-2026-00123",
     status: "approved",
     humanDecisionByUserId: 7,
@@ -65,7 +66,7 @@ describe("certificate security", () => {
       applicantName: "Dr. Real PI",
       applicantEmail: null,
     });
-    expect(html).toContain("[ Rejected ]");
+    expect(html).toContain("REJECTED · رفض الطلب");
     expect(html).toContain("رفض");
     expect(html).toContain("Insufficient consent");
     expect(html).toContain("REJECTED");
@@ -74,11 +75,11 @@ describe("certificate security", () => {
 
   it("stamps RETRACTED (with Arabic سحب) on retracted certificates", () => {
     const html = renderCertificateHtml({
-      app: fakeApp({ status: "retracted", retractionReason: "Safety signal" }),
+      app: fakeApp({ status: "retracted", retractedByUserId: 9, retractedAt: new Date("2026-06-01T00:00:00Z"), retractionReason: "Safety signal" }),
       applicantName: "Dr. Real PI",
       applicantEmail: null,
     });
-    expect(html).toContain("[ Retracted ]");
+    expect(html).toContain("RETRACTED · سحب الموافقة");
     expect(html).toContain("سحب");
     expect(html).toContain("Safety signal");
   });

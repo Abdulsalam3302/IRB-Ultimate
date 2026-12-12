@@ -23,4 +23,19 @@ describe("advisory swarm provenance", () => {
     expect(result.unavailable).toBe(true);
     expect(result.verdict).toBe("fail");
   });
+  it.each([
+    { votesApprove: 0, votesReject: 1 },
+    { votesApprove: 0, votesRevise: 1 },
+    { requiredChanges: ["Resolve inconsistent consent terms"] },
+    { redFlags: ["Undisclosed risk"] },
+    { score: 69 },
+  ])("never averages away one domain's concerns %o", async discrepancy => {
+    vi.mocked(invokeLLM).mockResolvedValueOnce(response({ ...domain(), ...discrepancy }))
+      .mockImplementation(async args => JSON.stringify(args.response_format).includes('"swarm_chair"')
+        ? response({ score: 100, summary: "No concern", strengths: [], weaknesses: [], requiredChanges: [] })
+        : response(domain()));
+    const result = await runSwarmPanel({ researchTitle: "Test" } as never, 1);
+    expect(result.totalAgents).toBe(6);
+    expect(result.verdict).toBe("fail");
+  });
 });

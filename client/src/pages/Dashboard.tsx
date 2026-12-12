@@ -28,6 +28,7 @@ export default function Dashboard() {
   const [, setLocation] = useLocation();
   const { t, lang } = useT();
   const isAr = lang === "ar";
+  const membership = trpc.governance.profile.useQuery(undefined, { enabled:isAuthenticated, retry:false });
 
   const { data: applications, isLoading: appsLoading, refetch } = trpc.application.myApplications.useQuery(
     undefined,
@@ -122,9 +123,9 @@ export default function Dashboard() {
         stage2_failed: "فشل المرحلة 2 - يحتاج مراجعة",
         submitted: "جاهز للتقديم",
         under_review: "مراجعة اللجنة",
-        pending_admin: "الموافقة النهائية",
+        pending_admin: "قرار اللجنة",
         approved: "تمت الموافقة",
-        rejected: "مرفوض - يمكن إعادة التقديم",
+        rejected: "مرفوض",
         resubmission_required: "يتطلب إعادة التقديم",
         permanently_rejected: "مرفوض نهائياً",
       };
@@ -139,9 +140,9 @@ export default function Dashboard() {
       stage2_failed: "Stage 2 Failed - Needs Revision",
       submitted: "Ready for Submission",
       under_review: "Committee Review",
-      pending_admin: "Final Admin Approval",
+      pending_admin: "Committee decision",
       approved: "Approved & Certified",
-      rejected: "Rejected - Can Resubmit",
+      rejected: "Rejected",
       resubmission_required: "Resubmission Required",
       permanently_rejected: "Permanently Rejected",
     };
@@ -181,21 +182,11 @@ export default function Dashboard() {
             {isAr ? "تقديم للمراجعة" : "Submit for Review"} <ArrowRight className="h-3 w-3 ms-1" />
           </Button>
         );
-      case "rejected":
       case "resubmission_required":
-        return (
-          <div className="flex gap-2 flex-wrap">
-            <Button size="sm" variant="outline" disabled={!app.humanDecisionByUserId || !app.humanDecisionAt} onClick={() => window.open(`/api/export/certificate/${app.id}`, "_blank", "noopener,noreferrer")}>
-              <Download className="h-3 w-3 me-1" /> {isAr ? "شهادة الرفض" : "Rejection certificate"}
-            </Button>
-            {app.submissionCount < 2 ? (
-              <Button size="sm" variant="outline" onClick={() => setLocation(`/apply/${app.id}/stage1`)}>
-                <AlertTriangle className="h-3 w-3 me-1" /> {isAr ? "إعادة التقديم" : "Resubmit"}
-              </Button>
-            ) : null}
-          </div>
-        );
+        return <Button size="sm" onClick={()=>setLocation(`/apply/${app.id}/stage1`)}>{isAr?"تعديل الطلب":"Revise application"}</Button>;
+      case "rejected":
       case "permanently_rejected":
+        return <Button size="sm" variant="outline" onClick={()=>setLocation(`/application/${app.id}`)}>{isAr?"القرار والتظلم":"Decision and appeal"}</Button>;
       case "retracted":
         return (
           <div className="flex gap-2">
@@ -253,6 +244,7 @@ export default function Dashboard() {
             <Button variant="ghost" size="sm" onClick={() => setLocation("/resources")}>
               <BookOpen className="h-3.5 w-3.5 me-1" /> {t("nav.resources")}
             </Button>
+            {(membership.data?.appointed || user?.role==="admin") && <Button variant="outline" size="sm" onClick={()=>setLocation("/reviews")}><Users className="me-2 h-4 w-4"/>{isAr?"اللجنة":"Committee"}</Button>}
             {user?.role === "admin" && (
               <Button variant="outline" size="sm" onClick={() => setLocation("/admin")}>
                 {isAr ? "لوحة الإدارة" : "Admin Panel"}
@@ -463,18 +455,6 @@ export default function Dashboard() {
                               <Badge variant="outline" className="text-xs">{isAr ? `المحاولة #${app.submissionCount}` : `Attempt #${app.submissionCount}`}</Badge>
                             )}
                           </div>
-                          {/* Distinguish "queued for committee" vs the
-                              "final admin decision" meaning of pending_admin
-                              by checking whether the app has been approved
-                              yet. submittedAt + no approvedAt + pending_admin
-                              ⇒ awaiting committee assignment. */}
-                          {app.status === "pending_admin" && app.submittedAt && !app.approvedAt && (
-                            <p className="text-xs text-amber-700 dark:text-amber-300 mt-1.5 leading-relaxed">
-                              {isAr
-                                ? "ملاحظة: تم تقديم طلبك بنجاح. ينتظر تعيين لجنة المراجعة من قبل الإدارة. ستتلقى إشعارًا فور بدء المراجعة."
-                                : "Submitted successfully — awaiting committee assignment by the admin team. You'll be notified the moment your reviewers are assigned."}
-                            </p>
-                          )}
                         </div>
                         <div className="shrink-0">{getActionButton(app)}</div>
                       </div>
@@ -522,7 +502,7 @@ export default function Dashboard() {
                       {app.status === "pending_admin" && (
                         <div className="mt-3 p-2.5 rounded-lg bg-yellow-50 border border-yellow-100 text-xs text-yellow-700 flex items-center gap-2">
                           <Award className="h-3.5 w-3.5 shrink-0" />
-                          <span>{isAr ? "اكتملت مراجعة اللجنة. في انتظار الموافقة النهائية من المسؤول." : "Committee review complete. Awaiting final admin approval."}</span>
+                          <span>{isAr ? "طلبك بانتظار تكليف المراجعين أو إصدار قرار اللجنة." : "Your application is awaiting reviewer assignment or a committee decision."}</span>
                         </div>
                       )}
                       {(app.status === "rejected" || app.status === "resubmission_required") && (
@@ -530,7 +510,6 @@ export default function Dashboard() {
                           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                           <span>
                             {app.rejectionReason || (isAr ? "يحتاج طلبك إلى مراجعة." : "Your application needs revision.")}
-                            {app.submissionCount < 2 && (isAr ? " يمكنك إعادة التقديم مرة واحدة أخرى." : " You may resubmit once more.")}
                           </span>
                         </div>
                       )}

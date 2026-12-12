@@ -1,3 +1,4 @@
+import {DirectoryProfile} from "@/components/Governance";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -379,10 +380,7 @@ export default function Profile() {
                       <p className="text-xs text-muted-foreground mb-1">{isAr ? "طريقة تسجيل الدخول" : "Login Method"}</p>
                       <p className="font-medium capitalize">{user?.loginMethod || "—"}</p>
                     </div>
-                    <div>
-                      <p className="text-xs text-muted-foreground mb-1">{isAr ? "الدور" : "Role"}</p>
-                      <Badge variant="outline" className="capitalize">{user?.role || "user"}</Badge>
-                    </div>
+                    <DirectoryProfile/>
                     <div>
                       <p className="text-xs text-muted-foreground mb-1">{isAr ? "تاريخ الانضمام" : "Member Since"}</p>
                       <p className="font-medium">{user?.createdAt ? new Date(user.createdAt).toLocaleDateString(isAr ? "ar-SA" : "en-US", { year: "numeric", month: "long", day: "numeric" }) : "—"}</p>

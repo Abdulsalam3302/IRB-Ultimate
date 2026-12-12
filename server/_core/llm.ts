@@ -308,6 +308,9 @@ function isMinimaxModel(model: string): boolean {
   return /minimax/i.test(model) || /api\.minimax\.io/i.test(ENV.llmApiUrl);
 }
 
+// The service uses a single account. Briefly pause on billing/auth failures
+// across callers in this process. Never retain response bodies or user input.
+let pause: { status: number; until: number } | undefined;
 export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
   return llmSemaphore.run(() => invokeBoundedLLM(params));
 }
@@ -317,6 +320,9 @@ async function invokeBoundedLLM(params: InvokeParams): Promise<InvokeResult> {
   if (process.env.AI_ENABLED === "0") throw new Error("AI processing is disabled by the operator");
   if (!params.messages.length || params.messages.length > 64 || Buffer.byteLength(JSON.stringify(params.messages)) > 128_000) {
     throw new Error("AI input exceeds the allowed context size");
+  }
+  if (pause && Date.now() < pause.until) {
+    throw new Error(`LLM provider unavailable (HTTP ${pause.status})`);
   }
   if (ENV.llmProvider === "anthropic" || ENV.llmProvider === "claude") {
     throw new Error("Native Anthropic transport is not supported. Configure an approved OpenAI-compatible gateway.");
@@ -423,6 +429,9 @@ async function invokeBoundedLLM(params: InvokeParams): Promise<InvokeResult> {
       signal: controller.signal,
     });
     if (!response.ok) {
+      if (response.status === 401 || response.status === 402) {
+        pause = {status: response.status, until: Date.now() + 60_000};
+      }
       await response.body?.cancel();
       // Provider bodies can contain echoed prompts, PHI and credentials. Never log/return them.
       throw new Error(`LLM provider unavailable (HTTP ${response.status})`);

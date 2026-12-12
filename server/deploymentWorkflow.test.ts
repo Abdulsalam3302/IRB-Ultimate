@@ -49,6 +49,7 @@ curl() {
     */deploys) fixture="$FIXTURE_DIR/receipt.json"; code="$RECEIPT_CODE" ;;
     */api/health) fixture="$FIXTURE_DIR/source-health.json"; code="$FIXTURE_HEALTH_CODE" ;;
     */api/ready) fixture="$FIXTURE_DIR/source-ready.json"; code="$FIXTURE_READY_CODE" ;;
+    */api/uploads/ready) fixture="$FIXTURE_DIR/source-uploads.json"; code="$FIXTURE_UPLOADS_CODE" ;;
     *) echo 'Unexpected fixture URL' >&2; return 1 ;;
   esac
   if [ -n "$output" ]; then cp "$fixture" "$output"; else cat "$fixture"; fi
@@ -71,6 +72,8 @@ type Fixture = {
   healthCode?: string;
   ready?: unknown;
   readyCode?: string;
+  uploads?: unknown;
+  uploadsCode?: string;
   allowUnready?: boolean;
   renderUrl?: string;
   publicUrl?: string;
@@ -86,6 +89,7 @@ function runStep(name: string, input: Fixture, source = workflow) {
   write("receipt.json", input.receipt ?? {});
   write("source-health.json", input.health ?? { ok: true, version: sha });
   write("source-ready.json", input.ready ?? { ok: true, appVersion: "2.6.0" });
+  write("source-uploads.json", input.uploads ?? { ready: true });
   const shell = stepShell(name, source).replaceAll("/tmp/", `${path}/`);
   const result = spawnSync("bash", ["-c", curlMock + "\n" + shell], {
     encoding: "utf8", timeout: 15_000,
@@ -95,6 +99,7 @@ function runStep(name: string, input: Fixture, source = workflow) {
       GITHUB_STEP_SUMMARY: join(path, "summary.md"), GITHUB_OUTPUT: join(path, "outputs"),
       RECEIPT_CODE: input.receiptCode ?? "201",
       FIXTURE_HEALTH_CODE: input.healthCode ?? "200", FIXTURE_READY_CODE: input.readyCode ?? "200",
+      FIXTURE_UPLOADS_CODE: input.uploadsCode ?? "200",
       ALLOW_UNREADY: String(input.allowUnready ?? false) },
   });
   if (result.error) throw result.error;
@@ -181,12 +186,27 @@ describe("production readiness monitoring", () => {
     }
   );
 
-  it("passes only when all three endpoints return HTTP 200 and their valid JSON contracts", () => {
+  it("passes only when all four endpoints return HTTP 200 and their valid JSON contracts", () => {
     const result = runStep(monitorStep, {}, monitorWorkflow);
     expect(result.status, result.output).toBe(0);
     expect(result.outputs).toBe("failures=0\n");
     expect(result.summary).toContain("Readiness ✅");
-    expect(result.calls.trim().split("\n")).toHaveLength(3);
+    expect(result.calls.trim().split("\n")).toHaveLength(4);
+    expect(result.calls).toContain("GET https://public.invalid/api/uploads/ready");
+  });
+
+  it.each([
+    { uploads: { ready: false }, uploadsCode: "503" },
+    { uploads: { ready: true }, uploadsCode: "503" },
+    { uploads: { ready: false } },
+    { uploads: { ready: true, diagnostic: "private-provider-error" } },
+  ])("alerts on failed upload checks even when the database is healthy %j", input => {
+    const result = runStep(monitorStep, input, monitorWorkflow);
+    expect(result.status).toBe(1);
+    expect(result.outputs).toBe("failures=1\n");
+    expect(result.report).toContain("scanner connections");
+    expect(result.report).toContain("Supabase project state");
+    expect(result.report + result.output).not.toContain("private-provider-error");
   });
 
   it("rejects a success-shaped body returned with a failing readiness HTTP status", () => {
@@ -223,4 +243,25 @@ describe("frontend account recovery privacy", () => {
       expect(headers["x-robots-tag"]).toBe("noindex, nofollow");
     }
   );
+});
+
+describe("deployment dependency checks", () => {
+  it("stops an expired or wrong-scope frontend credential before backend deployment", () => {
+    const expiry = "Check deployment credential rotation date";
+    const target = "Verify frontend access before backend rollout";
+    expect(workflow.indexOf(expiry)).toBeLessThan(workflow.indexOf("  deploy-render:"));
+    expect(workflow.indexOf(target)).toBeLessThan(workflow.indexOf("  deploy-render:"));
+    const expired = spawnSync("bash", ["-c", stepShell(expiry)], {
+      env: {PATH:process.env.PATH, VERCEL_TOKEN_EXPIRES_AT:"2020-01-01"},
+    });
+    expect(expired.status).toBe(1);
+    const verify = (record: string) => spawnSync("bash", ["-c",
+      `curl(){ printf '%s' "$FIXTURE"; }\n${stepShell(target)}`], {
+      env:{PATH:process.env.PATH,VERCEL_TOKEN:"synthetic",VERCEL_PROJECT_ID:"p",VERCEL_ORG_ID:"team",PUBLIC_SITE_URL:"https://example.test",FIXTURE:record},
+    }).status;
+    expect(verify('{"id":"p","accountId":"team"}')).toBe(0);
+    expect(verify('{"id":"p","accountId":"different"}')).not.toBe(0);
+    expect(verify('{"id":"other","accountId":"team"}')).not.toBe(0);
+    expect(verify('')).not.toBe(0);
+  });
 });

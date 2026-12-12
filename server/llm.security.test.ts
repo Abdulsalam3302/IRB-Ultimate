@@ -33,4 +33,20 @@ describe("LLM transport and incomplete evidence", () => {
     await expect(invokeLLM({ messages: [{ role: "user", content: "x".repeat(128_001) }] })).rejects.toThrow("context size");
     expect(fetcher).not.toHaveBeenCalled();
   });
+  it("pauses failed billing calls for one minute without exposing provider data, then recovers", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+    try {
+      const fetcher = vi.fn()
+        .mockResolvedValueOnce(new Response("private upstream details", { status: 402 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({choices:[{message:{content:"OK"}}]})));
+      vi.stubGlobal("fetch",fetcher);
+      await expect(invokeLLM(params)).rejects.toThrow(/^LLM provider unavailable \(HTTP 402\)$/);
+      clock.mockReturnValue(60000);
+      await expect(invokeLLM(params)).rejects.toThrow("HTTP 402");
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(61001);
+      await expect(invokeLLM(params)).resolves.toMatchObject({choices:[{message:{content:"OK"}}]});
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally { clock.mockRestore(); }
+  });
 });

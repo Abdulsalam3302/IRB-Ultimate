@@ -17,7 +17,7 @@ const sectionsEn = [
   },
   {
     "title": "4. Review process and timing",
-    "text": "Complete the declaration, research information, methodology, ethics safeguards, and supporting documents before submission. Review may require corrections, further evidence, or escalation. The responsible committee determines the applicable pathway and conditions. Review time depends on completeness, risk, and reviewer availability; no approval outcome or turnaround is guaranteed."
+    "text": "Complete the declaration, research information, methodology, ethics safeguards, and supporting documents before submission. Review may require corrections, further evidence, or escalation. The responsible committee determines the applicable pathway and conditions. Review time depends on completeness, risk and reviewer availability. The platform accepts one appeal per documented rejection. An independent reviewer may uphold the decision or reopen the case. Follow your institution’s separate appeal deadlines."
   },
   {
     "title": "5. Reviewer appointment and conflicts",
@@ -29,7 +29,7 @@ const sectionsEn = [
   },
   {
     "title": "7. Confidentiality and data minimization",
-    "text": "Use protocol-level information and de-identified examples. Do not place patient names, national identifiers, medical records, passwords, or API keys in chat or document generation. Only upload information you are authorized to share. AI requests may be processed by the configured model provider; consult the privacy notice and your institution before sharing restricted information."
+    "text": "Mobile numbers are optional. Authorized appointment staff can search the directory by name, email or exact mobile number. Use protocol-level information and de-identified examples. Do not place patient names, national identifiers, medical records, passwords, or API keys in chat or document generation. Only upload information you are authorized to share. AI requests may be processed by the configured model provider; consult the privacy notice and your institution before sharing restricted information."
   },
   {
     "title": "8. Acceptable use and service limits",
@@ -55,7 +55,7 @@ const sectionsAr = [
   },
   {
     "title": "4. إجراءات المراجعة ومدتها",
-    "text": "أكمل الإقرار ومعلومات البحث والمنهجية والضمانات الأخلاقية والمستندات الداعمة قبل التقديم. قد تتطلب المراجعة تصحيحات أو أدلة إضافية أو إحالة للمختصين. وتحدد اللجنة المختصة المسار والشروط المنطبقة. تعتمد المدة على اكتمال الطلب ومخاطره وتوفر المراجعين، ولا تُضمن نتيجة الموافقة أو مدة محددة."
+    "text": "تقبل المنصة تظلماً واحداً لكل رفض موثّق. يمكن للمراجع المستقل تأييد القرار أو إعادة فتح الطلب. والتزم كذلك بمهل التظلم الرسمية لدى جهتك. أكمل الإقرار ومعلومات البحث والمنهجية والضمانات الأخلاقية والمستندات الداعمة قبل التقديم. قد تتطلب المراجعة تصحيحات أو أدلة إضافية أو إحالة للمختصين. وتحدد اللجنة المختصة المسار والشروط المنطبقة. تعتمد المدة على اكتمال الطلب ومخاطره وتوفر المراجعين، ولا تُضمن نتيجة الموافقة أو مدة محددة."
   },
   {
     "title": "5. تعيين المراجعين وتعارض المصالح",
@@ -67,7 +67,7 @@ const sectionsAr = [
   },
   {
     "title": "7. السرية وتقليل البيانات",
-    "text": "استخدم معلومات البروتوكول وأمثلة منزوعة الهوية. لا تُدخل أسماء المرضى أو أرقام الهوية أو السجلات الطبية أو كلمات المرور أو مفاتيح API في المحادثة أو إنشاء المستندات. ارفع فقط ما لديك صلاحية مشاركته. قد تُعالج طلبات الذكاء الاصطناعي لدى المزود المضبوط؛ راجع إشعار الخصوصية ومؤسستك قبل مشاركة المعلومات المقيدة."
+    "text": "إضافة رقم الجوال اختيارية. يمكن للمخولين بالتعيين البحث بالاسم أو البريد الإلكتروني أو رقم الجوال الكامل. استخدم معلومات البروتوكول وأمثلة منزوعة الهوية. لا تُدخل أسماء المرضى أو أرقام الهوية أو السجلات الطبية أو كلمات المرور أو مفاتيح API في المحادثة أو إنشاء المستندات. ارفع فقط ما لديك صلاحية مشاركته. قد تُعالج طلبات الذكاء الاصطناعي لدى المزود المضبوط؛ راجع إشعار الخصوصية ومؤسستك قبل مشاركة المعلومات المقيدة."
   },
   {
     "title": "8. الاستخدام المقبول وحدود الخدمة",

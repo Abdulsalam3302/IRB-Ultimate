@@ -1,6 +1,6 @@
 # Readiness monitoring. A successful ping is not a capacity or restore guarantee.
 # Every run records liveness (/api/health) and readiness (/api/ready) for the
-# backend and the public proxy, writes a job summary, and keeps one GitHub issue
+# backend and the public proxy, plus private uploads. Keep one GitHub issue
 # open while production is not ready (closed automatically on recovery).
 name: Runtime readiness monitor
 on:
@@ -42,12 +42,13 @@ jobs:
             exit 1
           fi
           probe() {
-            local url="$1" expect="$2" out code time body ok
+            local url="$1" expect="$2" out code time body ok timeout=75
+            if [ "$expect" = uploads ]; then timeout=15; fi
             # Retry only when there is no HTTP answer (cold start, network). A 503 from the
             # maintenance gate is a real answer; curl would otherwise honour its Retry-After: 60.
             for attempt in 1 2 3; do
               rm -f /tmp/body.json
-              out=$(curl -sS --max-time 75 -o /tmp/body.json -w '%{http_code} %{time_total}' "$url" 2>/tmp/curl.err) || true
+              out=$(curl -sS --max-time "$timeout" -o /tmp/body.json -w '%{http_code} %{time_total}' "$url" 2>/tmp/curl.err) || true
               code=${out%% *}; time=${out##* }; [ -n "$code" ] || code=000
               [ "$code" = 000 ] || break
               sleep 5
@@ -55,13 +56,21 @@ jobs:
             body=$(head -c 300 /tmp/body.json 2>/dev/null | tr -d '\n|' || true)
             ok=fail
             if [ "$code" = 200 ]; then
-              if [ "$expect" = ready ]; then
+              if [ "$expect" = uploads ]; then
+                jq -e '. == {"ready":true}' /tmp/body.json >/dev/null 2>&1 && ok=pass
+              elif [ "$expect" = ready ]; then
                 jq -e '.ok == true and (.appVersion | type == "string")' /tmp/body.json >/dev/null 2>&1 && ok=pass
               else
                 jq -e '.ok == true' /tmp/body.json >/dev/null 2>&1 && ok=pass
               fi
             fi
             [ "$code" = 000 ] && body="no response ($(head -c 120 /tmp/curl.err | tr -d '\n|'))"
+            if [ "$expect" = uploads ]; then
+              body="Upload dependencies available"
+              if [ "$ok" != pass ]; then
+                body="Check scanner connections and signature freshness, Supabase project state and private bucket access. Keep scanning enabled."
+              fi
+            fi
             echo "$url -> HTTP $code in ${time}s: $ok ${body}"
             report+="| \`$url\` | $code | $time | $ok ${body:+— $body} |\n"
             [ "$ok" = pass ] || failures=$((failures + 1))
@@ -69,6 +78,7 @@ jobs:
           probe "$RENDER_URL/api/health" health
           probe "$RENDER_URL/api/ready" ready
           probe "$PUBLIC_URL/api/ready" ready
+          probe "$PUBLIC_URL/api/uploads/ready" uploads
           write_report
           [ $failures -eq 0 ]
       - name: Open or update the outage issue

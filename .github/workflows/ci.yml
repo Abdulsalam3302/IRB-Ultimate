@@ -131,6 +131,15 @@ jobs:
       - name: Applicant journey and password recovery browser regression
         run: node scripts/test-applicant-flow.mjs
 
+      - name: Verify bilingual decision PDFs, DOCX and inspection archives
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils unzip fonts-noto-core
+          NODE_ENV=test pnpm exec tsx scripts/verify-document-generation.ts
+
+      - name: Committee and appeals browser regression
+        run: pnpm e2e:roles
+
       - name: Wait for MariaDB & migrate
         env:
           DATABASE_URL: mysql://root:rootpw@127.0.0.1:3306/irb_ci_test

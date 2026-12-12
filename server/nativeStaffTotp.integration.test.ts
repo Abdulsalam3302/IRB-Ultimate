@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import { eq, inArray, sql } from "drizzle-orm";
@@ -28,6 +28,8 @@ describe.skipIf(!process.env.DATABASE_URL)("native staff authenticator exchange"
   beforeAll(async () => {
     database = (await getDb())!;
     passwordHash = await hashPassword(password);
+  });
+  beforeEach(async () => {
     const app = express();
     app.use(express.json());
     registerNativeStaffTotp(app);
@@ -37,9 +39,11 @@ describe.skipIf(!process.env.DATABASE_URL)("native staff authenticator exchange"
     if (!address || typeof address === "string") throw new Error("Test listener unavailable");
     url = `http://127.0.0.1:${address.port}/api/auth/staff-totp`;
   });
-  afterEach(() => vi.unstubAllEnvs());
-  afterAll(async () => {
+  afterEach(async () => {
+    vi.unstubAllEnvs();
     if (server) await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  afterAll(async () => {
     if (!ids.length) return;
     await database.delete(auditLog).where(inArray(auditLog.userId, ids));
     await database.delete(committeeMembers).where(inArray(committeeMembers.userId, ids));
@@ -77,8 +81,15 @@ describe.skipIf(!process.env.DATABASE_URL)("native staff authenticator exchange"
       expect(body).toEqual({ ok: false });
       expect(cookie).toBeNull();
     }
-    return { status: res.status, body, cookie };
+    return { status: res.status, body, cookie, retryAfter: res.headers.get("retry-after") };
   }
+
+  it("also limits unauthenticated traffic before looking up an account", async () => {
+    for (let i = 0; i < 8; i++) expect((await post("", {})).status).toBe(400);
+    const limited = await post("", {});
+    expect(limited.status).toBe(429);
+    expect(Number(limited.retryAfter)).toBeGreaterThan(0);
+  });
 
   it("requires staff authority and a matching local session before any enrollment", async () => {
     const { token, begin, id } = await fixture("user");

@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { parse as parseCookie } from "cookie";
 import { and, eq, sql } from "drizzle-orm";
 import type { Express } from "express";
+import { rateLimit } from "express-rate-limit";
 import { Secret, TOTP } from "otpauth";
 import QRCode from "qrcode";
 import { z } from "zod";
@@ -53,7 +54,19 @@ function decrypt(encrypted: string, account: string): string {
  * factor reset or privilege grant is available through these endpoints.
  */
 export function registerNativeStaffTotp(app: Express) {
-  app.post("/api/auth/staff-totp", async (req, res) => {
+  // Limit each source (including IPv6 subnets) before cookie verification
+  // or account lookup. Keep the durable cross-instance IP and account limits.
+  app.post("/api/auth/staff-totp", rateLimit({
+    windowMs: 60_000,
+    limit: 8,
+    ipv6Subnet: 56,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.setHeader("Cache-Control", "private, no-store");
+      res.status(429).json({ ok: false });
+    },
+  }), async (req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
     const deny = (status = 403) => { res.status(status).json({ ok: false }); };
     try {

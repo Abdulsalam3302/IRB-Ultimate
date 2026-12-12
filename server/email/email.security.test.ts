@@ -181,6 +181,7 @@ describe("bounded provider transports and delivery evidence", () => {
   });
   it.each([
     [429, "retry"],
+    [408, "retry"],
     [500, "retry"],
     [401, "failed"],
     [422, "failed"],
@@ -197,6 +198,52 @@ describe("bounded provider transports and delivery evidence", () => {
       expect(JSON.stringify(result)).not.toContain("private-provider-secret");
     }
   );
+  it("keeps retry hints on non-JSON throttling and temporary gateway failures", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    fetch.mockResolvedValueOnce(
+      new Response("limited", {
+        status: 429,
+        headers: { "Retry-After": "300" },
+      })
+    );
+    expect(await sendMail(payload(), id, mailConfig()!)).toEqual({
+      outcome: "retry",
+      code: "provider_rate_limited",
+      retryAfterMs: 300_000,
+    });
+    fetch.mockResolvedValueOnce(
+      new Response(null, {
+        status: 503,
+        headers: {
+          "Retry-After": new Date(Date.now() + 600_000).toUTCString(),
+        },
+      })
+    );
+    const result = await sendMail(payload(), id, mailConfig()!);
+    expect(result).toMatchObject({ outcome: "retry", ambiguous: true });
+    if (result.outcome === "retry") {
+      expect(result.retryAfterMs).toBeGreaterThan(590_000);
+      expect(result.retryAfterMs).toBeLessThanOrEqual(600_000);
+    }
+  });
+  it("bounds retry hints and treats permanent non-JSON errors as rejected", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    fetch.mockResolvedValueOnce(
+      new Response(null, {
+        status: 429,
+        headers: { "Retry-After": "999999999999" },
+      })
+    );
+    expect(await sendMail(payload(), id, mailConfig()!)).toMatchObject({
+      outcome: "retry",
+      retryAfterMs: 86400_000,
+    });
+    fetch.mockResolvedValueOnce(new Response("bad request", { status: 422 }));
+    expect(await sendMail(payload(), id, mailConfig()!)).toEqual({
+      outcome: "failed",
+      code: "provider_rejected_422",
+    });
+  });
   it("keeps timeout and malformed acceptance uncertain for idempotent reconciliation", async () => {
     const fetch = vi
       .spyOn(globalThis, "fetch")

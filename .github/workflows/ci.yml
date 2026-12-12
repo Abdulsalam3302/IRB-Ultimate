@@ -95,6 +95,7 @@ jobs:
 
       - name: Verify VPS isolation, backup guards and deployment credential handling
         run: |
+          python3 -IB infra/vps/host-preflight-test.py
           python3 -I infra/vps/stack-check.py
           python3 -I infra/vps/pilot-check.py
           python3 -I infra/vps/recovery-test.py

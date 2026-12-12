@@ -308,9 +308,59 @@ function isMinimaxModel(model: string): boolean {
   return /minimax/i.test(model) || /api\.minimax\.io/i.test(ENV.llmApiUrl);
 }
 
-// The service uses a single account. Briefly pause on billing/auth failures
-// across callers in this process. Never retain response bodies or user input.
-let pause: { status: number; until: number } | undefined;
+// The service uses a single account. Share the cooldown across chat and reviews
+// in this process. Never retain response bodies, provider messages or user input.
+class ProviderFailure extends Error {}
+let pause: { status: number | null; until: number } | undefined;
+
+function unavailable(status: number | null): ProviderFailure {
+  return new ProviderFailure(status === null
+    ? "LLM provider unavailable"
+    : `LLM provider unavailable (HTTP ${status})`);
+}
+
+function checkCooldown() {
+  if (pause && Date.now() < pause.until) throw unavailable(pause.status);
+}
+
+function providerFailure(status: number | null, response: Response): ProviderFailure {
+  if (status === null || status === 401 || status === 402 || status === 429) {
+    const retryAfter = status === 429 ? response.headers.get("retry-after") : null;
+    const seconds = retryAfter && /^\d+$/.test(retryAfter)
+      ? Math.min(300, Math.max(60, Number(retryAfter))) : 60;
+    const until = Date.now() + seconds * 1000;
+    if (!pause || until > pause.until) pause = { status, until };
+  }
+  return unavailable(status);
+}
+
+function checkEnvelope(value: unknown, response: Response) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ProviderFailure("LLM returned invalid JSON");
+  }
+  const { error, base_resp, type } = value as {
+    error?: { code?: unknown; type?: unknown; status?: unknown };
+    base_resp?: { status_code?: unknown };
+    type?: unknown;
+  };
+  const code = base_resp?.status_code;
+  if (error == null && type !== "error" && (base_resp == null || code === 0 || code === "0")) return;
+
+  // HTTP 200 can still carry a provider error, even alongside plausible choices.
+  // Use only known machine codes. Never derive billing advice from free text.
+  for (const reason of [error?.status, error?.code, error?.type, code]) {
+    switch (reason) {
+      case 401: case "401": case "authentication_error": case "invalid_api_key":
+        throw providerFailure(401, response);
+      case 402: case "402": case "insufficient_balance_error":
+        throw providerFailure(402, response);
+      case 429: case "429": case "rate_limit_error": case "rate_limit_exceeded":
+        throw providerFailure(429, response);
+    }
+  }
+  throw providerFailure(null, response);
+}
+
 export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
   return llmSemaphore.run(() => invokeBoundedLLM(params));
 }
@@ -321,9 +371,7 @@ async function invokeBoundedLLM(params: InvokeParams): Promise<InvokeResult> {
   if (!params.messages.length || params.messages.length > 64 || Buffer.byteLength(JSON.stringify(params.messages)) > 128_000) {
     throw new Error("AI input exceeds the allowed context size");
   }
-  if (pause && Date.now() < pause.until) {
-    throw new Error(`LLM provider unavailable (HTTP ${pause.status})`);
-  }
+  checkCooldown();
   if (ENV.llmProvider === "anthropic" || ENV.llmProvider === "claude") {
     throw new Error("Native Anthropic transport is not supported. Configure an approved OpenAI-compatible gateway.");
   }
@@ -417,6 +465,7 @@ async function invokeBoundedLLM(params: InvokeParams): Promise<InvokeResult> {
 
   const apiUrl = resolveApiUrl();
   await assertSafeEgress(apiUrl);
+  checkCooldown();
   if (ENV.isProduction && new URL(apiUrl).protocol !== "https:") throw new Error("AI transport requires HTTPS");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -429,26 +478,27 @@ async function invokeBoundedLLM(params: InvokeParams): Promise<InvokeResult> {
       signal: controller.signal,
     });
     if (!response.ok) {
-      if (response.status === 401 || response.status === 402) {
-        pause = {status: response.status, until: Date.now() + 60_000};
-      }
-      await response.body?.cancel();
-      // Provider bodies can contain echoed prompts, PHI and credentials. Never log/return them.
-      throw new Error(`LLM provider unavailable (HTTP ${response.status})`);
+      const failure = providerFailure(response.status, response);
+      void response.body?.cancel().catch(() => {});
+      throw failure;
     }
     const result = JSON.parse(await readBoundedText(response, 1_000_000)) as InvokeResult;
-    if (!Array.isArray(result.choices) || !result.choices.length) throw new Error("LLM returned no valid choices");
+    checkEnvelope(result, response);
+    if (!Array.isArray(result.choices) || !result.choices.length) throw new ProviderFailure("LLM returned no valid choices");
     for (const choice of result.choices) {
-      if (choice.finish_reason === "length" || choice.finish_reason === "content_filter") throw new Error("LLM response incomplete or withheld");
-      if (!choice.message || typeof choice.message.content !== "string") throw new Error("LLM returned invalid content");
+      if (choice?.finish_reason === "error" || choice?.finish_reason === "failed") throw providerFailure(null, response);
+      if (choice?.finish_reason === "length" || choice?.finish_reason === "content_filter") throw new ProviderFailure("LLM response incomplete or withheld");
+      if (!choice?.message || typeof choice.message.content !== "string") throw new ProviderFailure("LLM returned invalid content");
       choice.message.content = stripReasoningTags(choice.message.content);
+      if (!choice.message.content && !choice.message.tool_calls?.length) throw new ProviderFailure("LLM returned invalid content");
     }
     // One paid request per reservation. Never silently retry malformed generations.
     return result;
   } catch (error) {
     if (controller.signal.aborted) throw new Error("LLM request timed out");
     if (error instanceof SyntaxError) throw new Error("LLM returned invalid JSON");
-    throw error;
+    if (error instanceof ProviderFailure) throw error;
+    throw new Error("LLM transport unavailable");
   } finally { clearTimeout(timer); }
 }
 

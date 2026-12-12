@@ -1,4 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { Server } from "node:http";
+import express from "express";
 import { and, eq, inArray } from "drizzle-orm";
 import {
   afterAll,
@@ -34,6 +36,11 @@ vi.mock("../_core/env", async actual => {
 });
 import { getDb } from "../db";
 import { passwordResetTokens } from "../../drizzle/authSchema";
+import { directory } from "../../drizzle/governanceSchema";
+import { registerNativeAuthRoutes } from "../_core/nativeAuth";
+import { registerPasswordResetRoutes } from "../_core/passwordReset";
+import { sdk } from "../_core/sdk";
+import * as mailCrypto from "./crypto";
 import {
   users,
   emailOutbox,
@@ -50,7 +57,11 @@ import {
   cancelAccountEmails,
   cancelPendingPasswordResetEmails,
 } from "./outbox";
-import { queueApplicationEmail, queuePasswordResetEmail } from "./events";
+import {
+  queueApplicationEmail,
+  queuePasswordResetEmail,
+  queueWelcomeEmail,
+} from "./events";
 import { mailAdminRouter } from "./adminRouter";
 import { mailConfig } from "./config";
 import { brandedMail } from "./templates";
@@ -158,6 +169,7 @@ suite("durable email delivery with isolated SQL and mocked providers", () => {
     email = user.email;
   });
   afterEach(async () => {
+    vi.restoreAllMocks();
     const rows = await db
       .select({
         hash: emailOutbox.recipientHash,
@@ -190,8 +202,198 @@ suite("durable email delivery with isolated SQL and mocked providers", () => {
       await db
         .delete(applications)
         .where(inArray(applications.id, apps.splice(0)));
+    await db.delete(directory).where(inArray(directory.userId, ids));
     await db.delete(users).where(inArray(users.id, ids.splice(0)));
     vi.unstubAllEnvs();
+  });
+  describe("native account and email transactions", () => {
+    let server: Server;
+    let url: string;
+    beforeAll(async () => {
+      const app = express();
+      app.use(express.json());
+      registerNativeAuthRoutes(app);
+      registerPasswordResetRoutes(app);
+      server = app.listen(0, "127.0.0.1");
+      await new Promise<void>(resolve => server.once("listening", resolve));
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("Missing test listener");
+      url = `http://127.0.0.1:${address.port}/api/auth`;
+    });
+    afterAll(async () => {
+      if (server)
+        await new Promise<void>(resolve => server.close(() => resolve()));
+    });
+    async function post(path: "register" | "forgot-password", address: string) {
+      const response = await fetch(`${url}/${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: address, password: randomUUID() }),
+      });
+      return {
+        status: response.status,
+        cookie: response.headers.get("set-cookie"),
+        body: await response.json(),
+      };
+    }
+    async function registration(address: string) {
+      const response = await post("register", address);
+      const [user] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.email, address));
+      if (user) ids.push(user.id);
+      return { ...response, user };
+    }
+    async function messages(userId = uid) {
+      return db
+        .select()
+        .from(emailOutbox)
+        .where(eq(emailOutbox.userId, userId));
+    }
+    async function tokens() {
+      return db
+        .select()
+        .from(passwordResetTokens)
+        .where(eq(passwordResetTokens.userId, uid));
+    }
+    function failEncryption() {
+      vi.spyOn(mailCrypto, "encryptMail").mockImplementationOnce(() => {
+        throw new Error("Synthetic queue failure");
+      });
+    }
+    it("commits the new account and encrypted welcome before issuing its session", async () => {
+      const address = `${randomUUID()}@example.test`;
+      const issue = sdk.createSessionToken.bind(sdk);
+      let rowsAtIssue = 0;
+      vi.spyOn(sdk, "createSessionToken").mockImplementation(
+        async (...args) => {
+          const [account] = await db
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.email, address));
+          rowsAtIssue = (await messages(account.id)).length;
+          return issue(...args);
+        }
+      );
+      const result = await registration(address);
+      expect(result.status).toBe(200);
+      expect(result.cookie).toBeTruthy();
+      expect(rowsAtIssue).toBe(1);
+      const [welcome] = await messages(result.user.id);
+      expect(welcome).toMatchObject({
+        kind: "welcome",
+        status: "queued",
+        attempts: 0,
+      });
+      expect(welcome.payload).not.toContain(address);
+      expect(
+        mailCrypto.decryptMail(welcome.payload!, welcome.id, mailConfig()!)
+      ).toMatchObject({ to: address });
+      expect(mocks.send).not.toHaveBeenCalled();
+    });
+    it("rolls back account creation and issues no session when welcome encryption fails", async () => {
+      const address = `${randomUUID()}@example.test`;
+      const issue = vi.spyOn(sdk, "createSessionToken");
+      failEncryption();
+      expect(await registration(address)).toMatchObject({
+        user: undefined,
+        status: 500,
+        cookie: null,
+        body: { code: "SERVER_ERROR" },
+      });
+      expect(issue).not.toHaveBeenCalled();
+      expect(mocks.send).not.toHaveBeenCalled();
+      // The same address is immediately reusable after rollback.
+      expect((await registration(address)).status).toBe(200);
+    });
+    it("rejects addresses that the mailer cannot encode before creating an account", async () => {
+      expect(
+        await registration(`bad..${randomUUID()}@example.test`)
+      ).toMatchObject({
+        user: undefined,
+        status: 400,
+        cookie: null,
+        body: { code: "INVALID_EMAIL" },
+      });
+    });
+    it("keeps registration available and recovery disabled when mail is off", async () => {
+      vi.stubEnv("MAIL_PROVIDER", "disabled");
+      const address = `${randomUUID()}@example.test`;
+      const result = await registration(address);
+      expect(result.status).toBe(200);
+      expect(result.cookie).toBeTruthy();
+      expect((await post("forgot-password", address)).status).toBe(503);
+      expect(await messages(result.user.id)).toEqual([]);
+      expect(mocks.send).not.toHaveBeenCalled();
+    });
+    it("honors existing suppression without failing registration or storing content", async () => {
+      const address = `${randomUUID()}@example.test`;
+      await suppressRecipient(
+        recipientHash(address, mailConfig()!),
+        true,
+        "bounced"
+      );
+      const result = await registration(address);
+      expect(result.status).toBe(200);
+      expect(result.cookie).toBeTruthy();
+      expect(await messages(result.user.id)).toMatchObject([
+        { kind: "welcome", status: "suppressed", payload: null },
+      ]);
+      expect(mocks.send).not.toHaveBeenCalled();
+    });
+    it("preserves the previous reset when replacement mail cannot be saved and hides the failure", async () => {
+      await db
+        .update(users)
+        .set({ passwordHash: "fixture" })
+        .where(eq(users.id, uid));
+      const expected = { status: 200, cookie: null, body: { ok: true } };
+      expect(await post("forgot-password", email)).toEqual(expected);
+      const previous = await tokens();
+      const original = await messages();
+      expect(previous).toHaveLength(1);
+      expect(original).toHaveLength(1);
+      expect(original[0]).toMatchObject({
+        kind: "password_reset",
+        status: "queued",
+      });
+      failEncryption();
+      expect(await post("forgot-password", email)).toEqual(expected);
+      expect(
+        await post("forgot-password", `${randomUUID()}@example.test`)
+      ).toEqual(expected);
+      expect(await tokens()).toEqual(previous);
+      expect(await messages()).toEqual(original);
+      expect(mocks.send).not.toHaveBeenCalled();
+    });
+    it("serializes simultaneous resets and queues only the current link for delivery", async () => {
+      await db
+        .update(users)
+        .set({ passwordHash: "fixture" })
+        .where(eq(users.id, uid));
+      await Promise.all([
+        post("forgot-password", email),
+        post("forgot-password", email),
+      ]);
+      const rows = await messages();
+      expect(rows).toHaveLength(2);
+      expect(rows.find(row => row.status === "cancelled")).toMatchObject({
+        payload: null,
+      });
+      const current = rows.find(row => row.status === "queued")!;
+      const active = await tokens();
+      expect(active).toHaveLength(1);
+      expect(
+        mailCrypto.decryptMail(current.payload!, current.id, mailConfig()!)
+      ).toMatchObject({
+        to: email,
+        passwordReset: { userId: uid, tokenHash: active[0].tokenHash },
+      });
+      await runEmailOutboxBatch(2);
+      expect(mocks.send).toHaveBeenCalledTimes(1);
+      expect(mocks.send.mock.calls[0][1]).toBe(current.id);
+    });
   });
   it("deduplicates concurrent enqueue attempts before any provider request", async () => {
     const event = randomUUID(),
@@ -243,6 +445,167 @@ suite("durable email delivery with isolated SQL and mocked providers", () => {
     await runEmailOutboxBatch(1);
     expect(mocks.send).not.toHaveBeenCalled();
     expect((await row(queued.id!)).status).toBe("unknown");
+  });
+  it("recovers welcome mail after six outages without changing the provider key or body", async () => {
+    const { id } = await queueWelcomeEmail({
+      userId: uid,
+      eventId: randomUUID(),
+    });
+    for (let i = 0; i < 6; i++) {
+      mocks.send.mockResolvedValueOnce({
+        outcome: "retry",
+        code: "provider_unavailable",
+        ambiguous: true,
+      });
+      await runEmailOutboxBatch(1);
+      expect(await row(id!)).toMatchObject({
+        status: "queued",
+        attempts: i + 1,
+      });
+      await due(id!);
+    }
+    await runEmailOutboxBatch(1);
+    expect(await row(id!)).toMatchObject({
+      status: "accepted",
+      attempts: 7,
+      payload: null,
+    });
+    expect(mocks.send.mock.calls.every(call => call[1] === id)).toBe(true);
+    expect(mocks.send.mock.calls[6][0]).toEqual(mocks.send.mock.calls[0][0]);
+  });
+  it("limits ambiguous transactional retries without replaying forever", async () => {
+    const { id } = await enqueue();
+    await db
+      .update(emailOutbox)
+      .set({ attempts: 11, firstDispatchAt: new Date() })
+      .where(eq(emailOutbox.id, id!));
+    mocks.send.mockResolvedValueOnce({
+      outcome: "retry",
+      code: "provider_response_uncertain",
+      ambiguous: true,
+    });
+    await runEmailOutboxBatch(1);
+    expect(await row(id!)).toMatchObject({
+      status: "unknown",
+      attempts: 12,
+      payload: null,
+    });
+    await due(id!);
+    await runEmailOutboxBatch(1);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+  it("uses the longer provider delay and preserves uncertainty if the account is then erased", async () => {
+    const { id } = await enqueue();
+    const earliest = Date.now() + 600_000;
+    mocks.send.mockResolvedValueOnce({
+      outcome: "retry",
+      code: "provider_unavailable",
+      ambiguous: true,
+      retryAfterMs: 600_000,
+    });
+    await runEmailOutboxBatch(1);
+    const held = await row(id!);
+    expect(held.status).toBe("queued");
+    expect(held.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(earliest);
+    await runEmailOutboxBatch(1);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    await cancelAccountEmails(db, uid);
+    expect(await row(id!)).toMatchObject({ status: "unknown", payload: null });
+  });
+  it("never retries an uncertain dispatch to an account whose address changed", async () => {
+    const { id } = await enqueue();
+    mocks.send.mockResolvedValueOnce({
+      outcome: "retry",
+      code: "provider_unavailable",
+      ambiguous: true,
+    });
+    await runEmailOutboxBatch(1);
+    await db
+      .update(users)
+      .set({ email: `different-${randomUUID()}@example.test` })
+      .where(eq(users.id, uid));
+    await due(id!);
+    await runEmailOutboxBatch(1);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(await row(id!)).toMatchObject({
+      status: "unknown",
+      payload: null,
+      lastCode: "recipient_changed_or_erased",
+    });
+  });
+  it("checks the idempotency deadline again after waiting for rate limits", async () => {
+    const { id } = await enqueue();
+    await db
+      .update(emailOutbox)
+      .set({ firstDispatchAt: new Date(), attempts: 1 })
+      .where(eq(emailOutbox.id, id!));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      mocks.allow.mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + 86400_000);
+        return { allowed: true, retryAfter: 1 };
+      });
+      await runEmailOutboxBatch(1);
+      expect(mocks.send).not.toHaveBeenCalled();
+      expect(await row(id!)).toMatchObject({
+        status: "unknown",
+        payload: null,
+        attempts: 1,
+        lastCode: "idempotency_window_expired",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("continues past an expired queue head to a valid message in the same batch", async () => {
+    const expired = await enqueue();
+    await db
+      .update(emailOutbox)
+      .set({
+        createdAt: new Date(Date.now() - 120_000),
+        expiresAt: new Date(Date.now() - 5000),
+      })
+      .where(eq(emailOutbox.id, expired.id!));
+    const current = await enqueue();
+    await runEmailOutboxBatch(2);
+    expect(await row(expired.id!)).toMatchObject({
+      status: "cancelled",
+      payload: null,
+    });
+    expect(await row(current.id!)).toMatchObject({ status: "accepted" });
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+  it("prioritizes a valid reset over older notices and caps a quota delay at expiry", async () => {
+    const notice = await enqueue();
+    await db
+      .update(emailOutbox)
+      .set({ createdAt: new Date(Date.now() - 120_000) })
+      .where(eq(emailOutbox.id, notice.id!));
+    const token = randomBytes(32).toString("hex");
+    const expiresAt = new Date(Date.now() + 60_000);
+    await db.insert(passwordResetTokens).values({
+      userId: uid,
+      tokenHash: createHash("sha256").update(token).digest("hex"),
+      expiresAt,
+    });
+    const reset = await queuePasswordResetEmail({
+      userId: uid,
+      eventId: randomUUID(),
+      expiresAt,
+      resetUrl: `https://irb.example.test/reset-password#token=${token}`,
+    });
+    mocks.allow.mockResolvedValueOnce({ allowed: false, retryAfter: 86400 });
+    await runEmailOutboxBatch(1);
+    const held = await row(reset.id!);
+    expect(held.lastCode).toBe("delivery_allowance_unavailable");
+    expect(held.nextAttemptAt).toEqual(held.expiresAt);
+    await due(reset.id!);
+    await runEmailOutboxBatch(1);
+    expect(await row(reset.id!)).toMatchObject({
+      status: "accepted",
+      payload: null,
+    });
+    expect((await row(notice.id!)).status).toBe("queued");
   });
   it("never replays a crashed SMTP dispatch without a portable idempotency guarantee", async () => {
     vi.stubEnv("MAIL_PROVIDER", "smtp");
@@ -366,16 +729,14 @@ suite("durable email delivery with isolated SQL and mocked providers", () => {
         tokenHash = createHash("sha256").update(token).digest("hex");
       const other = state === "other_user" ? await account() : null;
       if (state !== "missing")
-        await db
-          .insert(passwordResetTokens)
-          .values({
-            userId: other?.id ?? uid,
-            tokenHash,
-            expiresAt: new Date(
-              Date.now() + (state === "expired" ? -5000 : 60_000)
-            ),
-            consumedAt: state === "consumed" ? new Date() : null,
-          });
+        await db.insert(passwordResetTokens).values({
+          userId: other?.id ?? uid,
+          tokenHash,
+          expiresAt: new Date(
+            Date.now() + (state === "expired" ? -5000 : 60_000)
+          ),
+          consumedAt: state === "consumed" ? new Date() : null,
+        });
       const queued = await queuePasswordResetEmail({
         userId: uid,
         eventId: randomUUID(),
@@ -394,13 +755,11 @@ suite("durable email delivery with isolated SQL and mocked providers", () => {
   it("dispatches an exact live reset token and keeps its raw secret out of plaintext database columns", async () => {
     const token = randomBytes(32).toString("hex"),
       tokenHash = createHash("sha256").update(token).digest("hex");
-    await db
-      .insert(passwordResetTokens)
-      .values({
-        userId: uid,
-        tokenHash,
-        expiresAt: new Date(Date.now() + 60_000),
-      });
+    await db.insert(passwordResetTokens).values({
+      userId: uid,
+      tokenHash,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
     const queued = await queuePasswordResetEmail({
       userId: uid,
       eventId: randomUUID(),
@@ -422,13 +781,11 @@ suite("durable email delivery with isolated SQL and mocked providers", () => {
   it("rechecks reset validity after worker claim and immediately before provider admission", async () => {
     const token = randomBytes(32).toString("hex"),
       tokenHash = createHash("sha256").update(token).digest("hex");
-    await db
-      .insert(passwordResetTokens)
-      .values({
-        userId: uid,
-        tokenHash,
-        expiresAt: new Date(Date.now() + 60_000),
-      });
+    await db.insert(passwordResetTokens).values({
+      userId: uid,
+      tokenHash,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
     const queued = await queuePasswordResetEmail({
       userId: uid,
       eventId: randomUUID(),

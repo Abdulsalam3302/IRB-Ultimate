@@ -6,6 +6,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      checks_only:
+        description: "Check the deployment connections only, without starting a release"
+        type: boolean
+        default: true
       allow_unready:
         description: "Continue to the frontend even if the backend reports its database unavailable (maintenance deploys)"
         type: boolean
@@ -18,8 +22,12 @@ permissions:
   actions: read
 jobs:
   verified-revision:
-    if: (vars.IRB_DEPLOY_TARGET == '' || vars.IRB_DEPLOY_TARGET == 'render-vercel') && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    if: (vars.IRB_DEPLOY_TARGET == '' || vars.IRB_DEPLOY_TARGET == 'render-vercel') && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
     outputs:
       sha: ${{ steps.revision.outputs.sha }}
     steps:
@@ -31,40 +39,46 @@ jobs:
           set -euo pipefail
           CURRENT=$(gh api repos/${{ github.repository }}/commits/main --jq .sha)
           test "$CURRENT" = "$CANDIDATE" || { echo 'A newer revision exists. Waiting for its CI.'; exit 1; }
-          SUCCESS=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?head_sha=$CANDIDATE&status=completed" --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
+          SUCCESS=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?head_sha=$CANDIDATE&status=completed" --jq '[.workflow_runs[] | select(.conclusion == "success" and .head_branch == "main" and .event == "push")] | length')
           test "$SUCCESS" -gt 0 || { echo 'No passing CI for this revision.'; exit 1; }
           echo "sha=$CANDIDATE" >> "$GITHUB_OUTPUT"
-      - name: Check deployment credential rotation date
-        env:
-          VERCEL_TOKEN_EXPIRES_AT: ${{ vars.VERCEL_TOKEN_EXPIRES_AT }}
-        run: |
-          python3 - <<'PY'
-          import datetime, os
-          value = os.environ.get('VERCEL_TOKEN_EXPIRES_AT', '')
-          if not value:
-              raise SystemExit('Set VERCEL_TOKEN_EXPIRES_AT to the token expiration date (YYYY-MM-DD).')
-          remaining = (datetime.date.fromisoformat(value) - datetime.datetime.now(datetime.timezone.utc).date()).days
-          if remaining <= 0:
-              raise SystemExit('The deployment token has reached its rotation date. Replace VERCEL_TOKEN before deploying.')
-          if remaining <= 14:
-              print(f'::warning::Rotate the Vercel deployment token within {remaining} days.')
-          PY
+      - name: Authenticate Vercel for this job
+        uses: vercel/authenticate-cli-action@1d60c0e74a487523ecfe0345df7d8045e187d70a
+        with:
+          team: ${{ secrets.VERCEL_ORG_ID }}
+          audience: https://github.com/Abdulsalam3302
       - name: Verify frontend access before backend rollout
         env:
-          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
         run: |
           set -euo pipefail
-          test -n "$VERCEL_ORG_ID" && test -n "$VERCEL_PROJECT_ID" && test -n "$VERCEL_TOKEN" && test -n "$PUBLIC_SITE_URL" || exit 1
+          [[ "$VERCEL_ORG_ID" == team_* && "$VERCEL_PROJECT_ID" == prj_* && -n "$VERCEL_TOKEN" && "$PUBLIC_SITE_URL" == "https://irb-sa.org" ]] || exit 1
           curl -fsS --max-time 20 -H "Authorization: Bearer $VERCEL_TOKEN" \
             "https://api.vercel.com/v9/projects/${VERCEL_PROJECT_ID}?teamId=${VERCEL_ORG_ID}" |
-            jq -es --arg id "$VERCEL_PROJECT_ID" --arg team "$VERCEL_ORG_ID" 'length == 1 and .[0].id == $id and .[0].accountId == $team' >/dev/null || {
+            jq -es --arg id "$VERCEL_PROJECT_ID" --arg team "$VERCEL_ORG_ID" 'length == 1 and .[0].id == $id and .[0].accountId == $team and .[0].name == "irb-saudi-arabia"' >/dev/null || {
               echo '::error::Check Vercel credentials and project scope. Backend rollout cancelled.'; exit 1;
             }
-  deploy-render:
+  check-render:
     needs: verified-revision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Verify backend access without a rollout
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+          RENDER_URL: ${{ vars.RENDER_URL }}
+        run: |
+          set -euo pipefail
+          [[ "$RENDER_SERVICE_ID" =~ ^srv-[a-z0-9]+$ && -n "$RENDER_API_KEY" && "$RENDER_URL" == https://irb-saudi-arabia.onrender.com ]] || exit 1
+          curl -fsS --max-time 20 -H "Authorization: Bearer $RENDER_API_KEY" \
+            "https://api.render.com/v1/services/$RENDER_SERVICE_ID" |
+            jq -es --arg id "$RENDER_SERVICE_ID" --arg url "$RENDER_URL" 'length == 1 and .[0].id == $id and .[0].serviceDetails.url == $url' >/dev/null
+  deploy-render:
+    if: github.event_name == 'workflow_run' || inputs.checks_only == false
+    needs: [verified-revision, check-render]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -156,19 +170,25 @@ jobs:
     needs: [verified-revision, deploy-render]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.verified-revision.outputs.sha }}
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with: {node-version: 24, cache: pnpm}
-      - run: npm install -g vercel@55.0.0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with: {node-version: 24, package-manager-cache: false}
+      - run: npm install -g --ignore-scripts --no-audit --no-fund vercel@69.1.0
+      - name: Authenticate Vercel for this job
+        uses: vercel/authenticate-cli-action@1d60c0e74a487523ecfe0345df7d8045e187d70a
+        with:
+          team: ${{ secrets.VERCEL_ORG_ID }}
+          audience: https://github.com/Abdulsalam3302
       - name: Deploy verified frontend revision
         env:
-          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERIFIED_SHA: ${{ needs.verified-revision.outputs.sha }}
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
@@ -176,8 +196,8 @@ jobs:
           VITE_PUBLIC_ANALYTICS_ENABLED: ${{ vars.VITE_PUBLIC_ANALYTICS_ENABLED }}
         run: |
           set -euo pipefail
-          test -n "$VERCEL_TOKEN" && test -n "$VITE_PUBLIC_SITE_URL"
-          vercel deploy --prod --token="$VERCEL_TOKEN" \
+          test -n "$VERCEL_TOKEN" && test -n "$VERCEL_ORG_ID" && test -n "$VERCEL_PROJECT_ID" && test "$VITE_PUBLIC_SITE_URL" = https://irb-sa.org
+          vercel deploy --prod --yes \
             --meta "releaseSourceCommit=$VERIFIED_SHA" \
             --build-env "VITE_SUPABASE_URL=$VITE_SUPABASE_URL" \
             --build-env "VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_ANON_KEY" \
@@ -189,5 +209,6 @@ jobs:
         env:
           PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
         run: |
+          unset VERCEL_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           sleep 20
           node scripts/indexnow-submit.mjs "$PUBLIC_SITE_URL"

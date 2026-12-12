@@ -1,6 +1,8 @@
 import { COOKIE_NAME, SESSION_TTL_MS } from "@shared/const";
 import type { Express, Request, Response } from "express";
 import { queueWelcomeEmail } from "../email/events";
+import { mailConfig, normalizedEmail } from "../email/config";
+import { wakeEmailOutboxWorker } from "../email/outbox";
 import { nanoid } from "nanoid";
 import * as db from "../db";
 import { getSessionCookieOptions } from "./cookies";
@@ -25,6 +27,18 @@ function normalizeEmail(value: unknown): string | null {
   const email = value.trim().toLowerCase();
   if (email.length === 0 || email.length > 320 || !EMAIL_RE.test(email)) return null;
   return email;
+}
+
+// New addresses must be usable by the configured mailer. Keep login and
+// disabled-mail registration compatible with existing local credentials.
+function registrationEmail(value: unknown): string | null {
+  const email = normalizeEmail(value);
+  if (!email || !mailConfig()) return email;
+  try {
+    return normalizedEmail(email);
+  } catch {
+    return null;
+  }
 }
 
 function cleanName(value: unknown, fallbackEmail: string): string {
@@ -71,7 +85,7 @@ export function registerNativeAuthRoutes(app: Express) {
   app.post("/api/auth/register", async (req: Request, res: Response) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const email = normalizeEmail(body.email);
+      const email = registrationEmail(body.email);
       if (!email) {
         res.status(400).json({ error: "Please enter a valid email address.", code: "INVALID_EMAIL" });
         return;
@@ -111,13 +125,15 @@ export function registerNativeAuthRoutes(app: Express) {
       const name = cleanName(body.name, email);
       const passwordHash = await hashPassword(password);
       const openId = `local:${nanoid()}`.slice(0, 64);
-      const user = await db.createLocalUser({ openId, name, email, passwordHash });
-      if (!user) {
-        res.status(500).json({ error: "Could not create account. Please try again.", code: "SERVER_ERROR" });
-        return;
-      }
-
-      await queueWelcomeEmail({ userId: user.id, eventId: `welcome:${user.id}` }).catch(() => console.warn("[NativeAuth] Welcome email could not be queued"));
+      let welcomeQueued = false;
+      const user = await db.createLocalUser(
+        { openId, name, email, passwordHash },
+        async (tx, userId) => {
+          const result = await queueWelcomeEmail({ userId, eventId: `welcome:${userId}` }, tx);
+          welcomeQueued = result.status === "queued";
+        }
+      );
+      if (welcomeQueued) wakeEmailOutboxWorker();
       await issueSession(req, res, user.openId, name);
       res.json({ ok: true, openId: user.openId, role: user.role });
     } catch (error) {

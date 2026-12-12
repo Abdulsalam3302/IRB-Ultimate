@@ -56,6 +56,10 @@ export async function getDb() {
   return _db;
 }
 
+export type DatabaseTransaction = Parameters<
+  Parameters<NonNullable<Awaited<ReturnType<typeof getDb>>>["transaction"]>[0]
+>[0];
+
 export async function closeDatabase(): Promise<void> {
   const pool = _pool;
   _pool = null;
@@ -117,8 +121,8 @@ export async function upsertUser(user: InsertUser): Promise<void> {
   }
 }
 
-export async function getUserByOpenId(openId: string) {
-  const db = await getDb();
+export async function getUserByOpenId(openId: string, tx?: DatabaseTransaction) {
+  const db = tx ?? await getDb();
   if (!db) return undefined;
   const result = await db.select({ user: users, authVersion: accountAuthState.version }).from(users)
     .leftJoin(accountAuthState, eq(accountAuthState.userId, users.id)).where(eq(users.openId, openId)).limit(1);
@@ -188,27 +192,31 @@ export async function createLocalUser(input: {
   name: string | null;
   email: string;
   passwordHash: string;
-}) {
+}, beforeCommit?: (tx: DatabaseTransaction, userId: number) => Promise<void>) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   const normalizedEmail = input.email.trim().toLowerCase();
   // A claimed email address is not a verified identity. Provision the first
   // administrator through an authenticated operator or verified identity flow.
   const role = "user" as const;
-  await db.insert(users).values({
-    openId: input.openId,
-    name: input.name,
-    email: normalizedEmail,
-    passwordHash: input.passwordHash,
-    loginMethod: "password",
-    role,
-    lastSignedIn: new Date(),
+  const account = await db.transaction(async tx => {
+    await tx.insert(users).values({
+      openId: input.openId,
+      name: input.name,
+      email: normalizedEmail,
+      passwordHash: input.passwordHash,
+      loginMethod: "password",
+      role,
+      lastSignedIn: new Date(),
+    });
+    const created = await getUserByOpenId(input.openId, tx);
+    if (!created) throw new Error("Could not read the new account");
+    await beforeCommit?.(tx, created.id);
+    return created;
   });
-  const account = await getUserByOpenId(input.openId);
-  if (account) {
-    const { assignDirectoryNumbers } = await import("./services/governance");
-    await assignDirectoryNumbers(account.id).catch(err=>console.warn("[directory] Initial numbering deferred",safeLogError(err)));
-  }
+  // Directory allocation acquires its own locks and can be retried after commit.
+  const { assignDirectoryNumbers } = await import("./services/governance");
+  await assignDirectoryNumbers(account.id).catch(err=>console.warn("[directory] Initial numbering deferred",safeLogError(err)));
   return account;
 }
 

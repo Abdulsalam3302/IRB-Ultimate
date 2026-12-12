@@ -267,22 +267,32 @@ describe("frontend account recovery privacy", () => {
 });
 
 describe("deployment dependency checks", () => {
-  it("stops an expired or wrong-scope frontend credential before backend deployment", () => {
-    const expiry = "Check deployment credential rotation date";
+  it("uses fresh project-scoped credentials before and after the backend rollout", () => {
+    expect(workflow).not.toMatch(/secrets\.VERCEL_TOKEN|VERCEL_TOKEN_EXPIRES_AT|--token=/);
+    expect(workflow.match(/uses: vercel\/authenticate-cli-action@[a-f0-9]{40}/g)).toHaveLength(2);
+    expect(workflow.match(/id-token: write/g)).toHaveLength(2);
+    expect(workflow).toContain("github.ref == 'refs/heads/main'");
+    expect(workflow).toContain("github.event.workflow_run.head_repository.full_name == github.repository");
+    expect(workflow).toContain("github.event.workflow_run.event == 'push'");
+    expect(workflow).toContain("inputs.checks_only == false");
+    expect(workflow).toContain("needs: [verified-revision, check-render]");
+    const backend = workflow.slice(workflow.indexOf("  check-render:"), workflow.indexOf("  deploy-vercel:"));
+    expect(backend).not.toContain("id-token: write");
+    expect(workflow.indexOf("Authenticate Vercel")).toBeLessThan(workflow.indexOf("Verify frontend access"));
+    expect(workflow.lastIndexOf("Authenticate Vercel")).toBeGreaterThan(workflow.indexOf("  deploy-vercel:"));
+  });
+
+  it("blocks missing, malformed or wrong-scope frontend access before backend deployment", () => {
     const target = "Verify frontend access before backend rollout";
-    expect(workflow.indexOf(expiry)).toBeLessThan(workflow.indexOf("  deploy-render:"));
     expect(workflow.indexOf(target)).toBeLessThan(workflow.indexOf("  deploy-render:"));
-    const expired = spawnSync("bash", ["-c", stepShell(expiry)], {
-      env: {PATH:process.env.PATH, VERCEL_TOKEN_EXPIRES_AT:"2020-01-01"},
-    });
-    expect(expired.status).toBe(1);
     const verify = (record: string) => spawnSync("bash", ["-c",
       `curl(){ printf '%s' "$FIXTURE"; }\n${stepShell(target)}`], {
-      env:{PATH:process.env.PATH,VERCEL_TOKEN:"synthetic",VERCEL_PROJECT_ID:"p",VERCEL_ORG_ID:"team",PUBLIC_SITE_URL:"https://example.test",FIXTURE:record},
+      env:{PATH:process.env.PATH,VERCEL_TOKEN:"synthetic",VERCEL_PROJECT_ID:"prj_test",VERCEL_ORG_ID:"team_test",PUBLIC_SITE_URL:"https://irb-sa.org",FIXTURE:record},
     }).status;
-    expect(verify('{"id":"p","accountId":"team"}')).toBe(0);
-    expect(verify('{"id":"p","accountId":"different"}')).not.toBe(0);
-    expect(verify('{"id":"other","accountId":"team"}')).not.toBe(0);
+    expect(verify('{"id":"prj_test","accountId":"team_test","name":"irb-saudi-arabia"}')).toBe(0);
+    expect(verify('{"id":"prj_test","accountId":"different","name":"irb-saudi-arabia"}')).not.toBe(0);
+    expect(verify('{"id":"other","accountId":"team_test","name":"irb-saudi-arabia"}')).not.toBe(0);
+    expect(verify('{"id":"prj_test","accountId":"team_test","name":"other"}')).not.toBe(0);
     expect(verify('')).not.toBe(0);
   });
 });

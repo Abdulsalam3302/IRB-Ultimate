@@ -9,6 +9,9 @@ import { useT } from "@/contexts/LanguageContext";
 import { Navbar } from "@/components/Navbar";
 import { ArrowLeft, Send, Loader2, FileText } from "lucide-react";
 import { SubmissionQualityPanel } from "@/components/SubmissionQualityPanel";
+import { requirementPath } from "@shared/applicationRequirements";
+import { STAGE2_FIELDS } from "@shared/stage2Fields";
+import { researchTypeLabel, reviewCategoryLabel } from "@shared/applicationLabels";
 
 export default function SubmitApplication() {
   const { id } = useParams<{ id: string }>();
@@ -46,6 +49,8 @@ export default function SubmitApplication() {
             : "Application submitted and queued for human review."
       );
       void utils.application.getById.invalidate({ id: appId });
+      void utils.application.myApplications.invalidate();
+      void utils.chatApplication.history.invalidate({ applicationId: appId });
       setLocation(`/application/${appId}`);
     } catch {
       toast.error(
@@ -53,13 +58,15 @@ export default function SubmitApplication() {
           ? "لم يكتمل تأكيد التقديم. حدّثنا حالة الطلب؛ تحقق منها قبل إعادة المحاولة."
           : "Submission could not be confirmed. We refreshed the application status; check it before retrying."
       );
-      await readinessQuery.refetch();
+      await Promise.allSettled([appQuery.refetch(), readinessQuery.refetch()]);
     } finally {
       submitting.current = false;
     }
   };
   const loadingPage =
-    loading || (enabled && (appQuery.isLoading || readinessQuery.isLoading));
+    loading || (enabled && (appQuery.isLoading || readinessQuery.isLoading ||
+      (!appQuery.isFetchedAfterMount && appQuery.isFetching) ||
+      (!readinessQuery.isFetchedAfterMount && readinessQuery.isFetching)));
   const readyToDisplay =
     app &&
     user &&
@@ -137,6 +144,11 @@ export default function SubmitApplication() {
                   <p className="text-sm text-muted-foreground break-words">
                     {app.principalInvestigator} · {app.piInstitution}
                   </p>
+                  {app.researchType && app.irbCategory && (
+                    <p className="text-sm text-muted-foreground">
+                      {researchTypeLabel(app.researchType, isAr)} · {reviewCategoryLabel(app.irbCategory, isAr)}
+                    </p>
+                  )}
                 </div>
               </div>
               {readiness.alreadySubmitted ? (
@@ -171,11 +183,7 @@ export default function SubmitApplication() {
                           <li key={item.field}>
                             <a
                               className="text-primary underline"
-                              href={
-                                item.field.startsWith("declaration_")
-                                  ? `/apply/${appId}/declaration`
-                                  : `/apply/${appId}/stage${item.stage}#${item.field}`
-                              }
+                              href={requirementPath(appId, item.field, item.stage)}
                             >
                               {isAr ? item.labelAr : item.labelEn}
                             </a>
@@ -198,6 +206,26 @@ export default function SubmitApplication() {
                         </p>
                       )}
                   </section>
+                  <details className="rounded-lg border p-4">
+                    <summary className="cursor-pointer font-medium">
+                      {isAr ? "مراجعة الإجابات المحفوظة" : "Check saved answers"}
+                    </summary>
+                    <p className="mt-3 text-sm text-muted-foreground">
+                      {isAr ? "تحقق من دقة كل حقل، بما فيه ما صاغه المساعد." : "Check each response for accuracy, including any AI edits."}
+                    </p>
+                    <dl className="mt-3 space-y-4 text-sm">
+                      {STAGE2_FIELDS.map(field => (
+                        <div key={field.key}>
+                          <dt className="font-medium">
+                            <a className="underline text-primary" href={requirementPath(appId, field.key, 2)}>
+                              {isAr ? field.ar : field.en}
+                            </a>
+                          </dt>
+                          <dd dir="auto" className="mt-1 whitespace-pre-wrap break-words">{app[field.key] || (isAr ? "لا توجد إجابة" : "No answer")}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </details>
                   {readiness.quality && (
                     <SubmissionQualityPanel
                       quality={readiness.quality}
@@ -238,8 +266,8 @@ export default function SubmitApplication() {
                     </p>
                     <p>
                       {isAr
-                        ? "يبدأ الفحص فور التقديم، وهدفنا إتمام المراجعة الأولى خلال 24 ساعة للطلبات المكتملة. قد تطول المدة بحسب مخاطر الدراسة ومتطلبات اللجنة. يتطلب القرار النهائي صلاحية مؤسسية مخولة؛ التقديم بحد ذاته لا يجيز بدء البحث."
-                        : "Screening starts the moment you submit, and our target is a first review within 24 hours for complete applications. Higher-risk studies or committee requirements can take longer. The final decision requires verified institutional authority; submitting does not authorize research to begin."}
+                        ? "بعد التقديم يبدأ فحص آلي للمخاطر والثغرات بواسطة الذكاء الاصطناعي. تراجع اللجنة النتائج وتتخذ القرار المخوّل. لا تبدأ البحث بمجرد التقديم."
+                        : "After submission, automated AI screening checks for risks and gaps. The authorized committee reviews the findings and makes the decision. Submission does not authorize research to begin."}
                     </p>
                     <p className="text-muted-foreground">
                       {isAr
@@ -259,7 +287,7 @@ export default function SubmitApplication() {
                     <Button
                       onClick={() => void submit()}
                       disabled={
-                        !readiness.canSubmit ||
+                        !readiness.canSubmit || appQuery.isFetching ||
                         submitApp.isPending ||
                         readinessQuery.isFetching
                       }

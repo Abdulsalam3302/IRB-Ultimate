@@ -1,0 +1,24 @@
+[Unit]
+Description=Back up IRB MariaDB and read back the encrypted snapshot
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=/etc/irb/recovery.env
+WorkingDirectory=/opt/irb
+RuntimeDirectory=irb-recovery
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Environment=HOME=/run/irb-recovery
+ExecStart=/usr/bin/flock --timeout 30 /run/irb-recovery/backup.lock /opt/irb/infra/vps/backup.sh
+TimeoutStartSec=210min
+TimeoutStopSec=90
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+LimitCORE=0
+Nice=10

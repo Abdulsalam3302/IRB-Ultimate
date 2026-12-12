@@ -3,14 +3,14 @@ import type { Server } from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  createContext: vi.fn(), file: vi.fn(), application: vi.fn(), committee: vi.fn(), reviews: vi.fn(), storageGet: vi.fn(),
+  binding: vi.fn(), createContext: vi.fn(), file: vi.fn(), application: vi.fn(), committee: vi.fn(), reviews: vi.fn(), storageGet: vi.fn(),
 }));
 vi.mock("./_core/env", async importOriginal => {
   const original = await importOriginal<typeof import("./_core/env")>();
   return { ...original, ENV: { ...original.ENV, isProduction: true, ownerOpenId: "synthetic:12" } };
 });
 vi.mock("./_core/context", () => ({ createContext: mocks.createContext }));
-vi.mock("./storage", () => ({ storageGet: mocks.storageGet, storagePut: vi.fn() }));
+vi.mock("./storage", () => ({ assertDownloadBinding: mocks.binding, storageGet: mocks.storageGet, storagePut: vi.fn() }));
 vi.mock("./db", () => ({
   getFileUploadById: mocks.file, getApplicationById: mocks.application,
   getCommitteeMemberByUserId: mocks.committee, getReviewsByApplication: mocks.reviews,
@@ -35,7 +35,7 @@ beforeEach(() => {
   vi.clearAllMocks(); vi.stubEnv("STAFF_MFA_REQUIRED", "true");
   login(7);
   mocks.file.mockResolvedValue({ id: 123, userId: 8, applicationId: 42, fileKey: "8/synthetic-staff-document.pdf" });
-  mocks.application.mockResolvedValue({ id: 42, applicantId: 7 });
+  mocks.application.mockResolvedValue({ id: 42, applicantId: 7, status: "under_review", submittedAt: new Date() });
   mocks.committee.mockResolvedValue(null); mocks.reviews.mockResolvedValue([]);
   mocks.storageGet.mockResolvedValue({ key: "8/synthetic-staff-document.pdf", url: "https://storage.example.invalid/synthetic-signed-download" });
 });
@@ -43,6 +43,14 @@ afterEach(() => vi.unstubAllEnvs());
 afterAll(async () => { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); });
 
 describe("private downloads follow application ownership and staff authority", () => {
+  it("does not sign a mismatched storage binding or disclose its location", async () => {
+    mocks.binding.mockImplementationOnce(() => { throw new Error("private location"); });
+    const response = await download();
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain("private location");
+    expect(response.headers.get("location")).toBeNull();
+    expect(mocks.storageGet).not.toHaveBeenCalled();
+  });
   it("allows the aal1 applicant to download a staff-uploaded document on their own application", async () => {
     const response = await download();
     expect(response.status).toBe(302);
@@ -84,6 +92,14 @@ describe("private downloads follow application ownership and staff authority", (
     login(10, "reviewer", "aal2");
     mocks.committee.mockResolvedValue({ id: 50, isActive: true, appointedAt: new Date(), qualificationReference: "Synthetic appointment evidence" });
     mocks.reviews.mockResolvedValue(condition === "unassigned" ? [] : [{ committeeMemberId: 50, status: "expired", expiresAt: new Date(Date.now() - 60_000) }]);
+    expect((await download()).status).toBe(403);
+    expect(mocks.storageGet).not.toHaveBeenCalled();
+  });
+  it.each(["rejected", "resubmission_required", "draft"])("ends assignment access to %s even with a future expiry", async status => {
+    login(10, "user", "aal2");
+    mocks.application.mockResolvedValue({ id: 42, applicantId: 7, status, submittedAt: new Date() });
+    mocks.committee.mockResolvedValue({ id: 50, isActive: true, appointedAt: new Date(), qualificationReference: "Synthetic appointment evidence" });
+    mocks.reviews.mockResolvedValue([{ committeeMemberId: 50, status: "rejected", expiresAt: new Date(Date.now() + 60_000) }]);
     expect((await download()).status).toBe(403);
     expect(mocks.storageGet).not.toHaveBeenCalled();
   });

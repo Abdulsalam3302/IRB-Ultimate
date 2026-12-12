@@ -41,12 +41,20 @@ function cachedReview(stage: 1 | 2, app: Application, fingerprint: string): AiRe
 /** Shared bounded evaluator for authorized interactive requests and immutable submitted jobs.
  * It never writes applications, moves workflow status, or grants committee authority.
  */
-export async function evaluateStageSnapshot(stage: 1 | 2, app: Application, userId: number): Promise<AiReviewResult> {
+export async function evaluateStageSnapshot(
+  stage: 1 | 2, app: Application, userId: number,
+  mode: "interactive" | "screening" | "cache-only" = "interactive",
+): Promise<AiReviewResult> {
   const data = stageReviewInput(stage, app);
   const preflight = stageReviewPreflight(stage, data);
   if (preflight) return preflight;
   const cached = cachedReview(stage, app, stageReviewFingerprint(stage, data));
   if (cached) return cached;
+  if (mode === "cache-only") {
+    return { status: "unavailable", score: null, passed: false, issues: [], hasRedFlags: false,
+      fieldScores: [], recommendations: [], unavailableReason: "provider_unavailable", retryable: false,
+      feedback: "A validated automated assessment is unavailable. Human review is required." };
+  }
   const deadline = Date.now() + REVIEW_DEADLINE_MS;
   let result: AiReviewResult = { status: "unavailable", score: null, passed: false, issues: [], hasRedFlags: false, fieldScores: [], recommendations: [], unavailableReason: "timeout", retryable: true, feedback: "AI review took too long. Your saved draft and previous completed assessment are unchanged. Retry later or continue to human review." };
   for (let index = 0; ; index++) {
@@ -59,11 +67,13 @@ export async function evaluateStageSnapshot(stage: 1 | 2, app: Application, user
     }
     const remaining = deadline - Date.now();
     if (remaining < 6500) break; // Slow accounting must not start work after the bounded review window.
-    const options = { timeoutMs: Math.max(1000, Math.min(index === 0 ? 24_000 : 10_000, remaining - 5500)), skipLiterature: index > 0 };
+    // Submitted jobs never send titles or objectives to third-party literature
+    // services or silently repeat a paid provider call.
+    const options = { timeoutMs: Math.max(1000, Math.min(index === 0 ? 24_000 : 10_000, remaining - 5500)), skipLiterature: mode === "screening" || index > 0 };
     result = stage === 1
       ? await runStage1AiReview(data as unknown as Parameters<typeof runStage1AiReview>[0], options)
       : await runStage2AiReview(data as unknown as Parameters<typeof runStage2AiReview>[0], options);
-    if (result.status !== "unavailable" || !result.retryable || index >= 1 || deadline - Date.now() < 7000) break;
+    if (mode === "screening" || result.status !== "unavailable" || !result.retryable || index >= 1 || deadline - Date.now() < 7000) break;
   }
   return result.status === "completed" ? { ...result, reviewedAt: new Date().toISOString(), cached: false } : result;
 }

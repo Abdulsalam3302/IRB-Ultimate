@@ -11,7 +11,7 @@ import {
   listMissingRequirements,
 } from "../services/irb.validation";
 import * as db from "../db";
-import { storageGet } from "../storage";
+import { assertDownloadBinding, storageGet } from "../storage";
 import { assertStaffMfa } from "../_core/staffAuth";
 import { isOriginAllowed } from "../_core/security";
 
@@ -147,8 +147,14 @@ export function registerIrbAgentRoutes(app: Express) {
           throw new TRPCError({ code: "FORBIDDEN" });
         }
       }
-      const { url } = await storageGet(file.fileKey, 300);
-      res.redirect(302, url);
+      try {
+        assertDownloadBinding(file);
+        const { url } = await storageGet(file.fileKey, 300);
+        res.setHeader("Referrer-Policy", "no-referrer");
+        res.redirect(302, url);
+      } catch {
+        throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Private download unavailable. Please retry later." });
+      }
     } catch (error) {
       sendAgentError(res, error);
     }

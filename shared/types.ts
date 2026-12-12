@@ -68,7 +68,7 @@ export const STATUS_LABELS: Record<ApplicationStatus, string> = {
   stage2_failed: "Stage 2 - Needs Revision",
   submitted: "Submitted",
   under_review: "Under Committee Review",
-  pending_admin: "Pending Admin Approval",
+  pending_admin: "Awaiting committee action",
   approved: "Approved",
   rejected: "Rejected - Resubmission Required",
   resubmission_required: "Resubmission Required",

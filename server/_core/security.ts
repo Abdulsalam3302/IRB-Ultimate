@@ -23,6 +23,12 @@ const STRICT_RATE_LIMIT = 30;
 const AUTH_RATE_LIMIT = ENV.isProduction ? 5 : 60;
 const STRICT_ROUTES = [
   "/api/trpc/application.uploadFile",
+  "/api/trpc/application.submit",
+  "/api/trpc/governance.search",
+  "/api/trpc/governance.appeal",
+  "/api/trpc/system.aiStatus",
+  "/api/trpc/admin.finalDecision",
+  "/api/trpc/admin.addCommitteeMember",
   "/api/trpc/application.runStage1Review",
   "/api/trpc/application.runStage2Review",
   "/api/trpc/application.aiEnhanceStage1",
@@ -47,6 +53,7 @@ const AUTH_ROUTES = [
   "/api/dev/login",
   "/api/auth/register",
   "/api/auth/login",
+  "/api/auth/staff-totp",
   "/api/auth/forgot-password",
   "/api/auth/reset-password",
   "/api/auth/supabase/session",

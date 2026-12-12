@@ -1,3 +1,5 @@
+import { canEditApplication } from "@shared/applicationWorkflow";
+import { STAGE1_FIELDS, getRequiredFieldIssue } from "@shared/applicationRequirements";
 import {
   researchTypeLabel,
   reviewCategoryLabel,
@@ -80,26 +82,30 @@ const emptyAuthor: AuthorForm = {
 
 export default function ApplyStage1() {
   const { id } = useParams<{ id: string }>();
-  const appId = parseInt(id || "0");
+  const appId = /^\d+$/.test(id || "") ? Number(id) : 0;
+  return <Stage1Editor appId={appId} key={appId} />;
+}
+
+function Stage1Editor({ appId }: { appId: number }) {
   const [, setLocation] = useLocation();
   const { isAuthenticated, user, loading: authLoading } = useAuth();
   const { lang } = useT();
   const isAr = lang === "ar";
 
-  const { data: app, isLoading } = trpc.application.getById.useQuery(
+  const query = trpc.application.getById.useQuery(
     { id: appId },
     {
-      enabled: isAuthenticated && appId > 0,
-      // Background refetches were resetting the form mid-edit. Freshness
-      // comes from explicit invalidation after save, not background polling.
-      staleTime: 5 * 60_000,
+      enabled: isAuthenticated && appId > 0 && Number.isSafeInteger(appId),
+      // Initialize from a fresh read, then preserve edits during background updates.
+      refetchOnMount: "always",
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
     }
   );
+  const app = query.isFetchedAfterMount ? query.data : undefined;
   const { data: existingAuthors } = trpc.authors.getByApplication.useQuery(
     { applicationId: appId },
-    { enabled: isAuthenticated && appId > 0 }
+    { enabled: isAuthenticated && appId > 0 && Number.isSafeInteger(appId) }
   );
 
   const [form, setForm] = useState({
@@ -284,11 +290,25 @@ export default function ApplyStage1() {
     }
   };
 
+  const uploadFiles = async (files: File[], field: "questionnaireFileUrl" | "supplementaryFilesJson") => {
+    if (uploading || continuing || files.length === 0) return;
+    if (field === "supplementaryFilesJson" && files.length + safeParseSupplementary(form.supplementaryFilesJson).length > 25) {
+      toast.error(isAr ? "الحد الأقصى 25 ملفاً تكميلياً." : "You can attach up to 25 supplementary files.");
+      return;
+    }
+    // Keep one encoded file in memory and block navigation until the whole batch finishes.
+    setUploading(true);
+    try {
+      for (const file of files) await handleFileUpload(file, field);
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const handleFileUpload = async (
     file: File,
     field: "questionnaireFileUrl" | "supplementaryFilesJson"
   ) => {
-    setUploading(true);
     try {
       const base64 = await readUploadBase64(file);
       const result = await uploadFile.mutateAsync({
@@ -302,10 +322,6 @@ export default function ApplyStage1() {
             : "questionnaire",
       });
       if (field === "supplementaryFilesJson") {
-        // Functional update — when the user multi-selects N files, all N
-        // handlers race; each must see the latest list, not the stale
-        // closure captured at handler creation, otherwise files 2..N are
-        // dropped on the floor.
         setForm(prev => {
           const existing = safeParseSupplementary(prev.supplementaryFilesJson);
           existing.push({ name: file.name, url: result.url });
@@ -319,14 +335,10 @@ export default function ApplyStage1() {
           ? `تم رفع الملف "${file.name}" بنجاح`
           : `File "${file.name}" uploaded successfully`
       );
-    } catch (error: any) {
-      toast.error(
-        isAr
-          ? "فشل رفع الملف"
-          : "Failed to upload file: " + (error.message || "")
-      );
-    } finally {
-      setUploading(false);
+    } catch {
+      toast.error(isAr
+        ? `تعذّر رفع «${file.name}». تحقّق من نوع الملف وحجمه (حتى 15 ميغابايت) ثم أعد المحاولة.`
+        : `Could not upload “${file.name}”. Check the format and size (up to 15 MB), then retry.`);
     }
   };
 
@@ -371,25 +383,23 @@ export default function ApplyStage1() {
   };
 
   const saveRequiredFields = async () => {
-    if (
-      !form.researchType ||
-      !form.researchTitle.trim() ||
-      !form.principalInvestigator.trim() ||
-      !form.piEmail.trim() ||
-      !form.piInstitution.trim() ||
-      !form.piDepartment.trim()
-    ) {
-      toast.error(
-        isAr
-          ? "يرجى ملء جميع الحقول المطلوبة"
-          : "Please fill in all required fields"
-      );
+    const missing = STAGE1_FIELDS.find(key => getRequiredFieldIssue(form[key]));
+    if (missing) {
+      const label = stage1FieldLabel(missing, isAr);
+      toast.error(isAr ? `أكمل الحقل المطلوب «${label}»` : `Complete the required field “${label}”`);
+      document.getElementById(missing)?.focus();
+      return false;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.piEmail.trim())) {
+      toast.error(isAr ? "أدخل بريداً إلكترونياً صحيحاً للباحث." : "Enter a valid investigator email address.");
+      document.getElementById("piEmail")?.focus();
       return false;
     }
     if (
       form.researchType === "survey_questionnaire" &&
       !form.questionnaireFileUrl
     ) {
+      document.getElementById("questionnaireFileUrl")?.focus();
       toast.error(
         isAr
           ? "ملف الاستبيان مطلوب"
@@ -399,8 +409,9 @@ export default function ApplyStage1() {
     }
     if (
       form.researchType === "retrospective" &&
-      !form.retrospectiveDataSource.trim()
+      getRequiredFieldIssue(form.retrospectiveDataSource)
     ) {
+      document.getElementById("retrospectiveDataSource")?.focus();
       toast.error(
         isAr
           ? "مصدر البيانات مطلوب"
@@ -422,6 +433,7 @@ export default function ApplyStage1() {
     await saveStage1.mutateAsync({
       id: appId,
       ...form,
+      piEmail: form.piEmail.trim(),
       researchType: form.researchType as ResearchType,
       irbCategory: form.irbCategory as "exempt" | "expedited" | "full_board",
       labHeadApproval: form.labHeadApproval || undefined,
@@ -491,7 +503,7 @@ export default function ApplyStage1() {
     return () => cancelAnimationFrame(timer);
   }, [app?.id]);
 
-  if (isLoading || authLoading) {
+  if (query.isLoading || authLoading || (query.isFetching && !query.isFetchedAfterMount)) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
@@ -499,7 +511,7 @@ export default function ApplyStage1() {
     );
   }
 
-  if (!app || !user || app.applicantId !== user.id)
+  if (!app || !user || app.applicantId !== user.id || (query.isError && !initialisedFor.current))
     return (
       <>
         <Navbar />
@@ -516,6 +528,12 @@ export default function ApplyStage1() {
       </>
     );
 
+  if (!canEditApplication(app)) return (
+    <><Navbar /><main className="container py-12 space-y-3">
+      <p>{isAr ? "هذا الطلب مغلق للتحرير." : "Editing is closed for this application."}</p>
+      <Button onClick={() => setLocation(`/application/${appId}`)}>{isAr ? "عرض حالة الطلب" : "View application status"}</Button>
+    </main></>
+  );
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
@@ -541,8 +559,8 @@ export default function ApplyStage1() {
             </CardTitle>
             <CardDescription>
               {isAr
-                ? "يستخدم الذكاء الاصطناعي هذه الإجابات لتوجيه ملفك وللفحص المسبق وفق فئات NCBE."
-                : "The AI uses these answers to route your file and pre-screen against NCBE categories."}
+                ? "اختر تصميم الدراسة وأكمل بيانات الباحث. تحدد اللجنة المخولة مسار المراجعة."
+                : "Choose your study design and complete the investigator details. The authorized committee determines the review pathway."}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
@@ -576,7 +594,7 @@ export default function ApplyStage1() {
                 <Label>
                   {isAr ? "فئة مراجعة IRB *" : "IRB Review Category *"}
                 </Label>
-                <div className="flex items-center h-10 px-3 rounded-md border bg-muted/50 text-sm">
+                <div tabIndex={-1} id="irbCategory" className="flex items-center h-10 px-3 rounded-md border bg-muted/50 text-sm">
                   {reviewCategoryLabel(
                     form.irbCategory as "full_board" | "expedited" | "exempt",
                     isAr
@@ -597,7 +615,7 @@ export default function ApplyStage1() {
               <Input
                 disabled={continuing}
                 dir="auto"
-                id="researchTitle"
+                id="researchTitle" maxLength={2000}
                 name="researchTitle"
                 placeholder={
                   isAr
@@ -628,7 +646,7 @@ export default function ApplyStage1() {
                   <Input
                     disabled={continuing}
                     dir="auto"
-                    id="principalInvestigator"
+                    id="principalInvestigator" maxLength={255}
                     name="principalInvestigator"
                     placeholder={isAr ? "الاسم الكامل" : "Full name"}
                     value={form.principalInvestigator}
@@ -647,7 +665,7 @@ export default function ApplyStage1() {
                   <Input
                     disabled={continuing}
                     dir="auto"
-                    id="piEmail"
+                    id="piEmail" maxLength={320}
                     name="piEmail"
                     type="email"
                     placeholder="email@institution.edu.sa"
@@ -667,7 +685,7 @@ export default function ApplyStage1() {
                   <Input
                     disabled={continuing}
                     dir="auto"
-                    id="piInstitution"
+                    id="piInstitution" maxLength={255}
                     name="piInstitution"
                     placeholder={
                       isAr
@@ -687,7 +705,7 @@ export default function ApplyStage1() {
                   <Input
                     disabled={continuing}
                     dir="auto"
-                    id="piDepartment"
+                    id="piDepartment" maxLength={255}
                     name="piDepartment"
                     placeholder={
                       isAr ? "القسم أو الشعبة" : "Department or division"
@@ -708,7 +726,7 @@ export default function ApplyStage1() {
                   <Input
                     disabled={continuing}
                     dir="auto"
-                    id="fundingSource"
+                    id="fundingSource" maxLength={255}
                     name="fundingSource"
                     placeholder={
                       isAr ? "مثال: تمويل ذاتي" : "e.g., Self-funded, KACST"
@@ -726,7 +744,7 @@ export default function ApplyStage1() {
                   <Input
                     disabled={continuing}
                     dir="auto"
-                    id="estimatedDuration"
+                    id="estimatedDuration" maxLength={128}
                     name="estimatedDuration"
                     placeholder={isAr ? "مثال: 12 شهر" : "e.g., 12 months"}
                     value={form.estimatedDuration}
@@ -750,11 +768,11 @@ export default function ApplyStage1() {
                       <Info className="h-4 w-4 text-primary" />
                       <h4 className="font-semibold text-sm">
                         {isAr
-                          ? `متطلبات إضافية لـ ${RESEARCH_TYPE_LABELS[researchType]}`
+                          ? `متطلبات إضافية لـ ${researchTypeLabel(researchType, true)}`
                           : `Additional Requirements for ${RESEARCH_TYPE_LABELS[researchType]}`}
                       </h4>
                     </div>
-                    {requirements.description && (
+                    {!isAr && requirements.description && (
                       <p className="text-sm text-muted-foreground mb-4">
                         {requirements.description}
                       </p>
@@ -797,14 +815,12 @@ export default function ApplyStage1() {
                               id="questionnaire-upload"
                               onChange={e => {
                                 const file = e.target.files?.[0];
-                                if (file)
-                                  handleFileUpload(
-                                    file,
-                                    "questionnaireFileUrl"
-                                  );
+                                e.target.value = "";
+                                if (file) void uploadFiles([file], "questionnaireFileUrl");
                               }}
                             />
                             <Button
+                              id="questionnaireFileUrl"
                               variant="outline"
                               size="sm"
                               disabled={uploading}
@@ -840,7 +856,7 @@ export default function ApplyStage1() {
                         <Textarea
                           disabled={continuing}
                           dir="auto"
-                          id="retrospectiveDataSource"
+                          id="retrospectiveDataSource" maxLength={20000}
                           name="retrospectiveDataSource"
                           placeholder={
                             isAr
@@ -870,7 +886,7 @@ export default function ApplyStage1() {
                           <Textarea
                             disabled={continuing}
                             dir="auto"
-                            id="clinicalTrialDetails"
+                            id="clinicalTrialDetails" maxLength={20000}
                             name="clinicalTrialDetails"
                             placeholder={
                               isAr
@@ -938,17 +954,13 @@ export default function ApplyStage1() {
                           <input
                             type="file"
                             multiple
+                            accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx"
                             className="hidden"
                             id="supplementary-upload"
                             onChange={e => {
-                              const files = e.target.files;
-                              if (files)
-                                Array.from(files).forEach(file =>
-                                  handleFileUpload(
-                                    file,
-                                    "supplementaryFilesJson"
-                                  )
-                                );
+                              const files = Array.from(e.target.files || []);
+                              e.target.value = "";
+                              void uploadFiles(files, "supplementaryFilesJson");
                             }}
                           />
                           <Button
@@ -1002,7 +1014,7 @@ export default function ApplyStage1() {
                               <Input
                                 disabled={continuing}
                                 dir="auto"
-                                id="labHeadName"
+                                id="labHeadName" maxLength={255}
                                 name="labHeadName"
                                 placeholder={
                                   isAr ? "الاسم الكامل" : "Full name"
@@ -1023,7 +1035,7 @@ export default function ApplyStage1() {
                               <Input
                                 disabled={continuing}
                                 dir="auto"
-                                id="labHeadEmail"
+                                id="labHeadEmail" maxLength={320}
                                 name="labHeadEmail"
                                 type="email"
                                 placeholder="email@institution.edu.sa"
@@ -1043,7 +1055,7 @@ export default function ApplyStage1() {
                               <Input
                                 disabled={continuing}
                                 dir="auto"
-                                id="labHeadPhone"
+                                id="labHeadPhone" maxLength={64}
                                 name="labHeadPhone"
                                 placeholder="+966 5X XXX XXXX"
                                 value={form.labHeadPhone}

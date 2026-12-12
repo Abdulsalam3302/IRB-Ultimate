@@ -36,6 +36,19 @@ export class StorageDeletionBlockedError extends Error {
   constructor(public readonly code: "binding_changed" | "unsupported_provider" | "invalid_scope") { super("Storage deletion requires operator review"); }
 }
 
+/** Auth and self-hosted Storage can move independently. Never send a credential
+ * from one project to another, even when a migration is only half configured. */
+export function supabaseStorageProject() {
+  if (ENV.supabaseStorageUrl || ENV.supabaseStorageSecretKey) {
+    if (!ENV.supabaseStorageUrl || !ENV.supabaseStorageSecretKey ||
+        ENV.supabaseStorageSecretKey === ENV.supabaseSecretKey) {
+      throw new Error("Set both a dedicated storage origin and a distinct server key");
+    }
+    return { origin: ENV.supabaseStorageUrl, secretKey: ENV.supabaseStorageSecretKey };
+  }
+  return { origin: ENV.supabaseUrl, secretKey: ENV.supabaseSecretKey };
+}
+
 /** Public location identifiers only; never persist credentials or signed URLs. */
 export function getStorageBinding(): StorageBinding {
   const storageProvider = resolveStorageProvider();
@@ -46,7 +59,7 @@ export function getStorageBinding(): StorageBinding {
     if (!/^[a-z0-9-]{3,40}$/.test(region) || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) throw new Error("Invalid S3 storage binding");
     return { storageProvider, storageOrigin: `https://s3.${region}.amazonaws.com`, storageBucket: bucket };
   }
-  const url = new URL(storageProvider === "supabase" ? ENV.supabaseUrl : ENV.forgeApiUrl);
+  const url = new URL(storageProvider === "supabase" ? supabaseStorageProject().origin : ENV.forgeApiUrl);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.port || (storageProvider === "supabase" && url.pathname !== "/")) throw new Error("Invalid remote storage binding");
   const storageBucket = storageProvider === "supabase" ? ENV.supabaseStorageBucket : "";
   if (storageProvider === "supabase" && !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(storageBucket)) throw new Error("Invalid private storage binding");
@@ -56,6 +69,18 @@ export function getStorageBinding(): StorageBinding {
 export function assertStorageBinding(binding: StorageBinding): void {
   const current = getStorageBinding();
   if (current.storageProvider !== binding.storageProvider || current.storageOrigin !== binding.storageOrigin || current.storageBucket !== binding.storageBucket) throw new StorageDeletionBlockedError("binding_changed");
+}
+
+/** Only original installations can serve legacy, entirely unbound rows.
+ * A storage migration must inventory and bind those rows before cutover. */
+export function assertDownloadBinding(file: {
+  storageProvider?: string | null; storageOrigin?: string | null; storageBucket?: string | null;
+}): void {
+  if (file.storageProvider == null && file.storageOrigin == null && file.storageBucket == null &&
+      !ENV.supabaseStorageUrl && !ENV.supabaseStorageSecretKey && process.env.IRB_HOST !== "vps") return;
+  const current = getStorageBinding();
+  if (file.storageProvider !== current.storageProvider || file.storageOrigin !== current.storageOrigin ||
+      file.storageBucket !== current.storageBucket) throw new Error("Storage binding requires review");
 }
 
 /** Exact immutable key only. Provider changes never redirect a queued deletion. */
@@ -87,8 +112,9 @@ export function resolveStorageProvider(): StorageProvider {
   if (provider !== "auto" && !["supabase", "forge", "s3", "local"].includes(provider)) {
     throw new Error("Invalid storage provider configuration");
   }
-  if (provider === "supabase" || (provider === "auto" && (ENV.supabaseStorageBucket || ENV.supabaseSecretKey))) {
-    if (!ENV.supabaseUrl || !ENV.supabaseStorageBucket || !ENV.supabaseSecretKey) {
+  if (provider === "supabase" || (provider === "auto" && (ENV.supabaseStorageBucket || ENV.supabaseSecretKey || ENV.supabaseStorageUrl || ENV.supabaseStorageSecretKey))) {
+    const { origin, secretKey } = supabaseStorageProject();
+    if (!origin || !ENV.supabaseStorageBucket || !secretKey) {
       throw new Error("Supabase private storage configuration is incomplete");
     }
     return "supabase";

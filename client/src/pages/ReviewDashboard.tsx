@@ -1,3 +1,4 @@
+import { AppointmentSearch, SeniorQueues } from "@/components/Governance";
 import { StaffMfaNotice } from "@/components/StaffMfaNotice";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
@@ -21,10 +22,14 @@ export default function ReviewDashboard() {
   const [, setLocation] = useLocation();
   const { lang } = useT();
   const isAr = lang === "ar";
+  const profile = trpc.governance.profile.useQuery(undefined, { enabled: isAuthenticated, retry:false });
+  const authorized = user?.role === "admin" || !!profile.data?.appointed;
+  const senior = user?.role === "admin" || profile.data?.level==="senior";
+  const [confirmed,setConfirmed] = useState<Record<number,boolean>>({});
   const needsMfa = Boolean(user?.staffMfaRequired && user.authLevel !== "aal2");
 
-  const { data: pendingReviews, isLoading: pendingLoading, refetch: refetchPending } = trpc.review.myPendingReviews.useQuery(undefined, { enabled: isAuthenticated && !needsMfa });
-  const { data: allReviews, isLoading: allLoading, refetch: refetchAll } = trpc.review.myAllReviews.useQuery(undefined, { enabled: isAuthenticated && !needsMfa });
+  const { data: pendingReviews, isLoading: pendingLoading, refetch: refetchPending } = trpc.review.myPendingReviews.useQuery(undefined, { enabled: authorized && !needsMfa });
+  const { data: allReviews, isLoading: allLoading, refetch: refetchAll } = trpc.review.myAllReviews.useQuery(undefined, { enabled: authorized && !needsMfa });
   const [comments, setComments] = useState<Record<number, string>>({});
 
   const submitReview = trpc.review.submitReview.useMutation({
@@ -45,6 +50,9 @@ export default function ReviewDashboard() {
     );
   }
 
+  if (!authorized) return <><Navbar/><main role="status" className="container py-12">
+    {profile.isLoading ? "…" : profile.isError ? (isAr?"تعذر التحقق من الصلاحيات":"Could not verify your access") : (isAr?"يلزم تعيين ساري المفعول في اللجنة.":"An active committee appointment is required.")}
+  </main></>;
   if (needsMfa) return <StaffMfaNotice />;
 
   const getTimeRemaining = (expiresAt: Date) => {
@@ -65,10 +73,14 @@ export default function ReviewDashboard() {
         </div>
 
         <Tabs defaultValue="pending" className="space-y-6">
-          <TabsList>
+          <TabsList className="flex flex-wrap h-auto w-fit max-w-full">
             <TabsTrigger value="pending">{isAr ? "قيد الانتظار" : "Pending"} ({pendingReviews?.length || 0})</TabsTrigger>
             <TabsTrigger value="history">{isAr ? "السجل" : "History"} ({allReviews?.length || 0})</TabsTrigger>
+            {senior && <TabsTrigger value="decisions">{isAr?"القرارات والتظلمات":"Decisions & appeals"}</TabsTrigger>}
+            {senior && <TabsTrigger value="appointment">{isAr?"التعيينات":"Appointments"}</TabsTrigger>}
           </TabsList>
+          {senior && <TabsContent value="decisions"><SeniorQueues/></TabsContent>}
+          {senior && <TabsContent value="appointment"><AppointmentSearch admin={user?.role==="admin"}/></TabsContent>}
 
           <TabsContent value="pending">
             {pendingLoading ? (
@@ -117,15 +129,16 @@ export default function ReviewDashboard() {
                                   <p className="text-xs text-muted-foreground mt-1">{review.application?.principalInvestigator} • {review.application?.piInstitution}</p>
                                 </div>
                                 <div className="space-y-2">
-                                  <Label>{isAr ? "التعليقات (اختياري)" : "Comments (optional)"}</Label>
-                                  <Textarea placeholder={isAr ? "قدم ملاحظاتك أو مخاوفك..." : "Provide feedback or concerns..."} value={comments[review.id] || ""} onChange={(e) => setComments({ ...comments, [review.id]: e.target.value })} rows={4} />
+                                  <Label>{isAr ? "أسباب التوصية (١٠ أحرف على الأقل)" : "Reasons for recommendation (at least 10 characters)"}</Label>
+                                  <Textarea maxLength={4000} placeholder={isAr ? "قدم ملاحظاتك أو مخاوفك..." : "Provide feedback or concerns..."} value={comments[review.id] || ""} onChange={(e) => setComments({ ...comments, [review.id]: e.target.value })} rows={4} />
                                 </div>
-                                <div className="flex gap-3">
-                                  <Button className="flex-1" onClick={() => submitReview.mutate({ reviewId: review.id, decision: "approved", comments: comments[review.id] || undefined })} disabled={submitReview.isPending}>
-                                    <CheckCircle className="h-4 w-4 me-2" /> {isAr ? "موافقة" : "Approve"}
+                                <label className="flex gap-2 text-sm"><input type="checkbox" checked={!!confirmed[review.id]} onChange={e=>setConfirmed({...confirmed,[review.id]:e.target.checked})}/>{isAr?"راجعت الطلب ولا يوجد تعارض مصالح.":"I reviewed this protocol and have no conflict of interest."}</label>
+                                <div className="flex flex-wrap gap-3">
+                                  <Button className="flex-1" onClick={() => submitReview.mutate({ reviewId: review.id, decision: "approved", comments: comments[review.id], independent:true })} disabled={submitReview.isPending||!confirmed[review.id]||(comments[review.id]?.trim().length??0)<10}>
+                                    <CheckCircle className="h-4 w-4 me-2" /> {isAr ? "أوصي بالقبول" : "Recommend approval"}
                                   </Button>
-                                  <Button variant="destructive" className="flex-1" onClick={() => submitReview.mutate({ reviewId: review.id, decision: "rejected", comments: comments[review.id] || undefined })} disabled={submitReview.isPending}>
-                                    <XCircle className="h-4 w-4 me-2" /> {isAr ? "رفض" : "Reject"}
+                                  <Button variant="destructive" className="flex-1" onClick={() => submitReview.mutate({ reviewId: review.id, decision: "rejected", comments: comments[review.id], independent:true })} disabled={submitReview.isPending||!confirmed[review.id]||(comments[review.id]?.trim().length??0)<10}>
+                                    <XCircle className="h-4 w-4 me-2" /> {isAr ? "أوصي بالرفض" : "Recommend rejection"}
                                   </Button>
                                 </div>
                               </div>

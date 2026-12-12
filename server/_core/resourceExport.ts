@@ -18,6 +18,7 @@ import {
   type TemplateSection,
 } from "@shared/templateFields";
 import { BRAND, STAMPED_TICK_SVG, AUTHOR, PLATFORM } from "@shared/branding";
+import { documentText } from "./documentText";
 
 export type ExportLang = "en" | "ar";
 export type ExportMode = "blank" | "filled" | "generated";
@@ -66,7 +67,7 @@ function renderFieldHtml(
   const label = isAr ? field.labelAr : field.labelEn;
   const hint = isAr ? field.hintAr : field.hintEn;
   const example = isAr ? field.exampleAr : field.exampleEn;
-  const filled = prefill?.[field.id]?.trim();
+  const filled = documentText(prefill?.[field.id]).trim();
   const dir = isAr ? 'dir="rtl" lang="ar"' : 'lang="en"';
   const isGenerated = mode === "generated";
 
@@ -249,7 +250,7 @@ function fieldParagraphs(
   const label = isAr ? field.labelAr : field.labelEn;
   const hint = isAr ? field.hintAr : field.hintEn;
   const example = isAr ? field.exampleAr : field.exampleEn;
-  const filled = prefill?.[field.id]?.trim();
+  const filled = documentText(prefill?.[field.id]).trim();
   const font = isAr ? "DejaVu Sans" : "Times New Roman";
   const out: Paragraph[] = [];
 
@@ -422,7 +423,7 @@ export async function renderResourceDocx(
             })
           );
           const val =
-            prefill?.[f.id]?.trim() ||
+            documentText(prefill?.[f.id]).trim() ||
             (isAr ? "— لم يُذكر —" : "— not provided —");
           for (const line of val.split("\n")) {
             children.push(

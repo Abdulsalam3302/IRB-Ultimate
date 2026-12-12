@@ -1,14 +1,16 @@
 import { safeLogError } from "./safeLog";
 import { assertStaffMfa } from "./staffAuth";
+import { isPlatformOwner } from "./ownerAuthority";
 import { z } from "zod";
 import type { Express, Request, Response } from "express";
 import * as db from "../db";
 import { sdk } from "./sdk";
 import {
   renderApplicationHtml,
+  verifiedNumber,
   buildInspectorZip,
 } from "../applicationExport";
-import { renderCertificateHtml, renderCertificateArtifact, renderCertificateDocx, isCertificateEligibleStatus } from "../certificateV2";
+import { renderCertificateHtml, renderCertificateArtifact, renderCertificateDocx, hasDecisionProvenance } from "../certificateV2";
 import { getResourceBySlug } from "@shared/resources";
 import { buildPrefillMap } from "@shared/resourcePrefill";
 import { isFormattableSlug } from "@shared/templateFields";
@@ -35,11 +37,11 @@ function staffExportAllowed(user: { authLevel?: string }, res: Response): boolea
 /**
  * Streamed export endpoints. Two formats:
  *   /api/export/application/:id       → printable HTML (browser → Save as PDF)
- *   /api/export/inspector/:id         → ZIP with HTML + audit CSV + manifest (admin only)
+ *   /api/export/inspector/:id         → ZIP with HTML + audit CSV + manifest (owner only)
  *
  * Authn / authz:
- *   - HTML: applicant who owns the record OR admin
- *   - ZIP : admin only (the bundle is intended for regulatory inspection)
+ *   - HTML: applicant who owns the record OR admin, audit restricted to the owner
+ *   - ZIP : owner only (the bundle is intended for regulatory inspection)
  */
 export function registerExportRoutes(app: Express) {
   // Protocols and decision documents must not enter shared caches or execute
@@ -58,7 +60,7 @@ export function registerExportRoutes(app: Express) {
       const number = req.params.irbNumber;
       if (!/^[A-Za-z0-9-]{5,64}$/.test(number)) { res.status(404).send("not found"); return; }
       const application = await db.getApplicationByIrbNumber(number);
-      if (!application || !["approved", "retracted"].includes(application.status) || !application.humanDecisionByUserId || !application.humanDecisionAt) { res.status(404).send("not found"); return; }
+      if (!application || !["approved", "retracted"].includes(application.status) || !hasDecisionProvenance(application)) { res.status(404).send("not found"); return; }
       const artifact = await renderCertificateArtifact({ app: application, applicantName: null, applicantEmail: null, redactForPublic: true });
       res.setHeader("Content-Type", artifact.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="irb-record-${number}.${artifact.extension}"`);
@@ -92,7 +94,7 @@ export function registerExportRoutes(app: Express) {
 
       const [authors, audit, applicant] = await Promise.all([
         db.getAuthorsByApplication(id),
-        db.getAuditLogByApplication(id),
+        isPlatformOwner(user) ? db.getAuditLogByApplication(id) : null,
         db.getUserById(application.applicantId),
       ]);
 
@@ -105,11 +107,7 @@ export function registerExportRoutes(app: Express) {
           department: a.department,
           country: a.country,
         })),
-        audit: (user.role === "admin" ? audit : []).map(a => ({
-          action: a.action,
-          details: a.details,
-          createdAt: a.createdAt,
-        })),
+        audit,
         applicantName: applicant?.name ?? null,
         applicantEmail: applicant?.email ?? null,
       });
@@ -117,7 +115,7 @@ export function registerExportRoutes(app: Express) {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader(
         "Content-Disposition",
-        `inline; filename="irb-${(application.irbNumber || `app-${id}`).replace(/[^a-zA-Z0-9_-]/g, "-")}.html"`
+        `inline; filename="irb-${verifiedNumber(application) || `app-${id}`}.html"`
       );
       res.send(html);
     } catch (err) {
@@ -138,10 +136,8 @@ export function registerExportRoutes(app: Express) {
         res.status(401).type("text/plain").send("authentication required");
         return;
       }
-      // Admin-only — inspector bundles include audit data not generally
-      // visible to the applicant in raw form.
-      if (user.role !== "admin") {
-        res.status(403).type("text/plain").send("admin required");
+      if (!isPlatformOwner(user)) {
+        res.status(403).type("text/plain").send("forbidden");
         return;
       }
       if (!staffExportAllowed(user, res)) return;
@@ -166,11 +162,7 @@ export function registerExportRoutes(app: Express) {
           department: a.department,
           country: a.country,
         })),
-        audit: audit.map(a => ({
-          action: a.action,
-          details: a.details,
-          createdAt: a.createdAt,
-        })),
+        audit,
         applicantName: applicant?.name ?? null,
         applicantEmail: applicant?.email ?? null,
       });
@@ -217,8 +209,8 @@ export function registerExportRoutes(app: Express) {
         res.status(404).type("text/plain").send("not found"); return;
       }
       if (application.applicantId !== user.id && !staffExportAllowed(user, res)) return;
-      if (!isCertificateEligibleStatus(application.status)) {
-        res.status(409).type("text/plain").send("certificate is issued only for approved, rejected, or retracted applications");
+      if (!hasDecisionProvenance(application)) {
+        res.status(409).type("text/plain").send("The decision record requires independent human verification.");
         return;
       }
       const applicant = await db.getUserById(application.applicantId);
@@ -509,19 +501,11 @@ export function registerExportRoutes(app: Express) {
         res.status(400).type("text/plain").send("Complete Stage 2 before generating the proposal package.");
         return;
       }
-      // This export runs a large LLM completion — charge it against the same
-      // per-user/global daily AI budget as the tRPC AI routes, otherwise it's
-      // an unmetered way to burn the LLM bill.
-      const budget = await reserveLlmCall(user.id);
-      if (!budget.ok) {
-        res.status(429).type("text/plain").send(
-          budget.reason === "global"
-            ? "The platform's daily AI limit has been reached. Please try again tomorrow."
-            : "You've reached your daily AI limit. Please try again tomorrow.",
-        );
-        return;
-      }
-      const buf = await generateSnihProposalDocx(application);
+      // Never call a provider without a confirmed daily reservation. A
+      // source-only draft remains usable if limits or accounting block AI.
+      const aiReserved = process.env.AI_ENABLED !== "0" &&
+        await reserveLlmCall(user.id).then(result => result.ok, () => false);
+      const buf = await generateSnihProposalDocx(application, { aiReserved });
       const name = proposalFilename(application);
       res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
       res.setHeader("Content-Disposition", `attachment; filename="${name}"`);

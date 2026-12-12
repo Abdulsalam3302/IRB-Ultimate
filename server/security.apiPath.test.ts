@@ -11,6 +11,7 @@ describe("API path normalization for policy checks", () => {
   });
   it("applies the same rate scope regardless of prefix case", () => {
     expect(rateScope(normalizeApiPath("/API/auth/login"))).toBe(rateScope("/api/auth/login"));
+    expect(rateScope(normalizeApiPath("/API/AUTH/Staff-TOTP"))).toBe("auth");
     expect(rateScope(normalizeApiPath("/API/TRPC/application.uploadFile"))).toBe(rateScope("/api/trpc/application.uploadFile"));
   });
   it("keeps admission, parser selection and rate scope aligned with tRPC batch and nested paths", () => {

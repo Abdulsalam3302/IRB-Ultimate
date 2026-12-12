@@ -164,7 +164,7 @@ function unavailableReview(error: unknown): AiReviewResult {
   return {
     status: "unavailable", score: null, passed: false, hasRedFlags: false, issues: [],
     unavailableReason: timeout ? "timeout" : invalid ? "invalid_response" : "provider_unavailable",
-    retryable: !/withheld|content.filter|not configured|disabled|HTTP (?:401|403|429)/i.test(message) && (timeout || invalid || /HTTP 5\d\d|fetch failed|ECONNRESET|EAI_AGAIN/i.test(message)),
+    retryable: !/withheld|content.filter|not configured|disabled|HTTP (?:401|402|403|429)/i.test(message) && (timeout || invalid || /HTTP 5\d\d|fetch failed|ECONNRESET|EAI_AGAIN/i.test(message)),
     feedback: invalid ? "The AI response could not be validated. No score or decision was recorded. Your saved draft and previous completed assessment are unchanged." : describeAiOutage(error),
     recommendations: [], fieldScores: [], fieldSuggestions: {},
   };

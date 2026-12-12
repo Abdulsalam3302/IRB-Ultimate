@@ -1,3 +1,4 @@
+import {ApplicantAppeal,DecisionPanel} from "@/components/Governance";
 import { canEditApplication } from "@shared/applicationWorkflow";
 import {
   applicationStatusLabel,
@@ -175,13 +176,10 @@ export default function ApplicationDetail() {
               <History className="h-4 w-4 me-1" />{" "}
               {isAr ? "سجل الإصدارات" : "Version History"}
             </Button>
-            {/* Always-fresh PDF, regenerated on demand by the server.
-                Hits /api/export/certificate/:id which renders via headless
-                Chromium against the redesigned formal certificate template.
-                Available for any approved app — even if certificateUrl
-                wasn't persisted at approval time. */}
-            {app.status === "approved" &&
-              app.humanDecisionByUserId &&
+            {["approved", "rejected", "permanently_rejected", "retracted"].includes(app.status) &&
+              (user?.id===app.applicantId || user?.role==="admin") &&
+              (app.status!=="retracted" || !!app.retractedAt) &&
+              !!app.humanDecisionByUserId && app.humanDecisionByUserId!==app.applicantId &&
               app.humanDecisionAt && (
                 <Button
                   onClick={() =>
@@ -212,6 +210,7 @@ export default function ApplicationDetail() {
                 : "This historical decision has no recorded authorized human decision provenance. Institutional revalidation is required before a certificate can be issued or downloaded, or the record relied on as ethics approval."}
             </div>
           )}
+        {app.applicantId===user?.id && (app.status==="resubmission_required" || (["rejected","permanently_rejected"].includes(app.status) && !!app.humanDecisionByUserId && !!app.humanDecisionAt)) && <ApplicantAppeal app={app} key={app.id} />}
         {screening && (
           <SubmissionScreeningPanel
             screening={screening}
@@ -519,7 +518,8 @@ export default function ApplicationDetail() {
               </Card>
             )}
 
-            {app.rejectionReason && (
+            {app.applicantId!==user?.id && ["pending_admin","under_review"].includes(app.status) && <DecisionPanel app={app} key={app.id} />}
+            {app.rejectionReason && (app.applicantId!==user?.id||!app.humanDecisionByUserId||!app.humanDecisionAt) && app.status!=="resubmission_required" && (
               <Card className="border-red-200">
                 <CardHeader>
                   <CardTitle className="text-lg text-red-700">

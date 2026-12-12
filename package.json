@@ -1,6 +1,6 @@
 {
   "name": "irb-platform",
-  "version": "2.6.1",
+  "version": "2.7.0",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -65,6 +65,7 @@
     "drizzle-orm": "^0.45.4",
     "embla-carousel-react": "^8.6.0",
     "express": "^4.22.3",
+    "express-rate-limit": "8.7.6",
     "framer-motion": "^12.43.0",
     "input-otp": "^1.5.0",
     "jose": "6.2.12",
@@ -72,7 +73,8 @@
     "mysql2": "^3.24.6",
     "nanoid": "^5.1.16",
     "next-themes": "^0.4.6",
-    "nodemailer": "^10.1.2",
+    "nodemailer": "^10.1.4",
+    "otpauth": "9.6.0",
     "playwright": "^1.64.1",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
@@ -88,7 +90,7 @@
     "tailwindcss-animate": "^1.0.7",
     "vaul": "^1.1.2",
     "wouter": "^3.13.0",
-    "ws": "8.22.0",
+    "ws": "8.23.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -127,7 +129,12 @@
       "brace-expansion@1": "^1.1.13",
       "brace-expansion@2": "^2.1.4",
       "esbuild": "^0.28.2",
-      "@tailwindcss/typography>postcss-selector-parser": "^7.1.6"
+      "@tailwindcss/typography>postcss-selector-parser": "^7.1.6",
+      "archiver-utils>glob": "^14.0.6",
+      "express>body-parser": "^1.20.9",
+      "axios>follow-redirects": "^1.16.2",
+      "cross-spawn@7": "^7.1.1",
+      "glob>minimatch": "^11.0.8"
     },
     "onlyBuiltDependencies": [
       "esbuild"

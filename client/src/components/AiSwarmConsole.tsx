@@ -7,6 +7,7 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { trpc } from "@/lib/trpc";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "wouter";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
 import {
@@ -70,7 +71,7 @@ function parseReport(raw: string | null): PanelReport | null {
 
 function scoreColor(score: number): string {
   if (score >= 80) return "text-emerald-600 dark:text-emerald-400";
-  if (score >= 60) return "text-amber-600 dark:text-amber-400";
+  if (score >= 70) return "text-amber-600 dark:text-amber-400";
   return "text-red-600 dark:text-red-400";
 }
 
@@ -249,8 +250,8 @@ export function AiSwarmConsole() {
     onSuccess: () => {
       toast.success(
         isAr
-          ? "بدأ تدقيق السرب — اللجنتان تتداولان الآن. تظهر النتائج هنا خلال دقيقة أو دقيقتين."
-          : "Swarm audit started — both panels are deliberating. Results appear here within a minute or two.",
+          ? "بدأ الفحص الإضافي. ستظهر النتائج هنا عند اكتماله."
+          : "Additional audit started. Results will appear here when ready.",
       );
       if (appId != null) utils.aiSwarm.byApplication.invalidate({ applicationId: appId });
       utils.application.aiBudget.invalidate();
@@ -286,16 +287,15 @@ export function AiSwarmConsole() {
     <div className="space-y-6">
       <Card className="border-dashed">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
+          <CardTitle className="flex flex-wrap items-center gap-2">
             <FlaskConical className="h-5 w-5" />
             {isAr ? "سرب الذكاء الاصطناعي" : "AI Swarm Review"}
-            <Badge variant="outline" className="ms-2"><Lock className="h-3 w-3 me-1" /> {isAr ? "للمالك فقط" : "Owner only"}</Badge>
-            <Badge className="bg-emerald-600 hover:bg-emerald-600">{isAr ? "تقييم استشاري" : "Advisory assessment"}</Badge>
+            <Badge variant="outline" className="ms-2"><Lock className="h-3 w-3 me-1" /> {isAr ? "التدقيق الإضافي للمالك" : "Owner audit controls"}</Badge>
           </CardTitle>
           <CardDescription>
             {isAr
-              ? "تجري نماذج الذكاء الاصطناعي تحليلات للمجالات الأخلاقية وتجمع الملاحظات والنواقص للمراجعة البشرية. اجتياز التقييم لا يمنح موافقة أخلاقية ولا يصدر شهادة."
-              : "AI models analyze ethics domains and consolidate findings and gaps for human review. Passing the assessment does not grant ethics approval or issue a certificate."}
+              ? "تُفحص كل نسخة جديدة تلقائياً عبر مسارين في ستة مجالات. تظهر النتائج في الطلب للمراجعين المخولين. يمكنك هنا طلب تدقيق إضافي. القرار النهائي للجنة المخولة."
+              : "Each new submission gets two automatic checks across six domains. Authorized reviewers can see the findings in the application. Request an additional audit here if needed. The authorized committee makes the final decision."}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -318,7 +318,7 @@ export function AiSwarmConsole() {
                 <Button disabled={!appId || runSwarm.isPending || anyRunning}>
                   {runSwarm.isPending || anyRunning
                     ? <><Loader2 className="h-4 w-4 me-2 animate-spin" /> {isAr ? "السرب يتداول…" : "Swarm deliberating…"}</>
-                    : <><Bot className="h-4 w-4 me-2" /> {isAr ? "تشغيل تدقيق السرب" : "Run Swarm Audit"}</>}
+                    : <><Bot className="h-4 w-4 me-2" /> {isAr ? "تدقيق إضافي" : "Run additional audit"}</>}
                 </Button>
               </AlertDialogTrigger>
               <AlertDialogContent>
@@ -326,8 +326,8 @@ export function AiSwarmConsole() {
                   <AlertDialogTitle>{isAr ? "تشغيل تدقيق السرب المزدوج؟" : "Run the dual-panel swarm audit?"}</AlertDialogTitle>
                   <AlertDialogDescription>
                     {isAr
-                      ? "سيُشغّل مساران لتحليل مجالات أخلاقيات البحث بمساعدة الذكاء الاصطناعي. تُعرض النتائج الاستشارية على المراجعين البشريين ولا تصدر موافقة أو شهادة تلقائية."
-                      : "This runs two panels of AI domain analyses. Advisory findings support human reviewers and do not issue an automatic approval or certificate."}
+                      ? "سيُحجز ١٤ استدعاءً من رصيدك اليومي لتدقيق إضافي. لن يصدر قرار أو شهادة تلقائياً."
+                      : "This additional audit reserves 14 calls from your daily allowance. It cannot issue an ethics decision or certificate."}
                     {budget && (
                       <span className="mt-2 block text-xs">
                         {isAr ? "المتبقي اليوم:" : "Remaining today:"} {Math.max(0, budget.userLimit - budget.userUsed)} {isAr ? "استدعاء" : "calls"}
@@ -345,16 +345,21 @@ export function AiSwarmConsole() {
             </AlertDialog>
           </div>
 
+          {appId != null && (
+            <Link href={`/application/${appId}`} className="inline-block text-sm font-medium text-primary underline underline-offset-4">
+              {isAr ? "فتح الطلب والفحص الآلي" : "Open application and automatic screening"}
+            </Link>
+          )}
           {(runSwarm.isPending || anyRunning) && (
             <div className="space-y-2 rounded-lg border bg-muted/40 p-4">
               <p className="text-sm font-medium">
-                {isAr ? "اللجنتان تتداولان بشكل مستقل…" : "Both panels are deliberating independently…"}
+                {isAr ? "يجري التدقيق الإضافي…" : "Additional audit in progress…"}
               </p>
               <Progress value={undefined as unknown as number} className="animate-pulse" />
               <p className="text-xs text-muted-foreground">
                 {isAr
-                  ? "٦ تخصصات × ٨٥ مراجعاً لكل لجنة، ثم يجمع رئيس كل لجنة الحكم النهائي."
-                  : "6 specialty clusters × 85 reviewers per panel, then each panel chair synthesises the final verdict."}
+                  ? "في كل مسار ستة تحليلات آلية وتقرير ملخّص. لا تمثل النتائج أصواتاً بشرية."
+                  : "Each pass includes six AI analyses and a summary. No human votes are recorded."}
               </p>
             </div>
           )}
@@ -368,7 +373,7 @@ export function AiSwarmConsole() {
           )}
           {!historyLoading && runs.length === 0 && !runSwarm.isPending && (
             <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">
-              {isAr ? "لا توجد تدقيقات سابقة لهذا الطلب." : "No swarm audits have been run for this application yet."}
+              {isAr ? "لا توجد تدقيقات إضافية لهذا الطلب." : "No additional audits for this application."}
             </CardContent></Card>
           )}
           {runs.map(run => (

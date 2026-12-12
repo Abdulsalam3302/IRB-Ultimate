@@ -31,10 +31,15 @@ export type ProbeReceipt = {
 };
 
 export function probeConfigFromEnv(env: NodeJS.ProcessEnv): ProbeConfig {
-  const origin = env.SUPABASE_URL?.trim() || "";
+  const separate = Boolean(env.SUPABASE_STORAGE_URL?.trim() || env.SUPABASE_STORAGE_SECRET_KEY?.trim() ||
+    env.SUPABASE_STORAGE_PUBLISHABLE_KEY?.trim());
+  const origin = (separate ? env.SUPABASE_STORAGE_URL : env.SUPABASE_URL)?.trim() || "";
   const bucket = env.SUPABASE_STORAGE_BUCKET?.trim() || "";
-  const secretKey = env.SUPABASE_SECRET_KEY?.trim() || "";
-  const publishableKey = env.SUPABASE_PUBLISHABLE_KEY?.trim() || "";
+  const secretKey = (separate ? env.SUPABASE_STORAGE_SECRET_KEY : env.SUPABASE_SECRET_KEY)?.trim() || "";
+  const publishableKey = (separate ? env.SUPABASE_STORAGE_PUBLISHABLE_KEY : env.SUPABASE_PUBLISHABLE_KEY)?.trim() || "";
+  if (separate && (!origin || !secretKey || !publishableKey || secretKey === env.SUPABASE_SECRET_KEY?.trim())) {
+    throw new Error("Set an independent SUPABASE_STORAGE_URL, SUPABASE_STORAGE_SECRET_KEY and SUPABASE_STORAGE_PUBLISHABLE_KEY for the probe.");
+  }
   let url: URL;
   try { url = new URL(origin); } catch { throw new Error("Set SUPABASE_URL to an HTTPS project origin."); }
   if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.port || url.search || url.hash) {

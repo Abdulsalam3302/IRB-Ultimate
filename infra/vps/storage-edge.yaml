@@ -1,0 +1,10 @@
+# Add to the IRB compose command only after the independent Storage rehearsal.
+services:
+  caddy:
+    networks: [ingress]
+    volumes:
+      - ./Storage.caddy:/etc/caddy/irb-optional/storage.caddy:ro
+networks:
+  ingress:
+    external: true
+    name: irb-vps-file-ingress

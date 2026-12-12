@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up IRB MariaDB and read back the encrypted snapshot
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:15:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

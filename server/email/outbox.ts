@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-import { getDb } from "../db";
+import { getDb, type DatabaseTransaction } from "../db";
 import {
   applications,
   emailDeliveryEvents,
@@ -21,12 +21,42 @@ import {
   type MailPayload,
 } from "./templates";
 import { sendMail, transportHash, type DeliveryResult } from "./transport";
-import { startAdaptivePoller, type AdaptivePoller } from "../_core/adaptivePoller";
+import {
+  startAdaptivePoller,
+  type AdaptivePoller,
+} from "../_core/adaptivePoller";
 
 export type QueueResult = {
   id: string | null;
   status: EmailOutboxRow["status"] | "disabled";
 };
+
+const REPLAY_WINDOW_MS = 23 * 3600_000;
+const SETTLED = Symbol("terminal outbox row");
+
+// Six attempts with the original backoff exhausted a transactional message
+// in 15.5 minutes. Keep Resend recovery within the existing replay window,
+// using the same payload and dispatch ID and the same shared daily limits.
+function attemptLimit(row: EmailOutboxRow) {
+  return row.provider === "resend" && row.category === "transactional" ? 12 : 6;
+}
+
+function deadline(row: EmailOutboxRow) {
+  return Math.min(
+    row.expiresAt.getTime(),
+    row.firstDispatchAt
+      ? row.firstDispatchAt.getTime() + REPLAY_WINDOW_MS
+      : Infinity
+  );
+}
+
+function nextAttempt(row: EmailOutboxRow, waitMs: number) {
+  // The SQL columns have second precision. Round up so that the next claim
+  // cannot fall just before a Retry-After boundary. Wake at expiry to retire
+  // encrypted content, even if a daily limit postpones sending for longer.
+  const due = Math.ceil((Date.now() + waitMs) / 1000) * 1000;
+  return new Date(Math.min(due, deadline(row)));
+}
 async function database() {
   const db = await getDb();
   if (!db)
@@ -36,14 +66,18 @@ async function database() {
     });
   return db;
 }
-export async function enqueueMail(input: {
-  userId: number;
-  eventId: string;
-  kind: string;
-  category: "transactional" | "bulk";
-  payload: MailPayload;
-  expiresAt?: Date;
-}): Promise<QueueResult> {
+/** When supplied, the caller owns the transaction and wakes the worker after commit. */
+export async function enqueueMail(
+  input: {
+    userId: number;
+    eventId: string;
+    kind: string;
+    category: "transactional" | "bulk";
+    payload: MailPayload;
+    expiresAt?: Date;
+  },
+  transaction?: DatabaseTransaction
+): Promise<QueueResult> {
   const config = mailConfig();
   if (!config) return { id: null, status: "disabled" };
   if (
@@ -69,10 +103,9 @@ export async function enqueueMail(input: {
     expiresAt.getTime() > Date.now() + 8 * 86400_000
   )
     throw new Error("Invalid email expiry");
-  const db = await database();
-  const result: QueueResult = await db.transaction(async tx => {
+  const insert = async (tx: DatabaseTransaction): Promise<QueueResult> => {
     const [user] = await tx
-      .select()
+      .select({ email: users.email, loginMethod: users.loginMethod })
       .from(users)
       .where(eq(users.id, input.userId))
       .for("update");
@@ -114,7 +147,10 @@ export async function enqueueMail(input: {
       id,
       status: suppressed ? ("suppressed" as const) : ("queued" as const),
     };
-  });
+  };
+  if (transaction) return insert(transaction);
+  const db = await database();
+  const result = await db.transaction(insert);
   // Run after commit so the worker can see the row; a no-op when no worker runs in this process.
   if (result.status === "queued") wakeEmailOutboxWorker();
   return result;
@@ -150,7 +186,7 @@ export async function cancelAccountEmails(
   await tx
     .update(emailOutbox)
     .set({
-      status: sql`CASE WHEN ${emailOutbox.status} = 'sending' AND ${emailOutbox.firstDispatchAt} IS NOT NULL THEN 'unknown' ELSE 'cancelled' END`,
+      status: sql`CASE WHEN ${emailOutbox.firstDispatchAt} IS NOT NULL THEN 'unknown' ELSE 'cancelled' END`,
       payload: null,
       leaseToken: null,
       lastCode: "account_erased",
@@ -190,8 +226,9 @@ async function claim() {
       )
     )
     .orderBy(
-      sql`CASE WHEN ${emailOutbox.category} = 'transactional' THEN 0 ELSE 1 END`,
-      emailOutbox.createdAt
+      sql`CASE WHEN ${emailOutbox.category} = 'bulk' THEN 2 WHEN ${emailOutbox.kind} = 'password_reset' THEN 0 ELSE 1 END`,
+      emailOutbox.createdAt,
+      emailOutbox.id
     )
     .limit(1);
   if (!candidate) return null;
@@ -214,12 +251,15 @@ async function claim() {
       return null;
     const config = mailConfig();
     if (!config) return null;
-    const stop = async (status: EmailOutboxRow["status"], code: string) => {
+    const stop = async (
+      status: EmailOutboxRow["status"],
+      code: string
+    ): Promise<typeof SETTLED> => {
       await tx
         .update(emailOutbox)
         .set({ status, lastCode: code, payload: null, leaseToken: null })
         .where(eq(emailOutbox.id, row.id));
-      return null;
+      return SETTLED;
     };
     if (
       !account ||
@@ -227,7 +267,10 @@ async function claim() {
       !account.email ||
       recipientHash(account.email, config) !== row.recipientHash
     )
-      return stop("cancelled", "recipient_changed_or_erased");
+      return stop(
+        row.firstDispatchAt ? "unknown" : "cancelled",
+        "recipient_changed_or_erased"
+      );
     if (
       row.provider !== config.provider ||
       row.transportHash !== transportHash(config)
@@ -240,7 +283,7 @@ async function claim() {
       return stop("unknown", "smtp_previous_attempt_unconfirmed");
     if (
       row.firstDispatchAt &&
-      now.getTime() - row.firstDispatchAt.getTime() >= 23 * 3600_000
+      now.getTime() - row.firstDispatchAt.getTime() >= REPLAY_WINDOW_MS
     )
       return stop("unknown", "idempotency_window_expired");
     if (row.expiresAt <= now)
@@ -248,7 +291,7 @@ async function claim() {
         row.firstDispatchAt ? "unknown" : "cancelled",
         "message_expired"
       );
-    if (row.attempts >= 6)
+    if (row.attempts >= attemptLimit(row))
       return stop(row.firstDispatchAt ? "unknown" : "failed", "attempt_limit");
     const [suppression] = await tx
       .select()
@@ -290,7 +333,11 @@ async function settle(row: EmailOutboxRow, result: DeliveryResult) {
     await reconcileDelivery(result.providerId);
     return;
   }
-  const exhausted = row.attempts >= 6;
+  const exhausted = row.attempts >= attemptLimit(row);
+  const backoff = Math.min(
+    row.kind === "password_reset" ? 300_000 : 9 * 3600_000,
+    30_000 * 2 ** Math.max(0, row.attempts - 1)
+  );
   const status =
     result.outcome === "retry"
       ? exhausted
@@ -306,9 +353,9 @@ async function settle(row: EmailOutboxRow, result: DeliveryResult) {
       lastCode: result.code,
       leaseToken: null,
       payload: status === "queued" ? row.payload : null,
-      nextAttemptAt: new Date(
-        Date.now() +
-          Math.min(3600_000, 30_000 * 2 ** Math.max(0, row.attempts - 1))
+      nextAttemptAt: nextAttempt(
+        row,
+        Math.max(backoff, result.retryAfterMs ?? 0)
       ),
     })
     .where(where);
@@ -322,6 +369,10 @@ export async function runEmailOutboxBatch(
   for (let i = 0; i < Math.max(1, Math.min(10, limit)); i++) {
     const row = await claim();
     if (!row) break;
+    if (row === SETTLED) {
+      processed++;
+      continue;
+    }
     const db = await database();
     const where = and(
       eq(emailOutbox.id, row.id),
@@ -453,8 +504,9 @@ export async function runEmailOutboxBatch(
         .set({
           status: "queued",
           leaseToken: null,
-          nextAttemptAt: new Date(
-            Date.now() + Math.max(1000, (daily.retryAfter || 60) * 1000)
+          nextAttemptAt: nextAttempt(
+            row,
+            Math.max(1000, (daily.retryAfter || 60) * 1000)
           ),
           lastCode: "delivery_allowance_unavailable",
         })
@@ -463,9 +515,6 @@ export async function runEmailOutboxBatch(
     }
     // Mark dispatch durably before crossing the provider boundary. Losing the
     // process now is recoverable with Resend's SAME key, conservative for SMTP.
-    const dispatchedAt = new Date();
-    row.attempts++;
-    row.firstDispatchAt ??= dispatchedAt;
     const admitted = await db.transaction(async tx => {
       // Reset requests and account erasure take this same account lock. Once
       // dispatch is admitted, a later reset may invalidate a link already in
@@ -501,7 +550,7 @@ export async function runEmailOutboxBatch(
           await tx
             .update(emailOutbox)
             .set({
-              status: row.attempts > 1 ? "unknown" : "cancelled",
+              status: row.firstDispatchAt ? "unknown" : "cancelled",
               payload: null,
               leaseToken: null,
               lastCode: "password_reset_invalidated",
@@ -510,6 +559,25 @@ export async function runEmailOutboxBatch(
           return false;
         }
       }
+      // Rendering, rate checks or a database lock can span a deadline.
+      const dispatchTime = new Date();
+      if (dispatchTime.getTime() >= deadline(row)) {
+        await tx
+          .update(emailOutbox)
+          .set({
+            status: row.firstDispatchAt ? "unknown" : "cancelled",
+            payload: null,
+            leaseToken: null,
+            lastCode:
+              row.expiresAt <= dispatchTime
+                ? "message_expired"
+                : "idempotency_window_expired",
+          })
+          .where(where);
+        return false;
+      }
+      row.attempts++;
+      row.firstDispatchAt ??= dispatchTime;
       const update = await tx
         .update(emailOutbox)
         .set({ attempts: row.attempts, firstDispatchAt: row.firstDispatchAt })

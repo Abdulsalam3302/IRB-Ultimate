@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, gt, inArray, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { applicationScreeningJobs, type ApplicationScreeningJob } from "../../drizzle/screeningSchema";
-import { applications, applicationVersions, committeeMembers, reviewAssignments, notifications, users, type Application } from "../../drizzle/schema";
+import { applications, applicationVersions, auditLog, committeeMembers, reviewAssignments, notifications, users, type Application } from "../../drizzle/schema";
 import { getDb } from "../db";
 import { enqueueAdministrativeEmail, queueApplicationEmail } from "../emailService";
 import { getColorFromScore, normalizeReviewJson, STAGE1_REVIEW_FIELDS, type AiReviewResult } from "../aiReview";
@@ -11,12 +11,14 @@ import { STAGE1_FIELDS, STAGE2_FIELDS } from "./irb.validation";
 import { startAdaptivePoller, type AdaptivePoller } from "../_core/adaptivePoller";
 import { notifyScreeningEscalation } from "./reviewSla";
 import { ATTENTION_CHECKS, assessSubmissionQuality, isAttentionCheck, type AttentionCheck } from "../../shared/submissionQuality";
+import { swarmPasses, type SubmissionSwarm } from "../../shared/submissionSwarm";
+import { assessSubmissionPass, readSubmissionSwarm, swarmClear } from "./submissionSwarm";
 
 const LEASE_MS = 120_000;
 const MAX_ATTEMPTS = 3;
 const activeStatuses = ["under_review", "pending_admin"] as const;
 const submittedSnapshotSchema = z.object(Object.fromEntries([
-  ...STAGE1_FIELDS, ...STAGE2_FIELDS, "fundingSource", "estimatedDuration", "stage1AiFeedback", "stage2AiFeedback",
+  ...STAGE1_FIELDS, ...STAGE2_FIELDS, "fundingSource", "estimatedDuration", "clinicalTrialDetails", "retrospectiveDataSource", "stage1AiFeedback", "stage2AiFeedback",
 ].map(field => [field, z.string().max(field.endsWith("Feedback") ? 250_000 : 20_000).nullish()])));
 
 export function parseScreeningSnapshot(job: Pick<ApplicationScreeningJob, "snapshotJson" | "applicationId" | "applicantId">): Application {
@@ -27,8 +29,8 @@ export function parseScreeningSnapshot(job: Pick<ApplicationScreeningJob, "snaps
 }
 
 /** Any AI concern, unavailable assessment or deterministic attention flag routes the submission to focused human attention. */
-export function screeningOutcome(stage1: AiReviewResult, stage2: AiReviewResult, attention: readonly string[] = []) {
-  return attention.length === 0 && [stage1, stage2].every(result => result.status === "completed" && result.passed && result.score >= 70 && !result.hasRedFlags)
+export function screeningOutcome(stage1: AiReviewResult, stage2: AiReviewResult, swarm: SubmissionSwarm, attention: readonly string[] = []) {
+  return attention.length === 0 && swarmClear(swarm) && [stage1, stage2].every(result => result.status === "completed" && result.passed && result.score >= 70 && !result.hasRedFlags)
     ? "ready_for_human_decision" as const : "human_review_required" as const;
 }
 
@@ -69,24 +71,25 @@ async function activeContext(job: ApplicationScreeningJob) {
 }
 
 /** Commit only while both account and immutable submission are still current. */
-async function checkpoint(job: ApplicationScreeningJob, result: object, terminal?: "completed" | "escalated", lastErrorCode: string | null = null) {
+async function checkpoint(job: ApplicationScreeningJob, result: Record<string, unknown>, terminal?: "completed" | "escalated", lastErrorCode: string | null = null) {
   const db = await getDb(); if (!db) throw new Error("screening_storage_unavailable");
   return db.transaction(async tx => {
     // Same user→application order as erasure. A late result cannot recreate erased data.
     const [account] = await tx.select({ loginMethod: users.loginMethod }).from(users).where(eq(users.id, job.applicantId)).for("update");
-    const [app] = await tx.select({ status: applications.status }).from(applications).where(eq(applications.id, job.applicationId)).for("update");
+    const [app] = await tx.select({ status: applications.status, applicantId: applications.applicantId }).from(applications).where(eq(applications.id, job.applicationId)).for("update");
     const [version] = await tx.select({ version: applicationVersions.version }).from(applicationVersions).where(eq(applicationVersions.applicationId, job.applicationId)).orderBy(desc(applicationVersions.version)).limit(1);
     if (!account || account.loginMethod === "deleted") {
       await tx.delete(applicationScreeningJobs).where(eq(applicationScreeningJobs.id, job.id)); return false;
     }
-    if (!app || !activeStatuses.includes(app.status as typeof activeStatuses[number]) || version?.version !== job.applicationVersion) {
+    if (app?.applicantId !== job.applicantId || !activeStatuses.includes(app.status as typeof activeStatuses[number]) || version?.version !== job.applicationVersion) {
       await tx.update(applicationScreeningJobs).set({ status: "escalated", leaseToken: null, leaseUntil: null, lastErrorCode: "submission_superseded", resultJson: JSON.stringify({ outcome: "human_review_required", reason: "Submission changed; this screening result was not applied." }) }).where(and(eq(applicationScreeningJobs.id, job.id), eq(applicationScreeningJobs.leaseToken, job.leaseToken!)));
       return false;
     }
     const [current] = await tx.select().from(applicationScreeningJobs).where(eq(applicationScreeningJobs.id, job.id)).for("update");
     if (!current || current.status !== "running" || current.leaseToken !== job.leaseToken) return false;
-    let inAppNotificationsQueued = false;
-    try { inAppNotificationsQueued = JSON.parse(current.resultJson || "{}").inAppNotificationsQueued === true; } catch { /* no prior receipt */ }
+    let prior: Record<string, unknown> = {};
+    try { prior = JSON.parse(current.resultJson || "{}") || {}; } catch { /* no prior receipt */ }
+    let inAppNotificationsQueued = prior.inAppNotificationsQueued === true;
     if (!inAppNotificationsQueued) {
       // Job receipt and notifications commit together under the application lock.
       // A retry or lease recovery cannot duplicate this submission's in-app notices.
@@ -104,10 +107,21 @@ async function checkpoint(job: ApplicationScreeningJob, result: object, terminal
         message: "A submitted application requires attention in your authorized worklist. Automated findings are advisory. يوجد طلب مُقدّم يتطلب المتابعة في قائمة أعمالك المصرح بها. نتائج الفحص الآلي استشارية." })));
       inAppNotificationsQueued = true;
     }
-    const [updated] = await tx.update(applicationScreeningJobs).set({ resultJson: JSON.stringify({ ...result, inAppNotificationsQueued }), lastErrorCode,
-      ...(terminal ? { status: terminal, leaseToken: null, leaseUntil: null } : {}),
+    if (!prior.outcome && (result.outcome === "ready_for_human_decision" || result.outcome === "human_review_required")) {
+      await tx.insert(auditLog).values({
+        applicationId: job.applicationId, userId: null, action: "ai_submission_screened",
+        details: `Submission v${job.applicationVersion} · ${result.outcome}. Advisory only.`,
+      });
+    }
+    // Each bounded provider request gets a fresh lease. A lease takeover
+    // still invalidates the old token before any further call or result.
+    const leaseUntil = new Date(Date.now() + LEASE_MS);
+    await tx.update(applicationScreeningJobs).set({ resultJson: JSON.stringify({ ...result, inAppNotificationsQueued }), lastErrorCode,
+      ...(terminal ? { status: terminal, leaseToken: null, leaseUntil: null } : { leaseUntil, nextAttemptAt: leaseUntil }),
     }).where(and(eq(applicationScreeningJobs.id, job.id), eq(applicationScreeningJobs.status, "running"), eq(applicationScreeningJobs.leaseToken, job.leaseToken!)));
-    return updated.affectedRows === 1;
+    // SELECT FOR UPDATE above owns this exact token. An unchanged receipt
+    // (e.g. an immediate retry) can report zero affected rows on MySQL.
+    return true;
   });
 }
 
@@ -156,31 +170,61 @@ export async function runSubmissionScreeningBatch(options: { applicationId?: num
     catch { notificationRetry = true; progress.notifications = { status: job.attempts < MAX_ATTEMPTS ? "retry_pending" : "unavailable" }; }
     if (!await checkpoint(job, progress)) return { processed: 1, outcome: "superseded" };
     const results: AiReviewResult[] = [];
+    let stopProviderRequests = false;
     for (const stage of [1, 2] as const) {
-      if (!await activeContext(job)) { await checkpoint(job, {}, "escalated", "submission_superseded"); return { processed: 1, outcome: "superseded" }; }
       const feedbackKey = stage === 1 ? "stage1AiFeedback" : "stage2AiFeedback";
-      const resumed = progress[`stage${stage}`];
+      const key = `stage${stage}`;
+      const resumed = progress[key];
+      const cacheOnly = stopProviderRequests || Object.hasOwn(progress, key);
       if (resumed && typeof resumed === "object" && !Array.isArray(resumed)) {
         // The shared evaluator validates version, age, exact input fingerprint,
         // complete field schema and derived pass/red flags before cache reuse.
         snapshot[feedbackKey] = JSON.stringify(resumed);
       }
+      if (!cacheOnly) {
+        // Fence paid work before it begins. If the worker disappears after
+        // dispatch, a replacement cannot know whether the provider billed it.
+        progress[key] = unavailable("This assessment was interrupted. Human review is required.");
+        if (!await checkpoint(job, progress)) return { processed: 1, outcome: "superseded" };
+      }
       let result: AiReviewResult;
       try {
-        const previous = progress.outcome ? sanitizeScreeningStageResult(stage, resumed) : undefined;
-        // A mail-only retry must not trigger fresh paid attempts for an already
-        // escalated outage or incomplete submission. Completed cache reuse still
-        // validates its exact immutable snapshot fingerprint in the evaluator.
-        result = previous && previous.status !== "completed" ? previous : await evaluateStageSnapshot(stage, snapshot, job.applicantId);
+        result = await evaluateStageSnapshot(stage, snapshot, job.applicantId, cacheOnly ? "cache-only" : "screening");
       }
       catch { result = unavailable("Automated review could not run within the available service allowance. Human review is required."); }
-      results.push(result); progress[`stage${stage}`] = { ...result,
+      if (result.status === "unavailable") stopProviderRequests = true;
+      results.push(result); progress[key] = { ...result,
         reviewVersion: STAGE_REVIEW_VERSION, inputFingerprint: stageReviewFingerprint(stage, stageReviewInput(stage, snapshot)),
       };
       if (!await checkpoint(job, progress)) return { processed: 1, outcome: "superseded" };
     }
     const attention = attentionFlags(snapshot);
-    const outcome = screeningOutcome(results[0], results[1], attention);
+    const saved = progress.swarm && typeof progress.swarm === "object" ? progress.swarm : {};
+    const resumedSwarm = readSubmissionSwarm(saved);
+    const swarm: Partial<SubmissionSwarm> = {};
+    for (const pass of swarmPasses) {
+      if (Object.hasOwn(saved, pass)) {
+        // A mail retry or a recovered job never pays for the same pass twice.
+        swarm[pass] = resumedSwarm[pass];
+        if (swarm[pass] === "unavailable") stopProviderRequests = true;
+        continue;
+      }
+      if (stopProviderRequests) {
+        swarm[pass] = "unavailable";
+        continue;
+      }
+      // Persist a conservative receipt *before* charging the allowance.
+      // A crash during the request leaves this pass unavailable for human follow-up.
+      swarm[pass] = "unavailable";
+      progress.swarm = swarm;
+      if (!await checkpoint(job, progress)) return { processed: 1, outcome: "superseded" };
+      swarm[pass] = await assessSubmissionPass(snapshot, pass);
+      if (swarm[pass] === "unavailable") stopProviderRequests = true;
+      if (!await checkpoint(job, progress)) return { processed: 1, outcome: "superseded" };
+    }
+    const completeSwarm = readSubmissionSwarm(swarm);
+    progress.swarm = completeSwarm;
+    const outcome = screeningOutcome(results[0], results[1], completeSwarm, attention);
     progress = { ...progress, outcome, attention, completedAt: typeof progress.completedAt === "string" && Number.isFinite(Date.parse(progress.completedAt)) ? progress.completedAt : new Date().toISOString() };
     const retryMail = notificationRetry && job.attempts < MAX_ATTEMPTS;
     const written = await checkpoint(job, progress, retryMail ? undefined : outcome === "ready_for_human_decision" ? "completed" : "escalated", notificationRetry ? "notification_enqueue_unavailable" : null);
@@ -240,10 +284,12 @@ export async function getSubmissionScreeningStatus(applicationId: number) {
   const stage1 = sanitizeScreeningStageResult(1, saved.stage1), stage2 = sanitizeScreeningStageResult(2, saved.stage2);
   const finished = saved.outcome === "ready_for_human_decision" || saved.outcome === "human_review_required";
   const attention = Array.isArray(saved.attention) ? [...new Set(saved.attention.filter(isAttentionCheck))] : [];
-  const outcome = finished ? stage1 && stage2 ? screeningOutcome(stage1, stage2, attention) : "human_review_required" : undefined;
+  const swarm = readSubmissionSwarm(saved.swarm);
+  const outcome = finished ? stage1 && stage2 && saved.outcome === "ready_for_human_decision"
+    ? screeningOutcome(stage1, stage2, swarm, attention) : "human_review_required" : undefined;
 
   return { status: outcome ? (outcome === "ready_for_human_decision" ? "completed" as const : "escalated" as const) : job.status,
-    outcome, stage1, stage2,
+    outcome, stage1, stage2, ...(finished && saved.swarm ? { swarm } : {}),
     ...(attention.length ? { attention: attention.map(id => ({ id, titleEn: ATTENTION_CHECKS[id][0], titleAr: ATTENTION_CHECKS[id][1] })) } : {}),
     ...(typeof saved.completedAt === "string" && Number.isFinite(Date.parse(saved.completedAt)) ? { completedAt: saved.completedAt } : {}),
     ...(job.lastErrorCode ? { lastError: job.lastErrorCode === "notification_enqueue_unavailable" ? "Email notification could not be queued; the assessment remains available here." : "Automated processing could not be completed for this submission. Human review is required." } : {}),

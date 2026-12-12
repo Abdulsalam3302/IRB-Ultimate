@@ -1,12 +1,17 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { inflateRawSync } from "node:zlib";
+import { createHash } from "node:crypto";
+import { buffer } from "node:stream/consumers";
+import { buildInspectorZip, renderApplicationHtml } from "./applicationExport";
+import { inspectUploadArchive } from "./services/uploadArchiveGuard";
 vi.mock("./_core/llm", () => ({ invokeLLM: vi.fn().mockRejectedValue(new Error("offline-test")), safeJsonParse: JSON.parse }));
 import { renderCertificateDocx, renderCertificateHtml } from "./certificateV2";
+import { invokeLLM } from "./_core/llm";
 import { fallbackContent, generateSnihProposalDocx } from "./snihProposalExport";
 import type { Application } from "../drizzle/schema";
 function app(overrides: Partial<Application> = {}): Application {
   const fields = ["researchObjectives", "methodology", "sampleSize", "targetPopulation", "inclusionCriteria", "exclusionCriteria", "dataCollectionMethods", "informedConsentProcess", "riskAssessment", "benefitAssessment", "confidentialityMeasures"];
-  return { ...Object.fromEntries(fields.map(f => [f, `Applicant supplied ${f}`])), id: 5, humanDecisionByUserId: 7, humanDecisionAt: new Date("2026-01-02T03:04:05Z"), status: "approved", irbNumber: "IRB-SA-2026-00123", approvedAt: new Date("2026-01-02T03:04:05Z"), researchTitle: "Study & Arabic دراسة", principalInvestigator: "PI verified name", piInstitution: "Institution", ...overrides } as Application;
+  return { ...Object.fromEntries(fields.map(f => [f, `Applicant supplied ${f}`])), id: 5, applicantId: 2, humanDecisionByUserId: 7, humanDecisionAt: new Date("2026-01-02T03:04:05Z"), status: "approved", irbNumber: "IRB-SA-2026-00123", approvedAt: new Date("2026-01-02T03:04:05Z"), researchTitle: "Study & Arabic دراسة", principalInvestigator: "PI verified name", piInstitution: "Institution", ...overrides } as Application;
 }
 function zipText(buffer: Buffer, name: string): string {
   for (let i = 0; i < buffer.length - 46; i++) {
@@ -21,8 +26,9 @@ function zipText(buffer: Buffer, name: string): string {
   throw new Error(`ZIP member missing: ${name}`);
 }
 describe("truthful generated documents", () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
   it("never renders a draft, absent approval date, or invalid date as approved", () => {
-    for (const override of [{ status: "draft" }, { approvedAt: null }, { approvedAt: new Date(NaN) }, { irbNumber: null }, { humanDecisionByUserId: null }, { humanDecisionAt: null }]) {
+    for (const override of [{ status: "draft" }, { approvedAt: null }, { approvedAt: new Date(NaN) }, { irbNumber: null }, { humanDecisionByUserId: null }, { humanDecisionAt: null }, { humanDecisionByUserId: 2 }, { status: "retracted", retractedAt: null }, { status: "retracted", retractedByUserId: 9, retractedAt: new Date(0) }, { status: "retracted", retractedByUserId: 2, retractedAt: new Date("2026-01-08") }, { status: "retracted", retractedAt: new Date("2026-01-08") }, { irbNumber: "../invalid" }]) {
       expect(() => renderCertificateHtml({ app: app(override as never), applicantName: null, applicantEmail: null })).toThrow();
     }
   });
@@ -37,25 +43,84 @@ describe("truthful generated documents", () => {
     expect(html).toContain("No authorization to conduct");
     expect(html).toContain("no approval recorded");
     expect(html).not.toContain("Approved · Active");
+    expect(html).toContain("2026-01-02 03:04:05 UTC");
+    expect(html).toContain("/auth?next=%2Fapplication%2F5");
+    expect(html).not.toContain("/verify/APPLICATION-");
+  });
+  it("does not publish a stale approval number or approval timestamp on a rejection letter", () => {
+    const html = renderCertificateHtml({ app: app({ status: "permanently_rejected", approvedAt: new Date("2025-12-31") }), applicantName: null, applicantEmail: null });
+    expect(html).not.toContain("IRB-SA-2026-00123");
+    expect(html).not.toContain("2025-12-31");
+    expect(html).toContain("APPLICATION-5");
+  });
+  it("excludes stale IRB numbers and internal AI scores from application summaries", () => {
+    for (const status of ["draft", "rejected", "permanently_rejected", "approved"] as const) {
+      const html = renderApplicationHtml({ app: app({ status, humanDecisionByUserId: null, stage1AiScore: 77 }), authors: [], audit: null });
+      expect(html).not.toContain("IRB-SA-2026-00123");
+      expect(html).not.toContain("AI Compliance");
+    }
   });
   it("omits sensitive reasons and account details from public retraction copies", async () => {
-    const data = { app: app({ status: "retracted", retractionReason: "patient private adverse event", piDepartment: "private department", fundingSource: "private funding" }), applicantName: "private account", applicantEmail: "secret@example.com", redactForPublic: true };
+    const data = { app: app({ status: "retracted", retractedByUserId: 9, retractedAt: new Date("2026-01-08T18:05:00Z"), retractionReason: "patient private adverse event", piDepartment: "private department", fundingSource: "private funding" }), applicantName: "private account", applicantEmail: "secret@example.com", redactForPublic: true };
     const html = renderCertificateHtml(data);
     const docx = zipText(await renderCertificateDocx(data), "word/document.xml");
     for (const text of [html, docx]) for (const secret of ["patient private", "private department", "private funding", "private account", "secret@example.com"]) expect(text).not.toContain(secret);
     expect(docx).toContain("RETRACTED");
     expect(docx).toContain("No expiry date is inferred");
+    for (const text of [html, docx]) expect(text).toContain("2026-01-08 18:05:00 UTC");
+    expect(docx).toContain("w:drawing");
+    expect(docx).toContain("سُحبت الموافقة");
+  });
+  it.each([true, false])("streams real, fully indexed inspector ZIP files with decision eligibility %s", async eligible => {
+    const {stream} = buildInspectorZip({
+      app: app(eligible ? {} : { humanDecisionByUserId: null }), authors: [],
+      audit: [{ action: "synthetic_review", details: '=1+2,"العربية"', actorRole: "senior", userId: 8, createdAt: new Date() }],
+    });
+    const zip = await buffer(stream);
+    const manifest = JSON.parse(zipText(zip, "manifest.json"));
+    const names = ["application.html", "audit-log.csv", ...(eligible ? ["decision.html"] : []), "README.txt"];
+    expect(inspectUploadArchive(zip).entries).toBe(names.length + 1);
+    expect(manifest.contents).toEqual(names.map(path => {
+      const content = zipText(zip, path);
+      return { path, bytes: Buffer.byteLength(content), sha256: createHash("sha256").update(content).digest("hex") };
+    }));
+    expect(zipText(zip, "audit-log.csv")).toContain(`"'=1+2,""العربية""","senior","8"`);
+    if (eligible) expect(zipText(zip, "decision.html")).toContain("/verify/IRB-SA-2026-00123");
+    else expect(zipText(zip, "application.html")).toContain("Independent committee verification required");
   });
   it("never turns an AI outage into an invented budget, commitment, or evidence base", async () => {
     const content = fallbackContent(app());
     expect(content.budget.total).toBe("Not provided");
     expect(content.team[0].commitment).toBe("Not provided");
     expect(content.references).toEqual(["No verified references supplied. Add and verify primary sources before submission."]);
-    const xml = zipText(await generateSnihProposalDocx(app()), "word/document.xml");
+    vi.stubEnv("AI_ENABLED", "1");
+    const xml = zipText(await generateSnihProposalDocx(app(), { aiReserved: true }), "word/document.xml");
+    expect(invokeLLM).toHaveBeenCalledTimes(1);
     expect(xml).toContain("DRAFT — NOT FOR SUBMISSION");
     expect(xml).toContain("AI unavailable — source-only draft");
     expect(xml).toContain("Applicant supplied methodology");
     expect(xml).not.toContain("250,000");
     expect(xml).not.toContain("30% FTE");
+    expect(xml).not.toContain("Externally funded");
+    expect(xml).not.toContain("IRB-SA-2026-00123");
+  });
+  it("preserves the applicant's actual funding declaration and Arabic text, removing invalid XML characters", async () => {
+    const xml = zipText(await generateSnihProposalDocx(app({ fundingSource: "Self-funded\u0000\u202e — تمويل ذاتي" })), "word/document.xml");
+    expect(invokeLLM).not.toHaveBeenCalled();
+    expect(xml).toContain("Applicant-reported funding source: Self-funded — تمويل ذاتي");
+    expect(xml).not.toContain("Externally funded");
+    expect(xml).not.toContain("modest direct costs");
+  });
+  it("keeps a usable AI narrative separate from source-only methods, personnel, costs and references", async () => {
+    vi.stubEnv("AI_ENABLED", "1");
+    vi.mocked(invokeLLM).mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify({
+      abstract: "Synthetic summary", methodology: "invented methods", references: ["invented source"],
+      team: [{ name: "invented person" }], budget: { total: "invented cost" },
+    }) } }] } as never);
+    const xml = zipText(await generateSnihProposalDocx(app(), { aiReserved: true }), "word/document.xml");
+    expect(invokeLLM).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 24_000 }));
+    expect(xml).toContain("[AI DRAFT — verify against source application] Synthetic summary");
+    expect(xml).toContain("Applicant supplied methodology");
+    expect(xml).not.toMatch(/invented (methods|source|person|cost)/);
   });
 });

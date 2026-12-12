@@ -1,0 +1,28 @@
+# Overlay for the official self-hosted/v0.8.6 docker/docker-compose.yml.
+# The API gateway joins only Caddy's dedicated storage network. Keep the
+# dashboard, PostgreSQL and pooler off host interfaces, including loopback.
+services:
+  api-gw:
+    ports: !reset []
+    networks:
+      default: {}
+      ingress:
+        aliases: [irb-file-gateway]
+    logging: {driver: none}
+  supavisor:
+    ports: !reset []
+  auth:
+    environment:
+      GOTRUE_DISABLE_SIGNUP: "true"
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
+      GOTRUE_MAILER_AUTOCONFIRM: "false"
+      GOTRUE_SMS_AUTOCONFIRM: "false"
+    logging: {driver: none}
+  storage:
+    environment:
+      FILE_SIZE_LIMIT: "15728640"
+    logging: {driver: none}
+networks:
+  ingress:
+    external: true
+    name: irb-vps-file-ingress

@@ -198,7 +198,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
   it("requires institutional activation and human quorum, then commits approval once", async () => {
     const app = await application();
     await db.submitApplicationForReview(app.id, applicant.id);
-    const decide = () => db.finalizeApplicationDecision({ applicationId: app.id, actorUserId: humans[0].id, decision: "approved", notes: "Synthetic human committee decision" });
+    const decide = () => db.finalizeApplicationDecision({ applicationId: app.id, actorUserId: humans[0].id, decision: "approved", notes: "Synthetic human committee decision", minutesReference:"Test-1",round:1,independent:true,assessedCategory:"full_board" });
     delete process.env.IRB_ISSUANCE_ENABLED;
     await expect(decide()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     process.env.IRB_ISSUANCE_ENABLED = "true";
@@ -210,6 +210,50 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     expect(decisions.filter(r => r.status === "fulfilled")).toHaveLength(1);
     expect((await db.getApplicationById(app.id))?.irbNumber).toMatch(/^IRB-SA-\d{4}-[A-F0-9]{20}$/);
     expect((await db.getAuditLogByApplication(app.id)).filter(a => a.action === "admin_approved")).toHaveLength(1);
+  });
+
+  it("blocks a shortcut rejection, stale decision and reused votes on a revised protocol", async () => {
+    process.env.IRB_ISSUANCE_ENABLED = "true";
+    const app = await application();
+    await db.submitApplicationForReview(app.id, applicant.id);
+    const reviews = await db.getReviewsByApplication(app.id);
+    const members = await db.getAllCommitteeMembers();
+    const vote = (i: number) => db.recordHumanReview({
+      reviewId: reviews[i].id, userId: members.find(m => m.id === reviews[i].committeeMemberId)!.userId,
+      decision: "rejected", comments: "Synthetic committee review",
+    });
+    const input = { applicationId: app.id, actorUserId: humans[0].id, decision: "rejected",
+      notes: "Synthetic documented reasons for the decision", minutesReference: "Test-2", round: 1,
+      independent: true, assessedCategory: "full_board" } as const;
+    await vote(0);
+    await expect(db.finalizeApplicationDecision(input)).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+    await vote(1);
+    await vote(2);
+    await expect(db.finalizeApplicationDecision({...input, round: 2})).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(db.finalizeApplicationDecision({...input, assessedCategory:"expedited"})).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(db.finalizeApplicationDecision(input)).resolves.toMatchObject({status:"rejected"});
+    await caller(humans[0]).admin.allowResubmission({applicationId:app.id});
+    await db.submitApplicationForReview(app.id,applicant.id);
+    expect(await db.getApplicationById(app.id)).toMatchObject({submissionCount:2,humanDecisionAt:null,humanDecisionByUserId:null,rejectionReason:null});
+    await expect(db.finalizeApplicationDecision({...input,round:2})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+  });
+
+  it("preserves the original approval and separately attributes a single authorized withdrawal", async () => {
+    const irbNumber = `IRB-SA-WITHDRAW-${token}`.toUpperCase();
+    const app = await application({status:"approved", irbNumber, approvedAt:new Date(), humanDecisionAt:new Date(), humanDecisionByUserId:humans[0].id});
+    const input = {applicationId:app.id, reason:"Synthetic withdrawal test only", minutesReference:"Test-3"};
+    await expect(db.retractApprovedStudy({...input,actorUserId:outsider.id})).rejects.toMatchObject({code:"FORBIDDEN"});
+    const verify = (kind:"certificate"|"retraction") => caller(outsider).verify.certificateDownload({irbNumber,kind});
+    await expect(caller(humans[0]).admin.hideApplication({applicationId:app.id,reason:"Synthetic case under review"})).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(caller(humans[0]).admin.deleteApplication({applicationId:app.id,reason:"Synthetic case under review"})).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(verify("certificate")).resolves.toMatchObject({url:`/api/export/public-certificate/${irbNumber}`});
+    const withdraw = () => db.retractApprovedStudy({...input,actorUserId:humans[1].id});
+    const outcomes=await Promise.allSettled([withdraw(),withdraw()]);
+    expect(outcomes.filter(o=>o.status==="fulfilled")).toHaveLength(1);
+    expect(await db.getApplicationById(app.id)).toMatchObject({status:"retracted",humanDecisionByUserId:humans[0].id,retractedByUserId:humans[1].id});
+    expect((await db.getAuditLogByApplication(app.id)).filter(r=>r.action==="admin_retracted")).toHaveLength(1);
+    await expect(verify("certificate")).rejects.toMatchObject({code:"NOT_FOUND"});
+    await expect(verify("retraction")).resolves.toMatchObject({url:`/api/export/public-certificate/${irbNumber}`});
   });
 
   it("disqualifies legacy automatic seats and inactive reviewers from application access", async () => {

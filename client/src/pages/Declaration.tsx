@@ -1,3 +1,4 @@
+import { canEditApplication } from "@shared/applicationWorkflow";
 import { readUploadBase64 } from "@/lib/files";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { trpc } from "@/lib/trpc";
 import { useLocation, useParams } from "wouter";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
 import { Navbar } from "@/components/Navbar";
@@ -20,15 +21,27 @@ import {
 
 export default function Declaration() {
   const { id } = useParams<{ id: string }>();
-  const appId = parseInt(id || "0");
+  const appId = /^\d+$/.test(id || "") ? Number(id) : 0;
+  return <DeclarationForm key={appId} appId={appId} />;
+}
+
+function DeclarationForm({ appId }: { appId: number }) {
   const [, setLocation] = useLocation();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, loading, user } = useAuth();
   const { t, lang } = useT();
   const isAr = lang === "ar";
 
-  const { data: app, isLoading } = trpc.application.getById.useQuery(
-    { id: appId }, { enabled: isAuthenticated && appId > 0 }
+  const query = trpc.application.getById.useQuery(
+    { id: appId }, {
+      enabled: isAuthenticated && appId > 0 && Number.isSafeInteger(appId),
+      refetchOnMount: "always", refetchOnWindowFocus: false, refetchOnReconnect: false,
+    }
   );
+  const app = query.isFetchedAfterMount && query.data?.applicantId === user?.id ? query.data : undefined;
+  const hydrated = useRef(false);
+  const submitting = useRef(false);
+  const complete = Boolean(app?.declarationCompletedAt && app.declarationHonesty &&
+    app.declarationNbceCertification && app.declarationConsentTruth && app.declarationAcceptPolicy);
 
   const [honesty, setHonesty] = useState(false);
   const [nbce, setNbce] = useState(false);
@@ -38,7 +51,8 @@ export default function Declaration() {
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
-    if (app) {
+    if (app && !hydrated.current) {
+      hydrated.current = true;
       setHonesty(!!app.declarationHonesty);
       setNbce(!!app.declarationNbceCertification);
       setConsent(!!app.declarationConsentTruth);
@@ -73,10 +87,12 @@ export default function Declaration() {
   };
 
   const handleProceed = async () => {
+    if (submitting.current || uploading || !app || !canEditApplication(app)) return;
     if (!allChecked) {
       toast.error(t("decl.allRequired"));
       return;
     }
+    submitting.current = true;
     try {
       await saveDeclaration.mutateAsync({
         id: appId,
@@ -88,29 +104,32 @@ export default function Declaration() {
       });
       toast.success(isAr ? "تم حفظ الإقرار بنجاح" : "Declaration saved successfully");
       setLocation(`/apply/${appId}/stage1`);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to save declaration");
+    } catch {
+      toast.error(isAr ? "تعذر حفظ الإقرارات. راجعها ثم أعد المحاولة." : "Unable to save your declarations. Review them and try again.");
+    } finally {
+      submitting.current = false;
     }
   };
 
-  // If declaration already completed and the app has moved on, redirect
-  // to the right stage. The applicant should not be able to silently
-  // re-accept the declaration and regress an in-flight app to Phase 0.
+  // Chat and returned edits can advance the status before declarations are complete.
+  // Never substitute workflow stage for the investigator’s actual attestations.
   useEffect(() => {
     if (!app) return;
-    const inProgressStatuses = new Set([
-      "stage1_pending", "stage1_failed", "stage2_pending", "stage2_failed",
-      "submitted", "under_review", "pending_admin", "approved",
-      "rejected", "resubmission_required", "permanently_rejected",
-      "retracted", "hidden",
-    ]);
-    if (inProgressStatuses.has(String(app.status))) {
-      setLocation(`/apply/${appId}/stage1`);
+    if (!canEditApplication(app)) {
+      setLocation(`/application/${appId}`, { replace: true });
+    } else if (complete) {
+      setLocation(`/apply/${appId}/stage1`, { replace: true });
     }
-  }, [app, appId, setLocation]);
+  }, [app, appId, complete, setLocation]);
 
-  if (isLoading) {
+  if (loading || query.isLoading || (query.isFetching && !query.isFetchedAfterMount) || (app && (!canEditApplication(app) || complete))) {
     return <div className="min-h-screen flex items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
+  }
+  if (!app || query.isError) {
+    return <><Navbar /><main role="alert" className="container py-10">
+      <p>{isAr ? "تعذّر فتح إقرارات هذا الطلب." : "Unable to open declarations for this application."}</p>
+      <a href="/dashboard" className="underline">{isAr ? "لوحة التحكم" : "Dashboard"}</a>
+    </main></>;
   }
 
   return (
@@ -145,7 +164,7 @@ export default function Declaration() {
                 id="honesty"
                 checked={honesty}
                 onCheckedChange={(checked) => setHonesty(!!checked)}
-                className="mt-0.5"
+                className="mt-0.5" disabled={saveDeclaration.isPending}
               />
               <div className="flex-1">
                 <Label htmlFor="honesty" className="text-sm leading-relaxed cursor-pointer font-normal">
@@ -161,7 +180,7 @@ export default function Declaration() {
                 id="nbce"
                 checked={nbce}
                 onCheckedChange={(checked) => setNbce(!!checked)}
-                className="mt-0.5"
+                className="mt-0.5" disabled={saveDeclaration.isPending}
               />
               <div className="flex-1">
                 <Label htmlFor="nbce" className="text-sm leading-relaxed cursor-pointer font-normal">
@@ -177,7 +196,7 @@ export default function Declaration() {
                 id="consent"
                 checked={consent}
                 onCheckedChange={(checked) => setConsent(!!checked)}
-                className="mt-0.5"
+                className="mt-0.5" disabled={saveDeclaration.isPending}
               />
               <div className="flex-1">
                 <Label htmlFor="consent" className="text-sm leading-relaxed cursor-pointer font-normal">
@@ -193,18 +212,15 @@ export default function Declaration() {
                 id="policy"
                 checked={policy}
                 onCheckedChange={(checked) => setPolicy(!!checked)}
-                className="mt-0.5"
+                className="mt-0.5" disabled={saveDeclaration.isPending}
               />
               <div className="flex-1">
                 <Label htmlFor="policy" className="text-sm leading-relaxed cursor-pointer font-normal">
                   {t("decl.policy")}
-                  <button
-                    onClick={(e) => { e.preventDefault(); setLocation("/policy"); }}
-                    className="text-primary underline ms-1 hover:text-primary/80"
-                  >
-                    {isAr ? "(عرض السياسة)" : "(View Policy)"}
-                  </button>
                 </Label>
+                <a href="/policy" target="_blank" rel="noopener noreferrer" className="text-primary underline text-sm">
+                  {isAr ? "عرض السياسة في نافذة جديدة" : "View policy in a new tab"}
+                </a>
               </div>
               {policy && <CheckCircle className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />}
             </div>
@@ -242,13 +258,14 @@ export default function Declaration() {
                     id="cert-upload"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = "";
                       if (file) handleCertUpload(file);
                     }}
                   />
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={uploading}
+                    disabled={uploading || saveDeclaration.isPending}
                     onClick={() => document.getElementById("cert-upload")?.click()}
                   >
                     {uploading ? (
@@ -283,13 +300,13 @@ export default function Declaration() {
             </div>
 
             {/* Actions */}
-            <div className="flex items-center justify-between pt-4 border-t">
+            <div className="flex flex-wrap gap-3 items-center justify-between pt-4 border-t">
               <Button variant="outline" onClick={() => setLocation("/dashboard")}>
                 <ArrowLeft className="h-4 w-4 me-1" /> {isAr ? "رجوع" : "Back"}
               </Button>
               <Button
                 onClick={handleProceed}
-                disabled={!allChecked || saveDeclaration.isPending}
+                disabled={!allChecked || uploading || saveDeclaration.isPending}
               >
                 {saveDeclaration.isPending ? (
                   <><Loader2 className="h-4 w-4 me-2 animate-spin" /> {isAr ? "جاري الحفظ..." : "Saving..."}</>

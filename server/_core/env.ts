@@ -46,6 +46,9 @@ export const ENV = {
   ownerEmail: (process.env.OWNER_EMAIL ?? "").trim().toLowerCase(),
   supabaseUrl: (process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL ?? "").trim(),
   storageProvider: (process.env.STORAGE_PROVIDER ?? "auto").trim().toLowerCase(),
+  // An independent storage endpoint must never inherit the auth project's key.
+  supabaseStorageUrl: (process.env.SUPABASE_STORAGE_URL ?? "").trim(),
+  supabaseStorageSecretKey: (process.env.SUPABASE_STORAGE_SECRET_KEY ?? "").trim(),
   supabaseStorageBucket: (process.env.SUPABASE_STORAGE_BUCKET ?? "").trim(),
   // Server-only key. Never use a VITE_* variable for privileged Storage access.
   supabaseSecretKey: (process.env.SUPABASE_SECRET_KEY ?? "").trim(),

@@ -221,6 +221,13 @@ describe("synthetic storage activation operator probe", () => {
   it("requires explicit server and public keys and rejects malformed endpoint/token config", () => {
     const env = { SUPABASE_URL: config.origin, SUPABASE_STORAGE_BUCKET: config.bucket, SUPABASE_SECRET_KEY: config.secretKey, SUPABASE_PUBLISHABLE_KEY: config.publishableKey };
     expect(probeConfigFromEnv(env).origin).toBe(config.origin);
+    const split = { ...env, SUPABASE_STORAGE_URL: "https://files.example.test" };
+    expect(() => probeConfigFromEnv(split)).toThrow();
+    const fileKeys = { SUPABASE_STORAGE_SECRET_KEY: "sb_secret_" + "x".repeat(32),
+      SUPABASE_STORAGE_PUBLISHABLE_KEY: "sb_publishable_" + "y".repeat(32) };
+    expect(probeConfigFromEnv({ ...split, ...fileKeys })).toMatchObject({ origin: split.SUPABASE_STORAGE_URL,
+      secretKey: fileKeys.SUPABASE_STORAGE_SECRET_KEY, publishableKey: fileKeys.SUPABASE_STORAGE_PUBLISHABLE_KEY });
+    expect(() => probeConfigFromEnv({ ...split, ...fileKeys, SUPABASE_STORAGE_SECRET_KEY: env.SUPABASE_SECRET_KEY })).toThrow();
     for (const patch of [{ SUPABASE_SECRET_KEY: config.publishableKey }, { SUPABASE_URL: "http://localhost:54321" }, { SUPABASE_PUBLISHABLE_KEY: "" }, { SUPABASE_STORAGE_BUCKET: "../unsafe" }, { SUPABASE_STORAGE_PROBE_USER_TOKEN: "Bearer malformed" }, { SUPABASE_STORAGE_PROBE_USER_ID: "person@example.com" }]) expect(() => probeConfigFromEnv({ ...env, ...patch })).toThrow();
   });
 });

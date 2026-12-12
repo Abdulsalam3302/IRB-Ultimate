@@ -2,30 +2,36 @@ import { eq } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { applications, users } from "../../drizzle/schema";
-import { getDb } from "../db";
+import { getDb, type DatabaseTransaction } from "../db";
 import { mailConfig, normalizedEmail } from "./config";
 import { recipientHash, unsubscribeToken } from "./crypto";
 import { brandedMail, validatePdfAttachment } from "./templates";
 import { enqueueMail, type QueueResult } from "./outbox";
 
-async function recipient(userId: number) {
-  const db = await getDb();
+async function recipient(userId: number, tx?: DatabaseTransaction) {
+  const db = tx ?? (await getDb());
   if (!db)
     throw new TRPCError({
       code: "SERVICE_UNAVAILABLE",
       message: "Email delivery storage is unavailable.",
     });
-  const [user] = await db.select().from(users).where(eq(users.id, userId));
+  const [user] = await db
+    .select({ email: users.email, loginMethod: users.loginMethod })
+    .from(users)
+    .where(eq(users.id, userId));
   if (!user || user.loginMethod === "deleted" || !user.email) return null;
-  return { ...user, email: normalizedEmail(user.email) };
+  return { email: normalizedEmail(user.email) };
 }
-export async function queueWelcomeEmail(input: {
-  userId: number;
-  eventId: string;
-}): Promise<QueueResult> {
+export async function queueWelcomeEmail(
+  input: {
+    userId: number;
+    eventId: string;
+  },
+  tx?: DatabaseTransaction
+): Promise<QueueResult> {
   const config = mailConfig();
   if (!config) return { id: null, status: "disabled" };
-  const user = await recipient(input.userId);
+  const user = await recipient(input.userId, tx);
   if (!user) return { id: null, status: "suppressed" };
   const payload = brandedMail(
     {
@@ -42,19 +48,25 @@ export async function queueWelcomeEmail(input: {
     },
     config
   );
-  return enqueueMail({
-    ...input,
-    kind: "welcome",
-    category: "transactional",
-    payload,
-  });
+  return enqueueMail(
+    {
+      ...input,
+      kind: "welcome",
+      category: "transactional",
+      payload,
+    },
+    tx
+  );
 }
-export async function queuePasswordResetEmail(input: {
-  userId: number;
-  eventId: string;
-  resetUrl: string;
-  expiresAt: Date;
-}): Promise<QueueResult> {
+export async function queuePasswordResetEmail(
+  input: {
+    userId: number;
+    eventId: string;
+    resetUrl: string;
+    expiresAt: Date;
+  },
+  tx?: DatabaseTransaction
+): Promise<QueueResult> {
   const config = mailConfig();
   if (!config) return { id: null, status: "disabled" };
   const url = new URL(input.resetUrl);
@@ -67,7 +79,7 @@ export async function queuePasswordResetEmail(input: {
     throw new Error("Invalid reset destination");
   if (url.search || !/^#token=[a-f0-9]{64}$/.test(url.hash))
     throw new Error("Invalid reset link token");
-  const user = await recipient(input.userId);
+  const user = await recipient(input.userId, tx);
   if (!user) return { id: null, status: "suppressed" };
   const payload = brandedMail(
     {
@@ -90,14 +102,17 @@ export async function queuePasswordResetEmail(input: {
     userId: input.userId,
     tokenHash: createHash("sha256").update(url.hash.slice(7)).digest("hex"),
   };
-  return enqueueMail({
-    userId: input.userId,
-    eventId: input.eventId,
-    kind: "password_reset",
-    category: "transactional",
-    payload,
-    expiresAt: input.expiresAt,
-  });
+  return enqueueMail(
+    {
+      userId: input.userId,
+      eventId: input.eventId,
+      kind: "password_reset",
+      category: "transactional",
+      payload,
+      expiresAt: input.expiresAt,
+    },
+    tx
+  );
 }
 
 export async function queueApplicationEmail(input: {

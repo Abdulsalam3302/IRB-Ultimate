@@ -8,7 +8,10 @@ import {
 import { users } from "../../drizzle/schema";
 import { getDb, getLocalUserByEmail } from "../db";
 import { queuePasswordResetEmail } from "../email/events";
-import { cancelPendingPasswordResetEmails } from "../email/outbox";
+import {
+  cancelPendingPasswordResetEmails,
+  wakeEmailOutboxWorker,
+} from "../email/outbox";
 import { mailConfig } from "../email/config";
 import { consumeRateLimit } from "./requestLimits";
 import { clientIpKey } from "./security";
@@ -30,14 +33,23 @@ export async function requestPasswordReset(email: string) {
   const tokenHash = resetTokenHash(token);
   const expiresAt = new Date(Date.now() + RESET_TTL_MS);
   // Serialize recovery requests per account, and retain no plaintext token.
-  await database.transaction(async tx => {
+  const queued = await database.transaction(async tx => {
     const [current] = await tx
-      .select({ id: users.id, loginMethod: users.loginMethod })
+      .select({
+        loginMethod: users.loginMethod,
+        email: users.email,
+        passwordHash: users.passwordHash,
+      })
       .from(users)
       .where(eq(users.id, user.id))
       .for("update");
-    if (!current || current.loginMethod === "deleted")
-      throw new Error("Recovery account unavailable");
+    if (
+      !current ||
+      current.loginMethod === "deleted" ||
+      current.email?.trim().toLowerCase() !== email.trim().toLowerCase() ||
+      current.passwordHash !== user.passwordHash
+    )
+      return;
     await cancelPendingPasswordResetEmails(tx, user.id);
     await tx
       .delete(passwordResetTokens)
@@ -45,13 +57,19 @@ export async function requestPasswordReset(email: string) {
     await tx
       .insert(passwordResetTokens)
       .values({ userId: user.id, tokenHash, expiresAt });
+    // A failed insert/encryption must also roll back the cancellation of the
+    // previous link. Provider delivery happens separately after commit.
+    return queuePasswordResetEmail(
+      {
+        userId: user.id,
+        eventId: `reset:${tokenHash}`,
+        expiresAt,
+        resetUrl: `${config.site}/reset-password#token=${token}`,
+      },
+      tx
+    );
   });
-  await queuePasswordResetEmail({
-    userId: user.id,
-    eventId: `reset:${tokenHash}`,
-    expiresAt,
-    resetUrl: `${config.site}/reset-password#token=${token}`,
-  });
+  if (queued?.status === "queued") wakeEmailOutboxWorker();
 }
 
 export async function completePasswordReset(

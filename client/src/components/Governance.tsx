@@ -1,0 +1,616 @@
+import { useState } from "react";
+import { Link } from "wouter";
+import { toast } from "sonner";
+import { useT } from "@/contexts/LanguageContext";
+import { trpc } from "@/lib/trpc";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Button } from "@/components/ui/button";
+
+export function levelLabel(level: string | undefined, ar: boolean) {
+  switch (level) {
+    case "admin":
+      return ar ? "مسؤول النظام" : "Administrator";
+    case "senior":
+      return ar ? "عضو لجنة أول" : "Senior committee member";
+    case "committee":
+      return ar ? "عضو لجنة" : "Committee member";
+    default:
+      return ar ? "مقدم طلب" : "Applicant";
+  }
+}
+
+function problem(error: { message: string }) {
+  toast.error(error.message);
+}
+function useArabic() {
+  return useT().lang === "ar";
+}
+const block = "space-y-3 py-5 text-sm break-words";
+
+export function DirectoryProfile() {
+  const ar = useArabic();
+  const info = trpc.governance.profile.useQuery();
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = trpc.governance.setPhone.useMutation({
+    onError: problem,
+    onSuccess: async () => {
+      await info.refetch();
+      setDraft(null);
+      toast.success(ar ? "حُفظ رقم الاتصال" : "Contact updated");
+    },
+  });
+  if (!info.data)
+    return (
+      <p role="status">
+        {info.isError
+          ? ar
+            ? "تعذر تحميل الملف"
+            : "Could not load profile"
+          : "…"}
+      </p>
+    );
+  return (
+    <div className="sm:col-span-2 space-y-3">
+      <p className="font-semibold">
+        <bdi>#{info.data.memberNumber ?? "—"}</bdi> ·{" "}
+        {levelLabel(info.data.level, ar)}
+      </p>
+      <form
+        onSubmit={e => {
+          e.preventDefault();
+          if (draft !== null) save.mutate({ phone: draft });
+        }}
+        className="flex flex-wrap gap-2 items-end"
+      >
+        <label className="grow text-sm">
+          {ar ? "الجوال (اختياري)" : "Mobile number (optional)"}
+          <Input
+            dir="ltr"
+            type="tel"
+            autoComplete="tel"
+            value={draft ?? info.data.phone ?? ""}
+            maxLength={36}
+            placeholder="+966 5…"
+            onChange={e => setDraft(e.target.value)}
+          />
+        </label>
+        <Button disabled={save.isPending || draft === null}>
+          {ar ? "حفظ" : "Save"}
+        </Button>
+      </form>
+      <p className="text-muted-foreground text-xs">
+        {ar
+          ? "يمكن للمسؤولين المخولين البحث بالرقم لتعيين أعضاء اللجنة. امسح الرقم واحفظ لحذفه."
+          : "Authorized staff can search by this number for committee appointments. Clear it and save to remove it."}
+      </p>
+    </div>
+  );
+}
+
+export function AppointmentSearch({ admin = false }: { admin?: boolean }) {
+  const ar = useArabic(),
+    utils = trpc.useUtils();
+  const [query, setQuery] = useState("");
+  const [chosen, choose] = useState<number>();
+  const search = trpc.governance.search.useMutation({ onError: problem });
+  const person = search.data?.find(m => m.id === chosen);
+  const add = trpc.admin.addCommitteeMember.useMutation({
+    onError: problem,
+    onSuccess: () => {
+      toast.success(ar ? "تم توثيق التعيين" : "Appointment recorded");
+      choose(undefined);
+      setQuery("");
+      search.reset();
+      void utils.governance.profile.invalidate();
+      if (admin) {
+        void utils.admin.allCommitteeMembers.invalidate();
+        void utils.admin.allUsers.invalidate();
+      }
+    },
+  });
+  return (
+    <Card>
+      <CardContent className={block}>
+        <h2 className="text-lg font-semibold">
+          {ar ? "تعيين عضو موثّق" : "Record a committee appointment"}
+        </h2>
+        <form
+          className="flex gap-2 flex-wrap items-end"
+          onSubmit={e => {
+            e.preventDefault();
+            choose(undefined);
+            search.mutate({ query });
+          }}
+        >
+          <label className="grow">
+            {ar
+              ? "الاسم أو البريد أو رقم الجوال الكامل"
+              : "Name, email or full mobile number"}
+            <Input
+              type="search"
+              autoComplete="off"
+              minLength={3}
+              maxLength={320}
+              required
+              value={query}
+              disabled={search.isPending || add.isPending}
+              onChange={e => {
+                setQuery(e.target.value);
+                choose(undefined);
+                search.reset();
+              }}
+            />
+          </label>
+          <Button
+            variant="outline"
+            disabled={
+              query.trim().length < 3 || search.isPending || add.isPending
+            }
+          >
+            {ar ? "بحث" : "Search"}
+          </Button>
+        </form>
+        {search.data?.length === 0 && (
+          <p role="status">
+            {ar ? "لا توجد نتائج مؤهلة" : "No eligible accounts found"}
+          </p>
+        )}
+        {search.data?.map(m => (
+          <button
+            type="button"
+            key={m.id}
+            className="w-full text-start rounded-lg p-3 border hover:bg-muted aria-pressed:bg-muted"
+            aria-pressed={m.id === chosen}
+            disabled={add.isPending}
+            onClick={() => choose(m.id)}
+          >
+            <bdi>#{m.memberNumber ?? "—"}</bdi> · <strong>{m.name}</strong>{" "}
+            <bdi>{m.email}</bdi> ·{" "}
+            {levelLabel(
+              m.seat ? (m.isSenior ? "senior" : "committee") : "user",
+              ar
+            )}
+          </button>
+        ))}
+        {person && (
+          <form
+            key={person.id}
+            className="space-y-3 border-t pt-3"
+            onSubmit={e => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget);
+              add.mutate({
+                userId: person.id,
+                isSenior: admin && data.get("level") === "senior",
+                qualificationReference: String(data.get("reference")),
+                specialization:
+                  String(data.get("specialization") || "") || undefined,
+                institution: String(data.get("institution") || "") || undefined,
+              });
+            }}
+          >
+            <h3 className="font-semibold">
+              {person.name} · <bdi>{person.email}</bdi>
+            </h3>
+            {admin && (
+              <label>
+                {ar ? "صلاحية التعيين" : "Appointed role"}
+                <select
+                  name="level"
+                  required
+                  defaultValue=""
+                  className="block border bg-background rounded-md p-2 w-full"
+                >
+                  <option value="" disabled>
+                    {ar ? "اختر" : "Select role"}
+                  </option>
+                  {["committee", "senior"].map(l => (
+                    <option key={l} value={l}>
+                      {levelLabel(l, ar)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label>
+                {ar ? "التخصص" : "Specialization"}
+                <Input name="specialization" maxLength={255} />
+              </label>
+              <label>
+                {ar ? "الجهة" : "Institution"}
+                <Input name="institution" maxLength={255} />
+              </label>
+            </div>
+            <label>
+              {ar
+                ? "مرجع التعيين والمؤهلات والتدريب الموثق"
+                : "Reference for verified appointment, qualifications and training"}
+              <Input
+                name="reference"
+                required
+                minLength={10}
+                maxLength={2000}
+              />
+            </label>
+            <Button disabled={add.isPending}>
+              {ar ? "تأكيد التعيين" : "Confirm appointment"}
+            </Button>
+          </form>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+export function SeniorQueues({
+  appealsOnly = false,
+}: {
+  appealsOnly?: boolean;
+}) {
+  const ar = useArabic();
+  const cases = trpc.governance.cases.useQuery(undefined, {
+    enabled: !appealsOnly,
+  });
+  const appeals = trpc.governance.pending.useQuery();
+  const resolve = trpc.governance.resolve.useMutation({
+    onError: problem,
+    onSuccess: () => {
+      void appeals.refetch();
+      toast.success(ar ? "تم تسجيل النتيجة" : "Outcome recorded");
+    },
+  });
+  const failed = ar
+    ? "تعذر تحميل القائمة. أعد المحاولة."
+    : "Could not load the queue. Please retry.";
+  return (
+    <div className="space-y-4">
+      {!appealsOnly && (
+        <Card>
+          <CardContent className={block}>
+            <h2 className="text-lg font-semibold">
+              {ar ? "بانتظار قرار اللجنة" : "Awaiting committee decision"}
+            </h2>
+            {cases.isError
+              ? failed
+              : cases.isLoading
+                ? "…"
+                : !cases.data?.length
+                  ? ar
+                    ? "لا توجد طلبات"
+                    : "No applications waiting"
+                  : cases.data.map(c => (
+                      <Link
+                        key={c.id}
+                        href={`/application/${c.id}`}
+                        className="block border-t py-3 text-primary hover:underline"
+                      >
+                        <bdi>#{c.id}</bdi> · {c.title} ·{" "}
+                        {ar ? "الجولة" : "Round"} {c.round}
+                      </Link>
+                    ))}
+          </CardContent>
+        </Card>
+      )}
+      <Card>
+        <CardContent className={block}>
+          <h2 className="text-lg font-semibold">
+            {ar ? "التظلمات المستقلة" : "Independent appeals"}
+          </h2>
+          {appeals.isError
+            ? failed
+            : appeals.isLoading
+              ? "…"
+              : !appeals.data?.length
+                ? ar
+                  ? "لا توجد تظلمات متاحة"
+                  : "No eligible appeals waiting"
+                : appeals.data.map(a => (
+                    <form
+                      key={a.id}
+                      className="space-y-3 border-t py-3"
+                      onSubmit={e => {
+                        e.preventDefault();
+                        const data = new FormData(e.currentTarget);
+                        resolve.mutate({
+                          appealId: a.id,
+                          applicationId: a.applicationId,
+                          resolution: String(data.get("resolution")),
+                          outcome:
+                            data.get("outcome") === "reopened"
+                              ? "reopened"
+                              : "upheld",
+                          independent: true,
+                        });
+                      }}
+                    >
+                      <Link
+                        className="font-semibold underline text-primary"
+                        href={`/application/${a.applicationId}`}
+                      >
+                        #{a.applicationId} · {ar ? "الجولة" : "Round"}{" "}
+                        {a.submissionCount}
+                      </Link>
+                      <p>
+                        {ar ? "أسباب الرفض" : "Original decision"} ·{" "}
+                        {a.originalReason}
+                      </p>
+                      <p>
+                        {ar ? "مبررات التظلم" : "Grounds"} · {a.grounds}
+                      </p>
+                      <label>
+                        {ar ? "النتيجة" : "Outcome"}
+                        <select
+                          name="outcome"
+                          required
+                          defaultValue=""
+                          className="block w-full bg-background rounded-md border p-2"
+                        >
+                          <option disabled value="">
+                            {ar ? "اختر النتيجة" : "Select outcome"}
+                          </option>
+                          <option value="reopened">
+                            {ar
+                              ? "إعادة فتح الطلب للتعديل والمراجعة"
+                              : "Reopen for revision and fresh review"}
+                          </option>
+                          <option value="upheld">
+                            {ar ? "تأييد الرفض" : "Uphold rejection"}
+                          </option>
+                        </select>
+                      </label>
+                      <label>
+                        {ar
+                          ? "الأسباب المرسلة للباحث (٢٠ حرفًا على الأقل)"
+                          : "Reasons shared with applicant (20 characters minimum)"}
+                        <Textarea
+                          name="resolution"
+                          required
+                          minLength={20}
+                          maxLength={4000}
+                        />
+                      </label>
+                      <label className="flex gap-2">
+                        <input required type="checkbox" />
+                        {ar
+                          ? "لم أشارك في القرار السابق ولا يوجد تعارض مصالح."
+                          : "I had no role in the original decision and have no conflict of interest."}
+                      </label>
+                      <Button disabled={resolve.isPending}>
+                        {ar ? "تسجيل نتيجة التظلم" : "Record appeal outcome"}
+                      </Button>
+                    </form>
+                  ))}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+type CaseInfo = {
+  id: number;
+  submissionCount: number;
+  status: string;
+  irbCategory?: string | null;
+  rejectionReason?: string | null;
+};
+export function ApplicantAppeal({ app }: { app: CaseInfo }) {
+  const ar = useArabic();
+  const item = trpc.governance.myAppeal.useQuery({ applicationId: app.id });
+  const file = trpc.governance.appeal.useMutation({
+    onError: problem,
+    onSuccess: () => {
+      void item.refetch();
+      toast.success(ar ? "تم إرسال التظلم" : "Appeal filed");
+    },
+  });
+  return (
+    <Card className="mb-5">
+      <CardContent className={block}>
+        <h2 className="font-semibold text-lg">
+          {ar ? "القرار والتظلم" : "Decision and appeal"}
+        </h2>
+        <p className="whitespace-pre-wrap">{app.rejectionReason}</p>
+        {item.isError ? (
+          <button onClick={() => void item.refetch()}>
+            {ar ? "إعادة المحاولة" : "Retry loading appeal"}
+          </button>
+        ) : item.isLoading ? (
+          "…"
+        ) : item.data ? (
+          <div>
+            <p>
+              {item.data.outcome === "pending"
+                ? ar
+                  ? "بانتظار مراجعة مستقلة"
+                  : "Waiting for independent review"
+                : item.data.outcome === "upheld"
+                  ? ar
+                    ? "تم تأييد القرار"
+                    : "Rejection upheld"
+                  : ar
+                    ? "أُعيد فتح الطلب"
+                    : "Reopened for revision"}
+            </p>
+            <p>{item.data.grounds}</p>
+            <strong>{item.data.resolution}</strong>
+          </div>
+        ) : (
+          app.status !== "resubmission_required" && (
+            <form
+              className="space-y-3"
+              onSubmit={e => {
+                e.preventDefault();
+                file.mutate({
+                  applicationId: app.id,
+                  round: app.submissionCount,
+                  grounds: String(new FormData(e.currentTarget).get("grounds")),
+                });
+              }}
+            >
+              <label>
+                {ar
+                  ? "وضح أسباب طلب مراجعة مستقلة (٢٠ حرفًا على الأقل). يمكنك التظلم مرة لكل قرار."
+                  : "Explain why this decision needs independent review (20 characters minimum). You can appeal once per decision."}
+                <Textarea
+                  name="grounds"
+                  rows={4}
+                  minLength={20}
+                  maxLength={4000}
+                  required
+                />
+              </label>
+              <Button disabled={file.isPending || file.isSuccess}>
+                {ar ? "تقديم تظلم" : "Submit appeal"}
+              </Button>
+            </form>
+          )
+        )}
+        {app.status === "resubmission_required" && (
+          <Link
+            className="underline text-primary"
+            href={`/apply/${app.id}/stage1`}
+          >
+            {ar ? "تعديل الطلب" : "Revise application"}
+          </Link>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+export function DecisionPanel({ app }: { app: CaseInfo }) {
+  const ar = useArabic(),
+    utils = trpc.useUtils();
+  const profile = trpc.governance.profile.useQuery();
+  const decide = trpc.admin.finalDecision.useMutation({
+    onError: problem,
+    onSuccess: () => {
+      void utils.application.getById.invalidate({ id: app.id });
+      void utils.governance.cases.invalidate();
+      void utils.admin.invalidate();
+      toast.success(
+        ar ? "تم توثيق قرار اللجنة" : "Committee decision recorded"
+      );
+    },
+  });
+  if (!profile.data || !["admin", "senior"].includes(profile.data.level))
+    return null;
+  return (
+    <Card>
+      <CardContent className={block}>
+        <h2 className="text-lg font-semibold">
+          {ar ? "قرار اللجنة" : "Committee decision"}
+        </h2>
+        {!profile.data.appointed || !profile.data.issuanceEnabled ? (
+          <p>
+            {ar
+              ? "يتطلب تسجيل القرارات تعييناً موثقاً وتفعيل الصلاحية المؤسسية."
+              : "Recording a decision requires a verified appointment and enabled institutional authority."}
+          </p>
+        ) : (
+          <form
+            className="space-y-4"
+            onSubmit={e => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget);
+              const assessedCategory = data.get("category");
+              if (
+                assessedCategory !== "full_board" &&
+                assessedCategory !== "exempt" &&
+                assessedCategory !== "expedited"
+              )
+                return;
+              decide.mutate({
+                applicationId: app.id,
+                round: app.submissionCount,
+                decision:
+                  data.get("decision") === "approved" ? "approved" : "rejected",
+                assessedCategory,
+                notes: String(data.get("reason")),
+                minutesReference: String(data.get("reference")),
+                independent: true,
+                confirm: String(data.get("confirm")),
+              });
+            }}
+          >
+            <label>
+              {ar ? "مسار المراجعة الموثق" : "Verified review path"}
+              <select
+                name="category"
+                required
+                defaultValue=""
+                className="block w-full rounded-md border bg-background p-2"
+              >
+                <option value="" disabled>
+                  {ar ? "حدد المسار" : "Select path"}
+                </option>
+                <option value="full_board">
+                  {ar ? "اللجنة كاملة" : "Full board"}
+                </option>
+                <option value="expedited">
+                  {ar ? "مراجعة معجلة" : "Expedited"}
+                </option>
+                <option value="exempt">{ar ? "إعفاء" : "Exempt"}</option>
+              </select>
+            </label>
+            <label>
+              {ar ? "القرار الموثق" : "Recorded decision"}
+              <select
+                name="decision"
+                required
+                defaultValue=""
+                className="block w-full rounded-md border bg-background p-2"
+              >
+                <option value="" disabled>
+                  {ar ? "اختر القرار" : "Select decision"}
+                </option>
+                <option value="approved">{ar ? "قبول" : "Approve"}</option>
+                <option value="rejected">{ar ? "رفض" : "Reject"}</option>
+              </select>
+            </label>
+            <label>
+              {ar
+                ? "مرجع محضر اللجنة أو التفويض"
+                : "Minutes or delegated decision reference"}
+              <Input required name="reference" minLength={5} maxLength={200} />
+            </label>
+            <label>
+              {ar
+                ? "الأسباب المرسلة للباحث (٢٠ حرفًا على الأقل)"
+                : "Reasons shared with applicant (20 characters minimum)"}
+              <Textarea
+                name="reason"
+                required
+                minLength={20}
+                maxLength={4000}
+              />
+            </label>
+            <label className="flex gap-2">
+              <input type="checkbox" required />
+              {ar
+                ? "تحققت من النصاب والملف والمخاطر وتوقيع رئيس اللجنة أو المفوض ولا يوجد تعارض مصالح."
+                : "I verified the protocol, risks, required quorum and signed decision by the chair or authorized delegate. I have no conflict of interest."}
+            </label>
+            <label>
+              {ar ? "لإصدار القرار اكتب" : "To issue this decision type"}{" "}
+              <bdi>DECIDE-{app.id}</bdi>
+              <Input
+                name="confirm"
+                required
+                dir="ltr"
+                autoComplete="off"
+                pattern={`DECIDE-${app.id}`}
+              />
+            </label>
+            <Button disabled={decide.isPending || decide.isSuccess}>
+              {ar ? "إصدار القرار" : "Issue decision"}
+            </Button>
+          </form>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

@@ -49,6 +49,7 @@ curl() {
     */deploys) fixture="$FIXTURE_DIR/receipt.json"; code="$RECEIPT_CODE" ;;
     */api/health) fixture="$FIXTURE_DIR/source-health.json"; code="$FIXTURE_HEALTH_CODE" ;;
     */api/ready) fixture="$FIXTURE_DIR/source-ready.json"; code="$FIXTURE_READY_CODE" ;;
+    */api/uploads/ready) fixture="$FIXTURE_DIR/source-uploads.json"; code="$FIXTURE_UPLOADS_CODE" ;;
     *) echo 'Unexpected fixture URL' >&2; return 1 ;;
   esac
   if [ -n "$output" ]; then cp "$fixture" "$output"; else cat "$fixture"; fi
@@ -71,9 +72,12 @@ type Fixture = {
   healthCode?: string;
   ready?: unknown;
   readyCode?: string;
+  uploads?: unknown;
+  uploadsCode?: string;
   allowUnready?: boolean;
   renderUrl?: string;
   publicUrl?: string;
+  target?: string;
 };
 
 function runStep(name: string, input: Fixture, source = workflow) {
@@ -86,15 +90,18 @@ function runStep(name: string, input: Fixture, source = workflow) {
   write("receipt.json", input.receipt ?? {});
   write("source-health.json", input.health ?? { ok: true, version: sha });
   write("source-ready.json", input.ready ?? { ok: true, appVersion: "2.6.0" });
+  write("source-uploads.json", input.uploads ?? { ready: true });
   const shell = stepShell(name, source).replaceAll("/tmp/", `${path}/`);
   const result = spawnSync("bash", ["-c", curlMock + "\n" + shell], {
     encoding: "utf8", timeout: 15_000,
     env: { PATH: process.env.PATH, FIXTURE_DIR: path, VERIFIED_SHA: sha,
       RENDER_API_KEY: "synthetic-test-key", RENDER_SERVICE_ID: "srv-fixture",
+      DEPLOY_TARGET: input.target ?? "",
       RENDER_URL: input.renderUrl ?? "https://fixture.invalid", PUBLIC_URL: input.publicUrl ?? "https://public.invalid",
       GITHUB_STEP_SUMMARY: join(path, "summary.md"), GITHUB_OUTPUT: join(path, "outputs"),
       RECEIPT_CODE: input.receiptCode ?? "201",
       FIXTURE_HEALTH_CODE: input.healthCode ?? "200", FIXTURE_READY_CODE: input.readyCode ?? "200",
+      FIXTURE_UPLOADS_CODE: input.uploadsCode ?? "200",
       ALLOW_UNREADY: String(input.allowUnready ?? false) },
   });
   if (result.error) throw result.error;
@@ -181,12 +188,46 @@ describe("production readiness monitoring", () => {
     }
   );
 
-  it("passes only when all three endpoints return HTTP 200 and their valid JSON contracts", () => {
+  it("checks the VPS alone and rejects the previous host after cutover", () => {
+    expect(workflow).toContain("(vars.IRB_DEPLOY_TARGET == '' || vars.IRB_DEPLOY_TARGET == 'render-vercel') &&");
+    const vps = { target: "vps", renderUrl: "", health: { ok: true, host: "vps", version: sha } };
+    const result = runStep(monitorStep, vps, monitorWorkflow);
+    expect(result.status, result.output).toBe(0);
+    expect(result.calls.trim().split("\n")).toEqual(["GET https://public.invalid/api/health",
+      "GET https://public.invalid/api/ready", "GET https://public.invalid/api/uploads/ready"]);
+    for (const host of ["render", "unknown"]) {
+      const failure = runStep(monitorStep, { ...vps, health: { ...vps.health, host, diagnostic: "secret-info" } }, monitorWorkflow);
+      expect(failure.status).toBe(1);
+      expect(failure.output + failure.report).not.toContain("secret-info");
+    }
+    for (const overrides of [{ target: "unknown" }, { publicUrl: "" }, { publicUrl: "http://invalid" }]) {
+      const bad = runStep(monitorStep, { ...vps, ...overrides }, monitorWorkflow);
+      expect(bad.status).toBe(1);
+      expect(bad.calls).toBe("");
+    }
+  });
+
+  it("passes only when all four endpoints return HTTP 200 and their valid JSON contracts", () => {
     const result = runStep(monitorStep, {}, monitorWorkflow);
     expect(result.status, result.output).toBe(0);
     expect(result.outputs).toBe("failures=0\n");
     expect(result.summary).toContain("Readiness ✅");
-    expect(result.calls.trim().split("\n")).toHaveLength(3);
+    expect(result.calls.trim().split("\n")).toHaveLength(4);
+    expect(result.calls).toContain("GET https://public.invalid/api/uploads/ready");
+  });
+
+  it.each([
+    { uploads: { ready: false }, uploadsCode: "503" },
+    { uploads: { ready: true }, uploadsCode: "503" },
+    { uploads: { ready: false } },
+    { uploads: { ready: true, diagnostic: "private-provider-error" } },
+  ])("alerts on failed upload checks even when the database is healthy %j", input => {
+    const result = runStep(monitorStep, input, monitorWorkflow);
+    expect(result.status).toBe(1);
+    expect(result.outputs).toBe("failures=1\n");
+    expect(result.report).toContain("scanner connections");
+    expect(result.report).toContain("Supabase project state");
+    expect(result.report + result.output).not.toContain("private-provider-error");
   });
 
   it("rejects a success-shaped body returned with a failing readiness HTTP status", () => {
@@ -223,4 +264,35 @@ describe("frontend account recovery privacy", () => {
       expect(headers["x-robots-tag"]).toBe("noindex, nofollow");
     }
   );
+});
+
+describe("deployment dependency checks", () => {
+  it("uses fresh project-scoped credentials before and after the backend rollout", () => {
+    expect(workflow).not.toMatch(/secrets\.VERCEL_TOKEN|VERCEL_TOKEN_EXPIRES_AT|--token=/);
+    expect(workflow.match(/uses: vercel\/authenticate-cli-action@[a-f0-9]{40}/g)).toHaveLength(2);
+    expect(workflow.match(/id-token: write/g)).toHaveLength(2);
+    expect(workflow).toContain("github.ref == 'refs/heads/main'");
+    expect(workflow).toContain("github.event.workflow_run.head_repository.full_name == github.repository");
+    expect(workflow).toContain("github.event.workflow_run.event == 'push'");
+    expect(workflow).toContain("inputs.checks_only == false");
+    expect(workflow).toContain("needs: [verified-revision, check-render]");
+    const backend = workflow.slice(workflow.indexOf("  check-render:"), workflow.indexOf("  deploy-vercel:"));
+    expect(backend).not.toContain("id-token: write");
+    expect(workflow.indexOf("Authenticate Vercel")).toBeLessThan(workflow.indexOf("Verify frontend access"));
+    expect(workflow.lastIndexOf("Authenticate Vercel")).toBeGreaterThan(workflow.indexOf("  deploy-vercel:"));
+  });
+
+  it("blocks missing, malformed or wrong-scope frontend access before backend deployment", () => {
+    const target = "Verify frontend access before backend rollout";
+    expect(workflow.indexOf(target)).toBeLessThan(workflow.indexOf("  deploy-render:"));
+    const verify = (record: string) => spawnSync("bash", ["-c",
+      `curl(){ printf '%s' "$FIXTURE"; }\n${stepShell(target)}`], {
+      env:{PATH:process.env.PATH,VERCEL_TOKEN:"synthetic",VERCEL_PROJECT_ID:"prj_test",VERCEL_ORG_ID:"team_test",PUBLIC_SITE_URL:"https://irb-sa.org",FIXTURE:record},
+    }).status;
+    expect(verify('{"id":"prj_test","accountId":"team_test","name":"irb-saudi-arabia"}')).toBe(0);
+    expect(verify('{"id":"prj_test","accountId":"different","name":"irb-saudi-arabia"}')).not.toBe(0);
+    expect(verify('{"id":"other","accountId":"team_test","name":"irb-saudi-arabia"}')).not.toBe(0);
+    expect(verify('{"id":"prj_test","accountId":"team_test","name":"other"}')).not.toBe(0);
+    expect(verify('')).not.toBe(0);
+  });
 });

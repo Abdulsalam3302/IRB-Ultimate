@@ -132,3 +132,11 @@ Apply Stage*.html
 Dashboard _*.html
 IRB design*.zip
 .vercel
+
+# VPS runtime secrets remain outside the checkout.
+infra/vps/*.env
+infra/vps/*.key
+infra/vps/*.crt
+infra/vps/*.pem
+infra/vps/.*.env
+__pycache__/

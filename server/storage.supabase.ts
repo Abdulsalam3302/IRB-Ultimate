@@ -6,7 +6,7 @@ import { ENV } from "./_core/env";
 import { assertSafeEgress } from "./_core/ssrfGuard";
 import { readBoundedText } from "./_core/httpSafety";
 import { Semaphore } from "./_core/concurrency";
-import { normalizeStorageKey } from "./storage";
+import { normalizeStorageKey, supabaseStorageProject } from "./storage";
 
 export const SUPABASE_STORAGE_MAX_BYTES = 15 * 1024 * 1024;
 export const SUPABASE_STORAGE_TIMEOUT_MS = 30_000;
@@ -15,8 +15,9 @@ const storageSemaphore = new Semaphore(2, 4, 5000);
 type Config = { origin: string; baseUrl: string; bucket: string; secretKey: string };
 
 function configuration(): Config {
+  const { origin, secretKey } = supabaseStorageProject();
   let url: URL;
-  try { url = new URL(ENV.supabaseUrl); }
+  try { url = new URL(origin); }
   catch { throw new Error("Invalid Supabase storage configuration"); }
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
       url.pathname !== "/" || url.port) {
@@ -26,7 +27,6 @@ function configuration(): Config {
   if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(bucket)) throw new Error("Invalid private storage bucket configuration");
   // Modern server-only keys, never publishable/anon/user JWTs. Supporting
   // only this type avoids silently using an end-user credential as a service key.
-  const secretKey = ENV.supabaseSecretKey;
   if (!/^sb_secret_[A-Za-z0-9_-]{20,200}$/.test(secretKey)) {
     throw new Error("Supabase storage requires a server-only secret key");
   }
@@ -126,13 +126,13 @@ async function signedDownload(config: Config, key: string, signal: AbortSignal, 
   return url.href;
 }
 
-async function operation<T>(fn: (config: Config, signal: AbortSignal) => Promise<T>): Promise<T> {
+async function operation<T>(fn: (config: Config, signal: AbortSignal) => Promise<T>, timeoutMs = SUPABASE_STORAGE_TIMEOUT_MS): Promise<T> {
   const config = configuration();
   return storageSemaphore.run(async () => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { controller.abort(); reject(new Error("Private storage operation timed out")); }, SUPABASE_STORAGE_TIMEOUT_MS);
+      timer = setTimeout(() => { controller.abort(); reject(new Error("Private storage operation timed out")); }, timeoutMs);
       timer.unref?.();
     });
     try {
@@ -148,6 +148,13 @@ async function operation<T>(fn: (config: Config, signal: AbortSignal) => Promise
       throw new Error("Private storage operation failed; please retry later");
     } finally { clearTimeout(timer!); controller.abort(); }
   });
+}
+
+/** Reuse the actual server credential, egress and private-bucket checks.
+ * No object enumeration, file access, writes or signed URLs.
+ */
+export async function verifySupabasePrivateBucket(): Promise<void> {
+  await operation(async () => undefined, 5000);
 }
 
 export async function supabasePut(relKey: string, data: Buffer | Uint8Array | string, contentType: string): Promise<{ key: string; url: string }> {

@@ -10,7 +10,22 @@ export type DeliveryResult =
       outcome: "retry" | "failed" | "unknown";
       code: string;
       ambiguous?: boolean;
+      retryAfterMs?: number;
     };
+
+// Keep provider hints bounded and independent of response bodies, including
+// empty responses and proxy-generated HTML during an outage.
+function retryHint(response: Response): { retryAfterMs?: number } {
+  const value = response.headers.get("retry-after")?.trim();
+  if (!value || value.length > 64) return {};
+  const delay = /^\d+$/.test(value)
+    ? Number(value) * 1_000
+    : value.endsWith(" GMT")
+      ? Date.parse(value) - Date.now()
+      : NaN;
+  if (!Number.isFinite(delay) || delay <= 0) return {};
+  return { retryAfterMs: Math.min(delay, 24 * 3600_000) };
+}
 export function transportHash(config: MailConfig): string {
   return createHmac("sha256", config.key)
     .update(
@@ -97,6 +112,26 @@ export async function sendMail(
             })),
           }),
         });
+        if (!response.ok && response.status !== 409) {
+          await response.body?.cancel().catch(() => undefined);
+          if (response.status === 429)
+            return {
+              outcome: "retry",
+              code: "provider_rate_limited",
+              ...retryHint(response),
+            };
+          if (response.status === 408 || response.status >= 500)
+            return {
+              outcome: "retry",
+              code: "provider_unavailable",
+              ambiguous: true,
+              ...retryHint(response),
+            };
+          return {
+            outcome: "failed",
+            code: `provider_rejected_${response.status}`,
+          };
+        }
         const body = await boundedResponse(response);
         if (
           response.ok &&
@@ -110,8 +145,6 @@ export async function sendMail(
             code: "invalid_acceptance_response",
             ambiguous: true,
           };
-        if (response.status === 429)
-          return { outcome: "retry", code: "provider_rate_limited" };
         if (
           response.status === 409 &&
           body.name === "concurrent_idempotent_requests"
@@ -120,12 +153,7 @@ export async function sendMail(
             outcome: "retry",
             code: "provider_request_in_progress",
             ambiguous: true,
-          };
-        if (response.status >= 500)
-          return {
-            outcome: "retry",
-            code: "provider_unavailable",
-            ambiguous: true,
+            ...retryHint(response),
           };
         return {
           outcome: "failed",

@@ -10,7 +10,7 @@ import { chromium } from "playwright";
 // accounts, providers, or database are touched by the fault-injection checks.
 const publicRoot = fileURLToPath(new URL("../dist/public/", import.meta.url));
 for (const [file, title] of [
-  ["index.html", "Online IRB &amp; Research Ethics Approval in Saudi Arabia"],
+  ["index.html", "Online IRB Applications &amp; Research Ethics Review in Saudi Arabia"],
   ["resources/index.html", "IRB Guides, Checklists and Templates for Saudi Researchers"],
 ]) {
   const html = await readFile(path.join(publicRoot, file), "utf8");

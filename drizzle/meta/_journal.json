@@ -183,6 +183,27 @@
       "when": 1789470000025,
       "tag": "0025_submission_snapshot_capacity",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "5",
+      "when": 1797041300026,
+      "tag": "0026_committee_governance",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "5",
+      "when": 1797041300027,
+      "tag": "0027_native_staff_totp",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "5",
+      "when": 1797041300028,
+      "tag": "0028_retraction_provenance",
+      "breakpoints": true
     }
   ]
 }

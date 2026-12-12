@@ -1,13 +1,15 @@
 import { canEditApplication } from "@shared/applicationWorkflow";
+import { getRequiredFieldIssue } from "@shared/applicationRequirements";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Router, useLocation, useParams } from "wouter";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../server/routers";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { useQueryClient } from "@tanstack/react-query";
 import { useT } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
 import { readUploadBase64 } from "@/lib/files";
-import { useStage2Draft } from "@/hooks/useStage2Draft";
+import { useStage2Draft, type Stage2Draft } from "@/hooks/useStage2Draft";
 import { registerStage2Editor } from "@/lib/stage2AgentBridge";
 import {
   reviewView,
@@ -72,12 +74,13 @@ export default function ApplyStage2() {
     { id: appId },
     {
       enabled: Boolean(user && Number.isSafeInteger(appId) && appId > 0),
-      staleTime: 5 * 60_000,
+      // A previous visit may predate a chat change or a successful autosave.
+      refetchOnMount: "always",
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
     }
   );
-  if (loading || query.isLoading)
+  if (loading || query.isLoading || (query.isFetching && !query.isFetchedAfterMount))
     return (
       <div
         role="status"
@@ -87,7 +90,7 @@ export default function ApplyStage2() {
         {isAr ? "جارٍ تحميل المسودة…" : "Loading draft…"}
       </div>
     );
-  if (!user || !query.data || query.data.applicantId !== user.id)
+  if (!user || !query.data || query.data.applicantId !== user.id || query.isError)
     return (
       <>
         <Navbar />
@@ -125,6 +128,13 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
   const isAr = lang === "ar";
   const [, setLocation] = useLocation();
   const utils = trpc.useUtils();
+  const cache = useQueryClient();
+  const [manualText, setManualText] = useState(() =>
+    cache.getQueryData<string>(["manual-chat-answer", userId, app.id])
+  );
+  const [manualField] = useState(() =>
+    STAGE2_KEYS.find(key => key === window.location.hash.slice(1))
+  );
   const editable = canEditApplication(app);
   const save = trpc.application.saveStage2.useMutation();
   const draft = useStage2Draft(
@@ -175,7 +185,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
   const upload = trpc.application.uploadFile.useMutation();
   const feedback = trpc.application.submitAiFeedback.useMutation();
   const missing = STAGE2_FIELDS.filter(
-    field => !draft.value.fields[field.key].trim()
+    field => getRequiredFieldIssue(draft.value.fields[field.key])
   );
   const stale = Boolean(
     result?.status === "completed" &&
@@ -184,7 +194,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
   const focusField = (key: string) => {
     if (!STAGE2_KEYS.includes(key as Stage2Field)) return;
     const field = document.getElementById(key);
-    field?.scrollIntoView({ behavior: "smooth", block: "center" });
+    field?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
     field?.focus({ preventScroll: true });
   };
   const saveFailure = isAr
@@ -192,8 +202,12 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
     : "Your latest changes were not saved. They remain on this page; retry saving before leaving.";
 
   useEffect(() => {
-    focusField(window.location.hash.slice(1));
-  }, [app.id]);
+    cache.removeQueries({ queryKey: ["manual-chat-answer", userId, app.id], exact: true });
+    const focusHash = () => focusField(window.location.hash.slice(1));
+    focusHash();
+    window.addEventListener("hashchange", focusHash);
+    return () => window.removeEventListener("hashchange", focusHash);
+  }, [app.id, userId, cache]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -222,14 +236,16 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
         fields: { ...draftRef.current.latest.current.fields },
         saveStatus: draftRef.current.statusRef.current,
       }),
-      update: fields =>
+      update: fields => {
+        if (draftRef.current.recovery) throw new Error("DRAFT_RECOVERY_REQUIRED");
         draftRef.current.update(current => ({
           ...current,
           fields: { ...current.fields, ...fields },
-        })),
+        }));
+      },
       save: () => draftRef.current.flush(),
       setSubmissionLocked: locked => {
-        if (locked && (busy.current || navigating.current))
+        if (locked && (busy.current || navigating.current || draftRef.current.recovery))
           throw new Error("EDITOR_ACTION_IN_PROGRESS");
         submissionLock.current = locked;
         if (alive.current) setSubmissionLocked(locked);
@@ -464,6 +480,15 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
     }
   };
 
+  if (editable && draft.recovery) return (
+    <RecoverDraft
+      saved={draft.value}
+      unsaved={draft.recovery}
+      resolve={draft.resolveRecovery}
+      isAr={isAr}
+    />
+  );
+
   return (
     <Router
       aroundNav={(navigate, to, options) => {
@@ -531,6 +556,39 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                         : "All changes saved"}
               </span>
             </div>
+            {editable && (
+              <nav aria-label={isAr ? "أقسام البروتوكول" : "Protocol sections"} className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {STAGE2_GROUPS.map(group => {
+                  const fields = STAGE2_FIELDS.filter(field => field.group === group.key);
+                  const gaps = missing.filter(field => field.group === group.key);
+                  return (
+                    <button
+                      key={group.key}
+                      type="button"
+                      className="text-start rounded-lg border p-3 text-sm hover:bg-muted/60 disabled:opacity-60"
+                      disabled={submissionLocked || leaving}
+                      onClick={() => focusField((gaps[0] || fields[0]).key)}
+                    >
+                      <span className="flex items-center gap-1 font-medium">
+                        {gaps.length === 0 && <CheckCircle className="size-4 text-primary" aria-hidden />}
+                        {isAr ? group.ar : group.en}
+                      </span>
+                      <span className="text-xs text-muted-foreground" dir="ltr">{fields.length - gaps.length} / {fields.length}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
+            {editable && missing.length > 0 && (
+              <button
+                type="button"
+                className="text-sm text-primary underline underline-offset-4 text-start"
+                disabled={submissionLocked || leaving}
+                onClick={() => focusField(missing[0].key)}
+              >
+                {isAr ? `إكمال الحقل التالي «${missing[0].ar}»` : `Continue with ${missing[0].en.toLowerCase()}`}
+              </button>
+            )}
             {draft.status === "error" && (
               <div
                 role="alert"
@@ -589,6 +647,34 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                         <Label htmlFor={field.key}>
                           {isAr ? field.ar : field.en}
                         </Label>
+                        {editable && manualText !== undefined && manualField === field.key && (
+                          <div className="rounded-lg p-3 bg-muted/50 space-y-2 text-sm">
+                            <p className="font-medium">{isAr ? "رسالتك الأخيرة دون معالجة آلية" : "Your last message, without AI edits"}</p>
+                            <p>{isAr ? "أزل أي بيانات تعريفية وتحقق من أن النص يجيب عن هذا الحقل قبل إضافته." : "Remove any identifiers and check that the text answers this field before adding it."}</p>
+                            <Textarea
+                              aria-label={isAr ? "مراجعة الرسالة" : "Review message"}
+                              dir="auto"
+                              maxLength={4000}
+                              value={manualText}
+                              onChange={event => setManualText(event.target.value)}
+                            />
+                            <div className="flex flex-wrap gap-2">
+                              <Button type="button" size="sm" disabled={!manualText.trim() || draft.value.fields[field.key].trim().length + manualText.length + 1 > 20_000}
+                                onClick={() => {
+                                  const original = draft.value.fields[field.key].trim();
+                                  setField(field.key, [original, manualText.trim()].filter(Boolean).join("\n"));
+                                  setManualText(undefined);
+                                  focusField(field.key);
+                                }}
+                              >
+                                {isAr ? "إضافة إلى الإجابة" : "Add to answer"}
+                              </Button>
+                              <Button type="button" size="sm" variant="outline" onClick={() => setManualText(undefined)}>
+                                {isAr ? "تجاهل" : "Dismiss"}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
                         {field.key === "sampleSize" ? (
                           <Input
                             dir="auto"
@@ -625,6 +711,11 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                           className="text-xs text-muted-foreground leading-relaxed"
                         >
                           {isAr ? field.helpAr : field.helpEn}
+                          {getRequiredFieldIssue(draft.value.fields[field.key]) === "unresolved_placeholder" && (
+                            <span className="block mt-1 text-destructive">
+                              {isAr ? "استبدل النص المؤقت بإجابة مؤكدة قبل التقديم." : "Replace the placeholder with a verified answer before submitting."}
+                            </span>
+                          )}
                         </p>
                       </div>
                     )
@@ -1050,5 +1141,68 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
         </Dialog>
       </div>
     </Router>
+  );
+}
+
+function RecoverDraft({ saved, unsaved, resolve, isAr }: {
+  saved: Stage2Draft;
+  unsaved: Stage2Draft;
+  resolve: (choice?: Stage2Draft) => void;
+  isAr: boolean;
+}) {
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const differences = [...STAGE2_KEYS, "rejectionFileUrl" as const].flatMap(key => {
+    const previous = key === "rejectionFileUrl" ? saved.rejectionFileUrl : saved.fields[key];
+    const candidate = key === "rejectionFileUrl" ? unsaved.rejectionFileUrl : unsaved.fields[key];
+    return previous === candidate ? [] : [{ key, previous, candidate }];
+  });
+  const apply = () => {
+    const next = { ...saved, fields: { ...saved.fields } };
+    for (const { key, candidate } of differences) {
+      if (!selected.has(key)) continue;
+      if (key === "rejectionFileUrl") next.rejectionFileUrl = candidate;
+      else next.fields[key] = candidate;
+    }
+    resolve(next);
+  };
+  return (
+    <>
+      <Navbar />
+      <main className="container max-w-3xl py-8 space-y-4">
+        <h1 className="font-semibold text-xl">{isAr ? "مراجعة التغييرات غير المحفوظة" : "Review unsaved edits"}</h1>
+        <p className="text-sm">{isAr
+          ? "تختلف آخر تعديلاتك في هذه النافذة عن النسخة المحفوظة. اختر ما تريد استعادته فقط."
+          : "Edits from this tab differ from the saved draft. Select only the edits you want to restore."}</p>
+        {differences.map(({ key, previous, candidate }) => (
+          <section className="rounded-xl border bg-card p-4 text-sm space-y-3" key={key}>
+            <label className="flex items-center gap-2 font-semibold">
+              <input type="checkbox" checked={selected.has(key)} onChange={() => {
+                const next = new Set(selected);
+                if (next.has(key)) next.delete(key);
+                else next.add(key);
+                setSelected(next);
+              }} />
+              {key === "rejectionFileUrl" ? (isAr ? "مرفق الرفض" : "Rejection attachment") : stage2FieldLabel(key, isAr)}
+            </label>
+            <div className="grid sm:grid-cols-2 gap-4">
+              {[previous, candidate].map((text, index) => (
+                <div key={index} className="min-w-0">
+                  <p className="text-muted-foreground">{index === 0
+                    ? isAr ? "المحفوظ حالياً" : "Currently saved"
+                    : isAr ? "تعديل غير محفوظ" : "Unsaved edit"}</p>
+                  <p className="whitespace-pre-wrap break-words" dir="auto">
+                    {text ? key === "rejectionFileUrl" ? isAr ? "مرفق" : "File attached" : text : "—"}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => resolve()}>{isAr ? "الإبقاء على النسخة المحفوظة" : "Keep saved draft"}</Button>
+          <Button disabled={!selected.size} onClick={apply}>{isAr ? "استعادة المحدد وحفظه" : "Restore and save selected edits"}</Button>
+        </div>
+      </main>
+    </>
   );
 }

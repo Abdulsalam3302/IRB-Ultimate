@@ -16,6 +16,14 @@ export const PUBLIC_PATHS: string[] = [
   "/resources/guideline/privacy-policy",
 ];
 
+/** Keep private, lookup and arbitrary routes out of first-party telemetry. */
+export const ANALYTICS_PATHS = PUBLIC_PATHS.filter(path => path !== "/verify");
+
+export function analyticsPath(path: string): string | null {
+  const bare = path.split(/[?#]/, 1)[0];
+  return ANALYTICS_PATHS.includes(bare) ? bare : null;
+}
+
 export function getWorkspaceMetadata(
   path: string,
   language: "en" | "ar" = "en"

@@ -4,23 +4,8 @@ import type { Application } from "../../drizzle/schema";
 export { STAGE2_KEYS as STAGE2_FIELDS } from "../../shared/stage2Keys";
 import { STAGE2_KEYS as STAGE2_FIELDS } from "../../shared/stage2Keys";
 
-export const STAGE1_FIELDS = [
-  "researchType",
-  "irbCategory",
-  "researchTitle",
-  "principalInvestigator",
-  "piEmail",
-  "piInstitution",
-  "piDepartment",
-] as const;
-
-export type RequiredFieldIssue = "empty" | "unresolved_placeholder";
-/** Content presence is independent of scientific quality; short answers are not empty. */
-export function getRequiredFieldIssue(value: unknown): RequiredFieldIssue | null {
-  if (typeof value !== "string" || !value.replace(/[\u200B-\u200D\uFEFF]/g, "").trim()) return "empty";
-  return /\[(?:STILL\s+MISSING|MISSING|NEEDS\s+APPLICANT|ASSUMPTION|TEMPLATE|BLOCKED)\b[^\]]*\]/i.test(value)
-    ? "unresolved_placeholder" : null;
-}
+import { STAGE1_FIELDS, getRequiredFieldIssue } from "../../shared/applicationRequirements";
+export { STAGE1_FIELDS, getRequiredFieldIssue, type RequiredFieldIssue } from "../../shared/applicationRequirements";
 
 export function validateStageFieldIssues(data: Record<string, unknown>, fields: readonly string[]) {
   return fields.flatMap(field => {

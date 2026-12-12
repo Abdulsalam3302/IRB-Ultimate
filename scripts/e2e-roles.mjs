@@ -1,416 +1,743 @@
-// Multi-privilege end-to-end sweep — drives the real HTTP server through
-// the five access levels of the platform:
-//
-//   visitor  → public pages/endpoints only, must be denied everything else
-//   applier  → register/login, full application journey (declaration →
-//              stage 1 → stage 2 → submit)
-//   reviewer → committee member: sees assigned reviews, votes
-//   admin    → secondary admin: dashboards, final decision; must NOT see
-//              the owner-only AI swarm endpoints
-//   owner    → everything, including the AI swarm console endpoints
-//
-// Run:  PORT=3000 node scripts/e2e-roles.mjs
-// Requires: dev server running with DEV_LOGIN_ENABLED=1 and
-//           OWNER_OPEN_ID=dev-owner-001 (see .env.example).
+/** Actual-source browser regression. All API/provider traffic is synthetic and intercepted.
+ * Run: node scripts/e2e-roles.mjs
+ * No database, credentials, repository dotenv, or external network is required.
+ */
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, writeFile, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { chromium } from "playwright";
 
-const PORT = process.env.PORT ?? "3000";
-const BASE = `http://localhost:${PORT}`;
-
-let passed = 0;
-let failed = 0;
-const failures = [];
-
-function check(name, ok, detail = "") {
-  if (ok) {
-    passed++;
-    console.log(`  ✓ ${name}`);
-  } else {
-    failed++;
-    failures.push({ name, detail });
-    console.log(`  ✗ ${name} ${detail ? `— ${detail}` : ""}`);
-  }
-}
-
-// ── Minimal cookie-jar fetch client ────────────────────────────────────────
-function makeClient() {
-  const jar = new Map();
-  const cookieHeader = () =>
-    Array.from(jar.entries()).map(([k, v]) => `${k}=${v}`).join("; ");
-  async function request(path, opts = {}) {
-    const res = await fetch(`${BASE}${path}`, {
-      ...opts,
-      headers: {
-        "content-type": "application/json",
-        ...(jar.size ? { cookie: cookieHeader() } : {}),
-        ...(opts.headers || {}),
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const output = await mkdtemp(path.join(tmpdir(), "irb-governance-"));
+const checks = [];
+const sourceFiles = [
+  "client/src/main.tsx",
+  "client/src/App.tsx",
+  "client/src/components/Governance.tsx",
+  "client/src/components/OwnerOversight.tsx",
+  ...["Profile", "AdminDashboard", "ReviewDashboard", "ApplicationDetail"].map(
+    name => `client/src/pages/${name}.tsx`
+  ),
+  "scripts/e2e-roles.mjs",
+];
+const sourceHashes = Object.fromEntries(
+  await Promise.all(
+    sourceFiles.map(async file => [
+      file,
+      createHash("sha256")
+        .update(await readFile(path.join(root, file)))
+        .digest("hex"),
+    ])
+  )
+);
+const check = (name, condition) => {
+  assert.ok(condition, name);
+  checks.push({ name, passed: true });
+};
+await symlink(
+  path.join(root, "node_modules"),
+  path.join(output, "node_modules"),
+  "dir"
+);
+await writeFile(
+  path.join(output, "index.html"),
+  '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div><script type="module" src="/@fs/' +
+    path.join(root, "client/src/main.tsx") +
+    '"></script></body></html>'
+);
+const server = await createServer({
+  configFile: false,
+  envDir: false,
+  root: output,
+  publicDir: path.join(root, "client/public"),
+  cacheDir: path.join(output, ".vite"),
+  plugins: [
+    {
+      name: "synthetic-fixture-tailwind-source",
+      enforce: "pre",
+      transform(code, id) {
+        // Tailwind's automatic scan follows the disposable Vite root. Preserve the
+        // actual stylesheet and explicitly include the unchanged application files.
+        if (id.split("?")[0] === path.join(root, "client/src/index.css")) {
+          return `${code}\n@source ${JSON.stringify(path.join(root, "client/src"))};\n`;
+        }
       },
-      redirect: "manual",
-    });
-    for (const sc of res.headers.getSetCookie?.() ?? []) {
-      const [pair] = sc.split(";");
-      const idx = pair.indexOf("=");
-      const k = pair.slice(0, idx).trim();
-      const v = pair.slice(idx + 1).trim();
-      if (v === "" || sc.toLowerCase().includes("max-age=-1")) jar.delete(k);
-      else jar.set(k, v);
-    }
-    return res;
-  }
-  // tRPC v11 + superjson envelope helpers
-  async function query(proc, input) {
-    const qs = input === undefined ? "" : `?input=${encodeURIComponent(JSON.stringify({ json: input }))}`;
-    const res = await request(`/api/trpc/${proc}${qs}`);
-    const body = await res.json().catch(() => null);
-    return { status: res.status, body };
-  }
-  async function mutate(proc, input) {
-    const res = await request(`/api/trpc/${proc}`, {
-      method: "POST",
-      body: JSON.stringify(input === undefined ? {} : { json: input }),
-    });
-    const body = await res.json().catch(() => null);
-    return { status: res.status, body };
-  }
-  return { request, query, mutate, jar };
-}
+    },
+    react(),
+    tailwindcss(),
+  ],
+  logLevel: "error",
+  envPrefix: "IRB_SYNTHETIC_FIXTURE_UNUSED_",
+  define: Object.fromEntries(
+    Object.entries({
+      VITE_SUPABASE_URL: "",
+      VITE_SUPABASE_ANON_KEY: "",
+      VITE_API_URL: "",
+      VITE_PUBLIC_SITE_URL: "",
+    }).map(([key, value]) => [`import.meta.env.${key}`, JSON.stringify(value)])
+  ),
+  resolve: {
+    alias: {
+      "@": path.join(root, "client/src"),
+      "@shared": path.join(root, "shared"),
+      "@assets": path.join(root, "attached_assets"),
+    },
+    dedupe: ["react", "react-dom"],
+  },
+  server: {
+    host: "127.0.0.1",
+    port: 0,
+    fs: { strict: true, allow: [root, output], deny: ["**/.env*", "**/.*"] },
+  },
+});
+let browser;
+let base;
+const candidate = {
+  id: 714,
+  memberNumber: 13,
+  name: "Synthetic Candidate",
+  email: "candidate@example.invalid",
+  seat: null,
+  isSenior: null,
+};
+const contact = "+12025550123";
+const timestamp = "2026-01-01T00:00:00.000Z";
+const requestNumber = 42;
+const appealNumber = 41;
+const round = 2;
+const grounds =
+  "The revised consent procedure was attached in this submission.";
+const reference = "Synthetic appointment record 123";
+const title = "Synthetic protocol";
+const tab = (page, name) =>
+  page.locator('[role=tab][id$="-trigger-' + name + '"]');
+const mutations = new Set([
+  "governance.setPhone",
+  "governance.search",
+  "governance.appeal",
+  "governance.resolve",
+  "review.submitReview",
+  "admin.addCommitteeMember",
+  "admin.finalDecision",
+]);
+const lists = new Set([
+  "adverseEvents.byApplication",
+  "amendments.byApplication",
+  "literature.searchByApplication",
+  "application.myApplications",
+  "review.getByApplication",
+  "notification.myNotifications",
+  "admin.allCommitteeMembers",
+  "admin.allApplications",
+  "admin.allUsers",
+]);
 
-const data = r => r.body?.result?.data?.json;
-const errCode = r => r.body?.error?.json?.data?.code ?? r.body?.error?.data?.code;
-
-async function devLogin(client, { openId, name, email }) {
-  const res = await client.request("/api/dev/login", {
-    method: "POST",
-    body: JSON.stringify({ openId, name, email }),
+// Each locale gets one synthetic case carried from applicant to independent senior
+// and back. Browser contexts never share identity, local storage or query caches.
+async function fixture(lang, level, scenario, options = {}) {
+  const ar = lang === "ar";
+  const owner = options.owner === true;
+  const admin = level === "admin";
+  const appointed = level !== "user" && options.appointed !== false;
+  const id = owner
+    ? 500
+    : { user: 501, committee: 502, senior: 503, admin: 504 }[level];
+  const user = {
+    id,
+    openId: "synthetic:" + id,
+    role: admin ? "admin" : "user",
+    name: "Synthetic " + level,
+    email: level + "@example.invalid",
+    createdAt: timestamp,
+    isOwner: owner,
+    staffMfaRequired: level !== "user",
+    authLevel: "aal2",
+  };
+  const profile = {
+    level,
+    appointed,
+    issuanceEnabled: options.issuanceEnabled !== false,
+    memberNumber: owner ? 1 : id - 499,
+    phone: null,
+  };
+  const calls = [];
+  const errors = [];
+  const label = lang + " " + (owner ? "owner" : level) + " ";
+  const expect = (name, condition) => check(label + name, condition);
+  const inputs = name =>
+    calls.filter(call => call.name === name).map(call => call.input);
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    serviceWorkers: "block",
   });
-  return res.status === 200 ? res.json() : Promise.reject(new Error(`dev login ${res.status}`));
-}
-
-// ── 1. VISITOR ─────────────────────────────────────────────────────────────
-async function visitorSuite() {
-  console.log("\n── VISITOR (unauthenticated) ──");
-  const c = makeClient();
-
-  const health = await c.request("/api/health");
-  check("GET /api/health is 200", health.status === 200);
-
-  const home = await c.request("/");
-  check("Landing page serves", home.status === 200);
-
-  const stats = await c.query("publicStats.getStats");
-  check("Public stats readable", stats.status === 200 && data(stats) !== undefined);
-
-  const registry = await c.query("publicStats.registrySearch", { page: 1, pageSize: 5 });
-  check("Public registry readable", registry.status === 200);
-
-  const verify = await c.query("verify.verifyIrb", { irbNumber: "IRB-NOPE-000000" });
-  check("Verify unknown IRB → found:false", verify.status === 200 && data(verify)?.found === false);
-
-  const me = await c.query("auth.me");
-  check("auth.me is null for visitor", me.status === 200 && data(me) === null);
-
-  const myApps = await c.query("application.myApplications");
-  check("Applications denied (UNAUTHORIZED)", errCode(myApps) === "UNAUTHORIZED");
-
-  const adminApps = await c.query("admin.allApplications");
-  check("Admin endpoints denied", errCode(adminApps) === "FORBIDDEN" || errCode(adminApps) === "UNAUTHORIZED");
-
-  const swarm = await c.query("aiSwarm.byApplication", { applicationId: 1 });
-  check("AI swarm hidden from visitors", errCode(swarm) === "FORBIDDEN" || errCode(swarm) === "UNAUTHORIZED");
-
-  const ticket = await c.mutate("support.create", {
-    name: "Visiting Researcher", email: "visitor@example.org",
-    subject: "E2E ping", category: "question", message: "Automated e2e support ticket.",
-  });
-  check("Support ticket can be filed anonymously", ticket.status === 200 && data(ticket)?.success === true);
-}
-
-// ── 2. APPLIER ─────────────────────────────────────────────────────────────
-async function applierSuite() {
-  console.log("\n── APPLIER (registered user) ──");
-  const c = makeClient();
-  const email = `applier-${Date.now()}@e2e.local`;
-
-  const reg = await c.request("/api/auth/register", {
-    method: "POST",
-    body: JSON.stringify({ email, password: "str0ng-passw0rd!", name: "Dr. E2E Applier" }),
-  });
-  check("Email/password registration works", reg.status === 200);
-
-  const dupe = await c.request("/api/auth/register", {
-    method: "POST",
-    body: JSON.stringify({ email, password: "str0ng-passw0rd!" }),
-  });
-  check("Duplicate registration rejected (409)", dupe.status === 409);
-
-  const badLogin = await makeClient().request("/api/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ email, password: "wrong-password" }),
-  });
-  check("Wrong password rejected (401)", badLogin.status === 401);
-
-  const fresh = makeClient();
-  const login = await fresh.request("/api/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ email, password: "str0ng-passw0rd!" }),
-  });
-  check("Login with correct password works", login.status === 200);
-
-  const me = await fresh.query("auth.me");
-  check("auth.me returns the account", data(me)?.email === email);
-  check("auth.me does not leak passwordHash", !data(me)?.passwordHash);
-
-  // Application journey
-  const created = await fresh.mutate("application.create");
-  const appId = data(created)?.id;
-  check("Application draft created", typeof appId === "number");
-
-  const decl = await fresh.mutate("application.saveDeclaration", {
-    id: appId,
-    declarationHonesty: true, declarationNbceCertification: true,
-    declarationConsentTruth: true, declarationAcceptPolicy: true,
-  });
-  check("Declaration saved", data(decl)?.success === true);
-
-  const s1 = await fresh.mutate("application.saveStage1", {
-    id: appId,
-    researchType: "observational", irbCategory: "expedited",
-    researchTitle: "Cross-sectional study of sleep quality among ICU nurses at a tertiary hospital in Riyadh (2026)",
-    principalInvestigator: "Dr. E2E Applier, MD",
-    piEmail: email, piInstitution: "King Saud University", piDepartment: "Critical Care Nursing",
-    fundingSource: "Self-funded", estimatedDuration: "6 months",
-  });
-  check("Stage 1 saved", data(s1)?.success === true);
-
-  // No LLM key locally → AI review returns the AI_UNAVAILABLE sentinel and
-  // must NOT advance or persist a fake score.
-  const review1 = await fresh.mutate("application.runStage1Review", { id: appId });
-  const r1 = data(review1);
-  check("Stage 1 AI outage handled gracefully", review1.status === 200 && (r1?.feedback ?? "").includes("[AI_UNAVAILABLE]"));
-
-  const proceed1 = await fresh.mutate("application.proceedDespiteStage1", {
-    id: appId, reason: "E2E: proceeding despite unavailable AI reviewer.",
-  });
-  check("Proceed-despite Stage 1 works", data(proceed1)?.success === true);
-
-  const s2 = await fresh.mutate("application.saveStage2", {
-    id: appId,
-    researchObjectives: "Primary: quantify sleep quality (PSQI) among ICU nurses within 6 months.",
-    methodology: "Cross-sectional survey using the validated PSQI instrument.",
-    sampleSize: "Approximately 250 nurses (95% CI, 5% margin).",
-    targetPopulation: "ICU nurses aged 22-60 at KSU Medical City.",
-    inclusionCriteria: "1. Registered ICU nurse. 2. ≥6 months tenure.",
-    exclusionCriteria: "1. Diagnosed sleep disorder. 2. Night-shift exemption.",
-    dataCollectionMethods: "Anonymous online questionnaire over 8 weeks.",
-    informedConsentProcess: "Electronic informed consent; voluntary; right to withdraw.",
-    riskAssessment: "Minimal risk; psychological discomfort mitigated by skip options.",
-    benefitAssessment: "Improved scheduling policy for nurse wellbeing.",
-    confidentialityMeasures: "De-identified data, AES-256 at rest, access limited to PI.",
-    conflictOfInterest: "None declared.",
-  });
-  check("Stage 2 saved", data(s2)?.success === true);
-
-  const proceed2 = await fresh.mutate("application.proceedDespiteStage2", {
-    id: appId, reason: "E2E: proceeding despite unavailable AI reviewer.",
-  });
-  check("Proceed-despite Stage 2 works", data(proceed2)?.success === true);
-
-  const submit = await fresh.mutate("application.submit", { id: appId });
-  check("Final submission accepted", data(submit)?.success === true);
-
-  const appAfter = await fresh.query("application.getById", { id: appId });
-  check("Submission queued for committee (pending_admin with 0 reviewers)",
-    ["pending_admin", "under_review"].includes(data(appAfter)?.status), `status=${data(appAfter)?.status}`);
-
-  // Privilege boundaries
-  const adminDenied = await fresh.query("admin.allApplications");
-  check("Applier denied admin endpoints", errCode(adminDenied) === "FORBIDDEN");
-  const swarmDenied = await fresh.mutate("aiSwarm.run", { applicationId: appId });
-  check("Applier denied AI swarm", errCode(swarmDenied) === "FORBIDDEN");
-  const amOwner = await fresh.query("aiSwarm.amOwner");
-  check("Applier amOwner=false", data(amOwner)?.isOwner === false);
-
-  // Cross-tenant: another user must not read this application
-  const intruder = makeClient();
-  const intruderReg = await intruder.request("/api/auth/register", {
-    method: "POST",
-    body: JSON.stringify({ email: `intruder-${Date.now()}@e2e.local`, password: "str0ng-passw0rd!" }),
-  });
-  check("Intruder registration works", intruderReg.status === 200, `status=${intruderReg.status}`);
-  const stolen = await intruder.query("application.getById", { id: appId });
-  check(
-    "Other users cannot read the application",
-    errCode(stolen) === "FORBIDDEN" || errCode(stolen) === "NOT_FOUND",
-    `code=${errCode(stolen)}`
+  await context.addInitScript(
+    language => localStorage.setItem("irb-lang", language),
+    lang
   );
-
-  const logout = await fresh.mutate("auth.logout");
-  check("Logout works", data(logout)?.success === true);
-  const meAfter = await fresh.query("auth.me");
-  check("Session cleared after logout", data(meAfter) === null);
-
-  return { appId };
-}
-
-// ── 3. REVIEWER ────────────────────────────────────────────────────────────
-async function reviewerSuite(ownerClient, appId) {
-  console.log("\n── REVIEWER (committee member) ──");
-  const c = makeClient();
-  const email = `reviewer-${Date.now()}@e2e.local`;
-  await devLogin(c, { openId: `dev-reviewer-${Date.now()}`, name: "Dr. Reviewer", email });
-
-  const before = await c.query("review.myPendingReviews");
-  check("Non-member sees empty review queue", Array.isArray(data(before)) && data(before).length === 0);
-
-  // Owner/admin promotes them to the committee
-  const meR = await c.query("auth.me");
-  const reviewerUserId = data(meR)?.id;
-  const added = await ownerClient.mutate("admin.addCommitteeMember", {
-    userId: reviewerUserId, specialization: "Epidemiology", title: "Assoc. Prof.", institution: "KSU",
-  });
-  check("Admin can add committee member", typeof data(added)?.id === "number");
-
-  // Assign them to the submitted application
-  const assigned = await ownerClient.mutate("admin.manualAssign", {
-    applicationId: appId, committeeMemberId: data(added).id,
-  });
-  check("Admin can manually assign reviewer", data(assigned)?.success === true);
-
-  const pending = await c.query("review.myPendingReviews");
-  const myReview = (data(pending) ?? []).find(r => r.applicationId === appId);
-  check("Reviewer sees assigned review", Boolean(myReview));
-
-  const appView = await c.query("application.getById", { id: appId });
-  check("Assigned reviewer can read the application", data(appView)?.id === appId);
-
-  const vote = await c.mutate("review.submitReview", {
-    reviewId: myReview?.id, decision: "approved", comments: "Sound minimal-risk protocol. E2E vote.",
-  });
-  check("Reviewer can vote", data(vote)?.success === true);
-
-  const voteAgain = await c.mutate("review.submitReview", {
-    reviewId: myReview?.id, decision: "rejected", comments: "double vote attempt",
-  });
-  check("Double-voting blocked", errCode(voteAgain) === "BAD_REQUEST");
-
-  const swarmDenied = await c.query("aiSwarm.byApplication", { applicationId: appId });
-  check("Reviewer denied AI swarm", errCode(swarmDenied) === "FORBIDDEN");
-}
-
-// ── 4. ADMIN (secondary, non-owner) ────────────────────────────────────────
-async function adminSuite(ownerClient, appId) {
-  console.log("\n── ADMIN (secondary, non-owner) ──");
-  const c = makeClient();
-  await devLogin(c, { openId: `dev-admin-${Date.now()}`, name: "Secondary Admin", email: `admin2-${Date.now()}@e2e.local` });
-
-  // Promote to admin via the owner
-  const meA = await c.query("auth.me");
-  const promo = await ownerClient.mutate("admin.updateUserRole", { userId: data(meA)?.id, role: "admin" });
-  check("Owner can promote a user to admin", data(promo)?.success === true);
-
-  const apps = await c.query("admin.allApplications");
-  check("Admin sees all applications", Array.isArray(data(apps)) && data(apps).some(a => a.id === appId));
-
-  const stats = await c.query("admin.stats");
-  check("Admin stats readable", stats.status === 200);
-
-  const audit = await c.query("admin.auditLog");
-  check("Audit log readable", Array.isArray(data(audit)));
-
-  // Owner-only surface must stay hidden from secondary admins
-  const amOwner = await c.query("aiSwarm.amOwner");
-  check("Secondary admin amOwner=false", data(amOwner)?.isOwner === false);
-  const swarmRun = await c.mutate("aiSwarm.run", { applicationId: appId });
-  check("Secondary admin denied swarm run", errCode(swarmRun) === "FORBIDDEN");
-  const swarmList = await c.query("aiSwarm.byApplication", { applicationId: appId });
-  check("Secondary admin denied swarm history", errCode(swarmList) === "FORBIDDEN");
-
-  // Final decision — approve, mint IRB number + certificate
-  const decision = await c.mutate("admin.finalDecision", {
-    applicationId: appId,
-    decision: "approved",
-    notes: "E2E approval.",
-    confirm: `DECIDE-${appId}`,
-  });
-  const irbNumber = data(decision)?.irbNumber;
-  check("Admin final approval mints IRB number", typeof irbNumber === "string" && irbNumber.length >= 6, JSON.stringify(data(decision) ?? errCode(decision)));
-
-  // Public verification of the freshly approved IRB
-  const v = await makeClient().query("verify.verifyIrb", { irbNumber });
-  check("Approved IRB publicly verifiable", data(v)?.found === true && data(v)?.retracted === false);
-  check("Public verify hides PII (no applicant email/scores)",
-    data(v)?.applicantEmail === undefined && data(v)?.stage1AiScore === undefined);
-
-  return { irbNumber };
-}
-
-// ── 5. OWNER ───────────────────────────────────────────────────────────────
-async function ownerSuite(ownerClient, appId) {
-  console.log("\n── OWNER (platform owner) ──");
-
-  const amOwner = await ownerClient.query("aiSwarm.amOwner");
-  check("Owner amOwner=true", data(amOwner)?.isOwner === true);
-
-  const history = await ownerClient.query("aiSwarm.byApplication", { applicationId: appId });
-  check("Owner can read swarm history", Array.isArray(data(history)));
-
-  // The run is asynchronous (background deliberation): the mutation must
-  // return immediately with accepted:true, and the rows must settle into
-  // completed/failed. Without an LLM key locally they settle to FAILED
-  // (graceful outage) — never a fake verdict, never a 500.
-  const run = await ownerClient.mutate("aiSwarm.run", { applicationId: appId });
-  const runGroup = data(run)?.runGroup;
-  check("Swarm run accepted asynchronously", data(run)?.accepted === true && typeof runGroup === "string");
-
-  let rows = [];
-  for (let i = 0; i < 20; i++) {
-    const h = await ownerClient.query("aiSwarm.byApplication", { applicationId: appId });
-    rows = (data(h) ?? []).filter(r => r.runGroup === runGroup);
-    if (rows.length === 2 && rows.every(r => r.status !== "running")) break;
-    await new Promise(r => setTimeout(r, 1500));
+  const app = id => {
+    const closed = id === appealNumber;
+    const status = closed
+      ? scenario.appeal?.outcome === "reopened"
+        ? "resubmission_required"
+        : "rejected"
+      : scenario.decision || "pending_admin";
+    return {
+      id,
+      applicantId: 501,
+      submissionCount: round,
+      status,
+      createdAt: timestamp,
+      submittedAt: timestamp,
+      researchTitle: title + " " + id,
+      researchType: "observational",
+      irbCategory: "full_board",
+      principalInvestigator: "Synthetic user",
+      piInstitution: "Example University",
+      authors: [],
+      humanDecisionByUserId: closed ? 512 : null,
+      humanDecisionAt: closed ? timestamp : null,
+      rejectionReason: closed ? "Consent documentation missing." : null,
+    };
+  };
+  function respond(name, input) {
+    switch (name) {
+      case "auth.me":
+        return user;
+      case "notification.unreadCount":
+        return 0;
+      case "aiSwarm.amOwner":
+        return { isOwner: owner };
+      case "admin.operations":
+        return {
+          pendingReview: 0,
+          pendingAdmin: 0,
+          overdue: 0,
+          tickets: 0,
+          queue: [],
+        };
+      case "admin.stats":
+        return { total: 0, approved: 0, pending: 0, rejected: 0 };
+      case "governance.profile":
+        return profile;
+      case "governance.setPhone":
+        profile.phone = input.phone || null;
+        break;
+      case "governance.search":
+        return [candidate];
+      case "admin.addCommitteeMember":
+        break;
+      case "application.getById":
+        return app(input.id);
+      case "governance.myAppeal":
+        return scenario.appeal;
+      case "governance.appeal":
+        scenario.appeal = {
+          id: 91,
+          applicationId: input.applicationId,
+          submissionCount: input.round,
+          grounds: input.grounds,
+          outcome: "pending",
+          resolution: null,
+          originalReason: app(input.applicationId).rejectionReason,
+        };
+        break;
+      case "governance.pending":
+        return scenario.appeal?.outcome === "pending" ? [scenario.appeal] : [];
+      case "governance.resolve":
+        Object.assign(scenario.appeal, {
+          outcome: input.outcome,
+          resolution: input.resolution,
+        });
+        break;
+      case "governance.cases":
+        return scenario.decision ? [] : [{ id: requestNumber, title, round }];
+      case "admin.finalDecision":
+        scenario.decision = input.decision;
+        break;
+      case "review.myAllReviews":
+        return level === "committee" && scenario.recommendation
+          ? [scenario.recommendation]
+          : [];
+      case "review.myPendingReviews":
+        return level === "committee" && !scenario.recommendation
+          ? [
+              {
+                id: 81,
+                applicationId: requestNumber,
+                application: app(requestNumber),
+                status: "pending",
+                expiresAt: new Date(Date.now() + 3600000).toISOString(),
+              },
+            ]
+          : [];
+      case "review.submitReview":
+        scenario.recommendation = {
+          id: input.reviewId,
+          status: input.decision,
+          comments: input.comments,
+          application: app(requestNumber),
+        };
+        return {
+          success: true,
+          approvals: +(input.decision === "approved"),
+          rejections: +(input.decision === "rejected"),
+        };
+      default:
+        if (!lists.has(name)) errors.push("Unexpected procedure " + name);
+        return [];
+    }
+    return { success: true };
   }
-  check("Swarm run persisted as two panel rows", rows.length === 2, `rows=${rows.length}`);
-  check("Panel rows settle (completed/failed, no fake verdicts)",
-    rows.every(r => ["completed", "failed"].includes(r.status)),
-    JSON.stringify(rows.map(r => ({ status: r.status, verdict: r.verdict }))));
-
-  // The swarm must not have mutated the application status.
-  const app = await ownerClient.query("application.getById", { id: appId });
-  check("Swarm is advisory — application status untouched", data(app)?.status === "approved", `status=${data(app)?.status}`);
-
-  // Owner protection: cannot demote the owner
-  const meO = await ownerClient.query("auth.me");
-  check("Owner cannot change own role (guard)", errCode(await ownerClient.mutate("admin.updateUserRole", { userId: data(meO)?.id, role: "user" })) === "BAD_REQUEST");
+  await context.route("**/*", async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (
+      url.origin !== base ||
+      (url.pathname.startsWith("/api/") &&
+        !url.pathname.startsWith("/api/trpc/"))
+    ) {
+      errors.push("Blocked unexpected origin or endpoint " + url.pathname);
+      return route.abort();
+    }
+    if (!url.pathname.startsWith("/api/trpc/")) return route.continue();
+    const post = request.method() === "POST";
+    const data = post
+      ? request.postDataJSON()
+      : JSON.parse(url.searchParams.get("input") || "{}");
+    const batch = url.searchParams.get("batch") === "1";
+    const responses = url.pathname
+      .slice("/api/trpc/".length)
+      .split(",")
+      .map((name, index) => {
+        const input = (batch ? data[index] : data)?.json;
+        if (
+          post !== mutations.has(name) ||
+          (post && url.searchParams.has("input"))
+        )
+          errors.push("Unexpected transport " + name);
+        calls.push({ name, input });
+        return { result: { data: { json: respond(name, input) } } };
+      });
+    await route.fulfill({ json: batch ? responses : responses[0] });
+  });
+  const page = await context.newPage();
+  page.on("pageerror", error => errors.push(error.message));
+  page.setDefaultTimeout(10000);
+  const visit = async path => {
+    await page.goto(base + path, { waitUntil: "networkidle" });
+    expect(
+      path +
+        " loads without fixture or browser errors (" +
+        errors.join(", ") +
+        ")",
+      !errors.length
+    );
+  };
+  const snapshot = async name => {
+    await page
+      .locator("[data-sonner-toast]")
+      .first()
+      .waitFor({ state: "hidden" });
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    expect(
+      name + " fits mobile viewport",
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1
+      )
+    );
+    await page.screenshot({
+      path: path.join(output, lang + "-" + name + ".png"),
+      fullPage: true,
+      animations: "disabled",
+    });
+  };
+  const finish = async allowed => {
+    const posted = calls
+      .filter(call => mutations.has(call.name))
+      .map(call => call.name);
+    expect(
+      "only intended mutations occurred",
+      JSON.stringify(posted) === JSON.stringify(allowed)
+    );
+    expect(
+      "no uncaught errors or unexpected provider/API requests (" +
+        errors.join(", ") +
+        ")",
+      !errors.length
+    );
+    await context.close();
+  };
+  return { page, visit, snapshot, expect, inputs, finish, ar, admin };
 }
 
-// ── main ───────────────────────────────────────────────────────────────────
-(async () => {
-  console.log(`E2E multi-role sweep against ${BASE}`);
-
-  // Wait for server
-  for (let i = 0; i < 60; i++) {
-    try {
-      const r = await fetch(`${BASE}/api/health`);
-      if (r.ok) break;
-    } catch {}
-    await new Promise(r => setTimeout(r, 1000));
-    if (i === 59) { console.error("Server never came up"); process.exit(2); }
+async function applicant(f) {
+  const { page, visit, ar, expect, inputs, snapshot } = f;
+  await visit("/admin");
+  await page
+    .getByText(ar ? "يتطلب صلاحية المسؤول." : "Admin access required.")
+    .waitFor();
+  await visit("/reviews");
+  await page
+    .getByText(
+      ar
+        ? "يلزم تعيين ساري المفعول في اللجنة."
+        : "An active committee appointment is required."
+    )
+    .waitFor();
+  expect(
+    "restricted pages never fetch queues or admin data",
+    !inputs("review.myPendingReviews").length && !inputs("admin.stats").length
+  );
+  await visit("/profile");
+  await tab(page, "activity").click();
+  const phone = page.locator('input[type="tel"]');
+  const save = page.locator('form:has(input[type="tel"]) button');
+  for (const value of [contact, ""]) {
+    await phone.fill(value);
+    await save.click();
+    await page
+      .getByText(ar ? "حُفظ رقم الاتصال" : "Contact updated")
+      .first()
+      .waitFor();
+    await page.locator('form:has(input[type="tel"]) button:disabled').waitFor();
+    expect(
+      value ? "contact saved" : "contact removed",
+      inputs("governance.setPhone").at(-1)?.phone === value &&
+        (await phone.inputValue()) === value
+    );
   }
+  await visit("/application/" + appealNumber);
+  const appeal = page.locator('form:has(textarea[name="grounds"])');
+  await appeal.locator("textarea").fill("short");
+  await appeal.locator("button").click();
+  expect(
+    "short appeal cannot be sent",
+    !inputs("governance.appeal").length &&
+      (await appeal.locator("textarea:invalid").count()) === 1
+  );
+  await appeal.locator("textarea").fill(grounds);
+  await snapshot("appeal");
+  await appeal.locator("button").click();
+  await page
+    .getByText(ar ? "بانتظار مراجعة مستقلة" : "Waiting for independent review")
+    .waitFor();
+  assert.deepEqual(inputs("governance.appeal"), [
+    { applicationId: appealNumber, round, grounds },
+  ]);
+  expect("pending appeal cannot be filed twice", !(await appeal.count()));
+  await f.finish([
+    "governance.setPhone",
+    "governance.setPhone",
+    "governance.appeal",
+  ]);
+}
 
-  // Owner session used for privileged setup across suites
-  const owner = makeClient();
-  await devLogin(owner, { openId: "dev-owner-001", name: "Platform Owner", email: "owner@irb-ultimate.local" });
-
-  await visitorSuite();
-  const { appId } = await applierSuite();
-  await reviewerSuite(owner, appId);
-  const { irbNumber } = await adminSuite(owner, appId);
-  await ownerSuite(owner, appId);
-
-  console.log(`\n══════════════════════════════════`);
-  console.log(`PASSED ${passed} · FAILED ${failed}`);
-  if (failures.length) {
-    console.log("Failures:");
-    for (const f of failures) console.log(` - ${f.name}${f.detail ? ` (${f.detail})` : ""}`);
+async function committee(f) {
+  const { page, visit, ar, expect, inputs, snapshot } = f;
+  await visit("/reviews");
+  const review = page.getByRole("button", {
+    name: ar ? "مراجعة" : "Review",
+    exact: true,
+  });
+  await review.waitFor();
+  expect(
+    "no appointment or appeals authority",
+    !(await tab(page, "appointment").count()) &&
+      !(await tab(page, "decisions").count())
+  );
+  await snapshot("committee");
+  await review.click();
+  const dialog = page.getByRole("dialog");
+  const approve = dialog.getByRole("button", {
+    name: ar ? "أوصي بالقبول" : "Recommend approval",
+  });
+  const reject = dialog.getByRole("button", {
+    name: ar ? "أوصي بالرفض" : "Recommend rejection",
+  });
+  expect(
+    "both actions require reasons",
+    (await approve.isDisabled()) && (await reject.isDisabled())
+  );
+  const comments = "Synthetic independent recommendation.";
+  await dialog.locator("textarea").fill(comments);
+  expect(
+    "both actions require conflict declaration",
+    (await approve.isDisabled()) && (await reject.isDisabled())
+  );
+  await dialog.locator("input[type=checkbox]").check();
+  await (ar ? reject : approve).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.deepEqual(inputs("review.submitReview"), [
+    {
+      reviewId: 81,
+      comments,
+      decision: ar ? "rejected" : "approved",
+      independent: true,
+    },
+  ]);
+  await tab(page, "history").click();
+  await page.getByText(comments).waitFor();
+  await visit("/application/" + requestNumber);
+  await page
+    .getByText(title + " " + requestNumber)
+    .first()
+    .waitFor();
+  expect(
+    "recommendation grants no final decision form",
+    !(await page.locator('[name="decision"]').count())
+  );
+  await f.finish(["review.submitReview"]);
+}
+async function appointment(f) {
+  const { page, expect, inputs, snapshot, admin } = f;
+  const search = page.locator('form:has(input[type="search"])');
+  const field = search.locator("input");
+  await field.fill("Sy");
+  expect(
+    "short directory query blocked",
+    await search.locator("button").isDisabled()
+  );
+  const candidateRow = page
+    .locator("button[aria-pressed]")
+    .filter({ hasText: candidate.email });
+  const queries = [candidate.name, candidate.email, contact];
+  for (const query of queries) {
+    await field.fill(query);
+    expect("no stale directory result on edit", !(await candidateRow.count()));
+    await search.locator("button").click();
+    await candidateRow.waitFor();
   }
-  process.exit(failed === 0 ? 0 : 1);
-})().catch(e => { console.error(e); process.exit(2); });
+  assert.deepEqual(
+    inputs("governance.search"),
+    queries.map(query => ({ query }))
+  );
+  await candidateRow.click();
+  const form = page.locator('form:has(input[name="specialization"])');
+  const level = form.locator('select[name="level"]');
+  if (admin) {
+    assert.deepEqual(
+      await level
+        .locator("option")
+        .evaluateAll(items => items.map(i => i.value)),
+      ["", "committee", "senior"]
+    );
+    await level.selectOption("senior");
+  } else expect("senior cannot grant senior or admin", !(await level.count()));
+  await form.locator("button").click();
+  expect(
+    "appointment reference required",
+    !inputs("admin.addCommitteeMember").length &&
+      !!(await form.locator("input:invalid").count())
+  );
+  await form.locator('input[name="reference"]').fill(reference);
+  await form.locator('input[name="specialization"]').fill("Bioethics");
+  await form.locator('input[name="institution"]').fill("Example University");
+  await snapshot(admin ? "admin-appointment" : "senior-appointment");
+  await form.locator("button").click();
+  await form.waitFor({ state: "detached" });
+  assert.deepEqual(inputs("admin.addCommitteeMember"), [
+    {
+      userId: candidate.id,
+      isSenior: admin,
+      qualificationReference: reference,
+      specialization: "Bioethics",
+      institution: "Example University",
+    },
+  ]);
+  expect(
+    "appointment clears directory results",
+    !(await candidateRow.count()) && (await field.inputValue()) === ""
+  );
+}
+const appointmentCalls = [
+  ...Array(3).fill("governance.search"),
+  "admin.addCommitteeMember",
+];
+async function senior(f) {
+  const { page, visit, ar, expect, inputs, snapshot } = f;
+  await visit("/reviews");
+  await tab(page, "appointment").click();
+  await appointment(f);
+  await tab(page, "decisions").click();
+  const appeal = page.locator('form:has(select[name="outcome"])');
+  await appeal.getByText(grounds, { exact: false }).waitFor();
+  const outcome = ar ? "upheld" : "reopened";
+  const resolution = "Synthetic independent review recorded with a rationale.";
+  await appeal.locator("select").selectOption(outcome);
+  await appeal.locator("textarea").fill(resolution);
+  await appeal.locator("button").click();
+  expect(
+    "appeal requires independent reviewer declaration",
+    !inputs("governance.resolve").length &&
+      (await appeal.locator("input:invalid").count()) === 1
+  );
+  await appeal.locator("input[type=checkbox]").check();
+  await snapshot("senior-appeal");
+  await appeal.locator("button").click();
+  await appeal.waitFor({ state: "detached" });
+  assert.deepEqual(inputs("governance.resolve"), [
+    {
+      appealId: 91,
+      applicationId: appealNumber,
+      resolution,
+      outcome,
+      independent: true,
+    },
+  ]);
+  await page.locator('a[href="/application/' + requestNumber + '"]').click();
+  const form = page.locator('form:has(select[name="decision"])');
+  const decision = ar ? "rejected" : "approved";
+  const notes = "Synthetic committee decision with recorded rationale.";
+  const minutesReference = "Synthetic minutes 123";
+  const confirm = "DECIDE-" + requestNumber;
+  await form.locator('[name="category"]').selectOption("full_board");
+  await form.locator('[name="decision"]').selectOption(decision);
+  await form.locator('[name="reference"]').fill(minutesReference);
+  await form.locator('[name="reason"]').fill(notes);
+  await form.locator('[name="confirm"]').fill("DECIDE-" + appealNumber);
+  await form.locator('input[type="checkbox"]').check();
+  await form.locator("button").click();
+  expect(
+    "confirmation bound to application",
+    !inputs("admin.finalDecision").length &&
+      (await form.locator('[name="confirm"]:invalid').count()) === 1
+  );
+  await form.locator('[name="confirm"]').fill(confirm);
+  await snapshot("decision");
+  await form.locator("button").click();
+  await form.waitFor({ state: "detached" });
+  assert.deepEqual(inputs("admin.finalDecision"), [
+    {
+      applicationId: requestNumber,
+      round,
+      decision,
+      assessedCategory: "full_board",
+      notes,
+      minutesReference,
+      independent: true,
+      confirm,
+    },
+  ]);
+  await f.finish([
+    ...appointmentCalls,
+    "governance.resolve",
+    "admin.finalDecision",
+  ]);
+}
+
+async function outcome(f, scenario) {
+  const { page, visit, expect, ar } = f;
+  await visit("/application/" + appealNumber);
+  await page.getByText(scenario.appeal.resolution).first().waitFor();
+  expect(
+    "resolved appeal cannot be filed twice",
+    !(await page.locator('[name="grounds"]').count())
+  );
+  const revision = page.locator('a[href="/apply/' + appealNumber + '/stage1"]');
+  expect(
+    "only reopened cases offer revision",
+    (await revision.count()) > 0 === !ar
+  );
+  await f.finish([]);
+}
+
+async function admin(f) {
+  const { page, visit, expect, ar } = f;
+  await visit("/admin");
+  await tab(page, "committee").click();
+  expect(
+    "nonowner admin cannot access owner tabs",
+    !(await tab(page, "oversight").count()) &&
+      !(await tab(page, "aiswarm").count())
+  );
+  await appointment(f);
+  await visit("/application/" + requestNumber);
+  await page
+    .getByText(ar ? "يتطلب تسجيل القرارات" : "Recording a decision requires", {
+      exact: false,
+    })
+    .waitFor();
+  expect(
+    "institutional authority gate suppresses decision controls",
+    !(await page.locator('[name="decision"]').count())
+  );
+  await f.finish(appointmentCalls);
+}
+async function owner(f) {
+  const { page, visit, expect } = f;
+  await visit("/profile");
+  await tab(page, "activity").click();
+  await page.getByText("#1", { exact: true }).first().waitFor();
+  await visit("/admin");
+  expect(
+    "owner has exclusive oversight and AI tabs",
+    (await tab(page, "oversight").isVisible()) &&
+      (await tab(page, "aiswarm").isVisible())
+  );
+  await f.finish([]);
+}
+
+try {
+  await server.listen();
+  base = "http://127.0.0.1:" + server.httpServer.address().port;
+  browser = await chromium.launch({ headless: true });
+  for (const lang of ["en", "ar"]) {
+    const scenario = { appeal: null, decision: null, recommendation: null };
+    await applicant(await fixture(lang, "user", scenario));
+    await committee(await fixture(lang, "committee", scenario));
+    await admin(
+      await fixture(lang, "admin", scenario, { issuanceEnabled: false })
+    );
+    await senior(await fixture(lang, "senior", scenario));
+    await outcome(await fixture(lang, "user", scenario), scenario);
+    await owner(await fixture(lang, "admin", scenario, { owner: true }));
+  }
+} catch (error) {
+  checks.push({ name: error.message, passed: false });
+  console.error(error.stack);
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  await server.close();
+  const unchanged = (
+    await Promise.all(
+      sourceFiles.map(
+        async file =>
+          createHash("sha256")
+            .update(await readFile(path.join(root, file)))
+            .digest("hex") === sourceHashes[file]
+      )
+    )
+  ).every(Boolean);
+  const receipt = {
+    testedAt: new Date().toISOString(),
+    scope:
+      "Real English and Arabic React routes. All API calls intercepted on loopback. No live activity, server authorization or decision issuance tested.",
+    sourceHashes,
+    sourceUnchangedDuringRun: unchanged,
+    checks,
+  };
+  await writeFile(
+    path.join(output, "receipt.json"),
+    JSON.stringify(receipt, null, 2)
+  );
+  console.log(
+    JSON.stringify(
+      {
+        passed: checks.filter(c => c.passed).length,
+        failed: checks.filter(c => !c.passed),
+        sourceUnchangedDuringRun: unchanged,
+        receipt: path.join(output, "receipt.json"),
+      },
+      null,
+      2
+    )
+  );
+  if (!unchanged) process.exitCode = 1;
+}

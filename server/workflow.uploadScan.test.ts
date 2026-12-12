@@ -101,7 +101,9 @@ describe("upload scan occurs before persistence", () => {
   it.each(["storage", "metadata"] as const)("expedites the durable cleanup job after %s failure", async failure => {
     mocks.scan.mockResolvedValue({ status: "clean", scanner: "clamav" });
     mocks[failure].mockRejectedValue(new Error("Synthetic persistence failure"));
-    await expect(appRouter.createCaller(context()).application.uploadFile(input)).rejects.toThrow("Synthetic persistence failure");
+    await expect(appRouter.createCaller(context()).application.uploadFile(input)).rejects.toMatchObject({
+      code: "SERVICE_UNAVAILABLE", message: expect.stringContaining("Check your attachments"),
+    });
     expect(mocks.cleanup).toHaveBeenCalledWith(77, failure === "metadata");
     expect(mocks.audit).not.toHaveBeenCalled();
   });

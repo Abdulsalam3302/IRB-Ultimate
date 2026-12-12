@@ -1,7 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./_core/env", () => ({ ENV: { isProduction: true, llmApiKey: "unit-test-key", llmApiUrl: "https://provider.example/v1", llmModel: "test-model", llmProvider: "openai", llmMaxTokens: 8192, llmFastMaxTokens: 4096, llmTimeoutMs: 1000 } }));
 vi.mock("./_core/ssrfGuard", () => ({ assertSafeEgress: async (value: string) => new URL(value) }));
-import { invokeLLM, safeJsonParse } from "./_core/llm";
+import { safeJsonParse } from "./_core/llm";
+let invokeLLM: typeof import("./_core/llm").invokeLLM;
+beforeEach(async () => {
+  vi.resetModules(); // Each test starts with an independent process cooldown.
+  ({ invokeLLM } = await import("./_core/llm"));
+});
 const params = { messages: [{ role: "user" as const, content: "Synthetic protocol only" }] };
 afterEach(() => vi.unstubAllGlobals());
 
@@ -18,11 +23,64 @@ describe("LLM transport and incomplete evidence", () => {
     expect(JSON.parse(String(init.body)).max_tokens).toBe(8192);
     expect(init.redirect).toBe("error");
   });
-  it("does not leak provider error bodies or silently repeat paid calls", async () => {
-    const fetcher = vi.fn(async () => new Response("echoed secret patient record", { status: 429 }));
+  it.each([
+    ["MiniMax-M3", "fast", "disabled", undefined],
+    ["MiniMax-M3", "deep", "adaptive", undefined],
+    ["MiniMax-M3.1-Flash", "fast", "adaptive", "low"],
+    ["MiniMax-M3.1-Flash", "deep", "adaptive", "high"],
+    ["MiniMax-M4", "fast", "adaptive", "low"],
+    ["MiniMax-M4", "deep", "adaptive", "high"],
+  ] as const)("sends compatible bounded options for %s %s", async (model, profile, thinking, effort) => {
+    const fetcher = vi.fn(async () => Response.json({ choices: [{ message: { content: "OK" } }] }));
     vi.stubGlobal("fetch", fetcher);
-    await expect(invokeLLM(params)).rejects.toThrow("HTTP 429");
+    await invokeLLM({ ...params, model, profile, maxTokens: 256 });
+    const [, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    const payload = JSON.parse(String(init.body));
+    expect(payload).toMatchObject({ model, max_completion_tokens: 256, thinking: { type: thinking } });
+    expect(payload).not.toHaveProperty("max_tokens");
+    expect(payload.reasoning_effort).toBe(effort);
+  });
+  it.each([["api.minimax.io", " (HTTP 402)"], ["provider.example", ""]])(
+    "limits the inactive subscription code to its issuing provider at %s", async (host, suffix) => {
+      const response = Response.json({ base_resp: { status_code: 2062 } });
+      Object.defineProperty(response, "url", { value: `https://${host}/v1/chat/completions` });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+      await expect(invokeLLM(params)).rejects.toThrow(new Error("LLM provider unavailable" + suffix));
+    }
+  );
+  it.each([401, 402, 429])("shares HTTP %i cooldown between chat and assessment without exposing errors", async (status) => {
+    const fetcher = vi.fn(async () => new Response("echoed secret patient record", { status }));
+    vi.stubGlobal("fetch", fetcher);
+    const expected = new Error(`LLM provider unavailable (HTTP ${status})`);
+    await expect(invokeLLM(params)).rejects.toThrow(expected);
+    await expect(invokeLLM({ ...params, profile: "deep" })).rejects.toThrow(expected);
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    [{ error: { type: "insufficient_balance_error", message: "private" } }, " (HTTP 402)"],
+    [{ error: { code: "invalid_api_key", message: "private" } }, " (HTTP 401)"],
+    [{ error: { type: "rate_limit_error", message: "private" } }, " (HTTP 429)"],
+    [{ base_resp: { status_code: 9999, status_msg: "private" } }, ""],
+    [{ error: { message: "private HTTP 402" } }, ""],
+  ] as const)("rejects an HTTP 200 failure envelope with convincing scores %j", async (failure, suffix) => {
+    const fetcher = vi.fn(async () => Response.json({
+      ...failure, choices: [{ message: { content: '{"passed":true,"score":100}' } }],
+    }));
+    vi.stubGlobal("fetch", fetcher);
+    const expected = new Error("LLM provider unavailable" + suffix);
+    await expect(invokeLLM(params)).rejects.toThrow(expected);
+    await expect(invokeLLM(params)).rejects.toThrow(expected);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it("accepts a successful MiniMax envelope", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      base_resp: { status_code: 0 }, choices: [{ message: { content: "OK" } }],
+    })));
+    await expect(invokeLLM(params)).resolves.toMatchObject({ choices: [{ message: { content: "OK" } }] });
+  });
+  it("redacts raw transport errors", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("private account and URL")));
+    await expect(invokeLLM(params)).rejects.toThrow(/^LLM transport unavailable$/);
   });
   it("rejects truncated completions", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: '{"passed":true' }, finish_reason: "length" }] }))));
@@ -32,5 +90,21 @@ describe("LLM transport and incomplete evidence", () => {
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
     await expect(invokeLLM({ messages: [{ role: "user", content: "x".repeat(128_001) }] })).rejects.toThrow("context size");
     expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("pauses failed billing calls for one minute without exposing provider data, then recovers", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+    try {
+      const fetcher = vi.fn()
+        .mockResolvedValueOnce(new Response("private upstream details", { status: 402 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({choices:[{message:{content:"OK"}}]})));
+      vi.stubGlobal("fetch",fetcher);
+      await expect(invokeLLM(params)).rejects.toThrow(/^LLM provider unavailable \(HTTP 402\)$/);
+      clock.mockReturnValue(60000);
+      await expect(invokeLLM(params)).rejects.toThrow("HTTP 402");
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(61001);
+      await expect(invokeLLM(params)).resolves.toMatchObject({choices:[{message:{content:"OK"}}]});
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally { clock.mockRestore(); }
   });
 });

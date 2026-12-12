@@ -1,0 +1,312 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import type { TrpcContext } from "./_core/context";
+import {
+  analyticsEvents,
+  applications,
+  auditLog,
+  committeeMembers,
+  users,
+} from "../drizzle/schema";
+
+const owner = "fixture:oversight-owner";
+process.env.OWNER_OPEN_ID = owner;
+let router: typeof import("./routers").appRouter;
+let db: typeof import("./db");
+let oversight: typeof import("./services/oversight");
+beforeAll(async () => {
+  ({ appRouter: router } = await import("./routers"));
+  db = await import("./db");
+  oversight = await import("./services/oversight");
+});
+afterEach(() => vi.restoreAllMocks());
+const authenticated = (openId: string, headers = {}) =>
+  router.createCaller({
+    user: { role: "admin", authLevel: "aal2", id: 183, openId },
+    req: { headers },
+    res: {},
+  } as TrpcContext);
+
+describe("owner oversight", () => {
+  it("blocks other administrators across reporting, export, audit and safety administration", async () => {
+    const caller = authenticated("fixture:other");
+    const denied = { code: "FORBIDDEN" };
+    await expect(
+      caller.admin.auditPage({ role: "senior" })
+    ).rejects.toMatchObject(denied);
+    await expect(
+      caller.admin.auditLog({ applicationId: 1 })
+    ).rejects.toMatchObject(denied);
+    await expect(caller.admin.periodAnalytics()).rejects.toMatchObject(denied);
+    await expect(
+      caller.reports.performance({ period: "monthly" })
+    ).rejects.toMatchObject(denied);
+    await expect(
+      caller.reports.download({ type: "applications" })
+    ).rejects.toMatchObject(denied);
+    await expect(caller.reports.intake({ days: 30 })).rejects.toMatchObject(
+      denied
+    );
+    await expect(caller.adverseEvents.all()).rejects.toMatchObject(denied);
+    await expect(
+      caller.adverseEvents.adminUpdate({ id: 1, status: "closed" })
+    ).rejects.toMatchObject(denied);
+    await expect(caller.amendments.all()).rejects.toMatchObject(denied);
+    await expect(
+      caller.amendments.adminDecide({ id: 1, decision: "approved" })
+    ).rejects.toMatchObject(denied);
+  });
+
+  it("allows applicants to follow their own safety records while denying another administrator", async () => {
+    const caller = authenticated("fixture:other");
+    vi.spyOn(db, "getApplicationById")
+      .mockResolvedValueOnce({ applicantId: 184 } as never)
+      .mockResolvedValueOnce({ applicantId: 183 } as never);
+    const get = vi
+      .spyOn(db, "getAdverseEventsByApplication")
+      .mockResolvedValue([]);
+    await expect(
+      caller.adverseEvents.byApplication({ applicationId: 7 })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      caller.adverseEvents.byApplication({ applicationId: 8 })
+    ).resolves.toEqual([]);
+    expect(get).toHaveBeenCalledExactlyOnceWith(8);
+  });
+
+  it("discards private paths, identifiers, DNT, GPC and bots at server ingest", async () => {
+    const insert = vi
+      .spyOn(db, "ingestAnalyticsEvent")
+      .mockResolvedValue({ ok: true });
+    const event = {
+      sessionId: randomUUID(),
+      path: "/resources?token=private",
+      eventType: "pageview" as const,
+      dwellMs: 1234,
+    };
+    for (const headers of [
+      { dnt: "1" },
+      { "sec-gpc": "1" },
+      { "user-agent": "ExampleBot" },
+    ]) {
+      await authenticated(owner, headers).analytics.ingest(event);
+    }
+    const caller = authenticated(owner);
+    await caller.analytics.ingest({ ...event, eventType: "heartbeat" });
+    for (const path of [
+      "/verify",
+      "/application/3",
+      "/admin",
+      "/reset-password?token=private",
+      "/arbitrary",
+    ]) {
+      await caller.analytics.ingest({ ...event, path });
+    }
+    await caller.analytics.ingest(event);
+    expect(insert).toHaveBeenCalledTimes(1);
+    const [record] = insert.mock.calls[0];
+    expect(record).toMatchObject({ path: "/resources", dwellMs: 0 });
+    expect(record).not.toHaveProperty("userId");
+    expect(record).not.toHaveProperty("ipHash");
+  });
+});
+
+describe.skipIf(!process.env.DATABASE_URL)(
+  "isolated audit and conversion integration",
+  () => {
+    it("preserves prior role and legacy/system separation when membership changes", async () => {
+      const database = (await db.getDb())!;
+      const [account] = await database
+        .insert(users)
+        .values({ openId: randomUUID() });
+      const userId = account.insertId;
+      const caller = authenticated(owner);
+      try {
+        await database
+          .insert(auditLog)
+          .values({ userId, action: "historical" });
+        await db.addAuditLog({ userId, action: "before" });
+        // Never expose a test appointment to a concurrent assignment suite.
+        await database.transaction(async tx => {
+          await tx.insert(committeeMembers).values({
+            userId,
+            appointedAt: new Date(),
+            qualificationReference: "Verified synthetic appointment",
+          });
+          const record = (action: string) =>
+            tx
+              .insert(auditLog)
+              .values({ userId, action, actorRole: db.auditActorRole(userId) });
+          await record("appointed");
+          await tx
+            .update(committeeMembers)
+            .set({ isSenior: true })
+            .where(eq(committeeMembers.userId, userId));
+          await record("upgraded");
+          await tx
+            .update(users)
+            .set({ role: "admin" })
+            .where(eq(users.id, userId));
+          await record("administrator");
+          await tx
+            .delete(committeeMembers)
+            .where(eq(committeeMembers.userId, userId));
+          await tx
+            .update(users)
+            .set({ role: "user" })
+            .where(eq(users.id, userId));
+        });
+        for (const [role, action] of [
+          ["user", "before"],
+          ["committee", "appointed"],
+          ["senior", "upgraded"],
+          ["admin", "administrator"],
+          ["unattributed", "historical"],
+        ] as const) {
+          const { entries } = await caller.admin.auditPage({ role, userId });
+          expect(entries.map(row => row.action)).toEqual([action]);
+        }
+        await database
+          .insert(auditLog)
+          .values(
+            Array.from({ length: 50 }, () => ({ userId, action: "bulk" }))
+          );
+        const first = await caller.admin.auditPage({ userId });
+        expect(first.entries).toHaveLength(50);
+        await db.addAuditLog({ userId, action: "concurrent" });
+        const next = await caller.admin.auditPage({
+          userId,
+          before: first.next!,
+        });
+        expect(next.entries).toHaveLength(5);
+        expect(next.next).toBeNull();
+      } finally {
+        await database.delete(auditLog).where(eq(auditLog.userId, userId));
+        await database
+          .delete(committeeMembers)
+          .where(eq(committeeMembers.userId, userId));
+        await database.delete(users).where(eq(users.id, userId));
+      }
+    });
+
+    it("counts distinct visits separately from submission conversion and omits private pages", async () => {
+      const database = (await db.getDb())!;
+      // An isolated historical window avoids CI fixture traffic from other suites.
+      const asOf = new Date("2004-05-22T12:00:00Z");
+      const createdAt = new Date("2004-05-20T12:00:00Z");
+      const sessionId = randomUUID();
+      const [account] = await database
+        .insert(users)
+        .values({ openId: randomUUID() });
+      const applicantId = account.insertId;
+      try {
+        expect((await oversight.intakeMetrics(7, asOf)).conversion).toBeNull();
+        await database.insert(analyticsEvents).values(
+          ["/", "/resources", "/verify", "/admin"].map(path => ({
+            sessionId,
+            createdAt,
+            path,
+            eventType: "pageview" as const,
+          }))
+        );
+        await database.insert(applications).values([
+          {
+            applicantId,
+            createdAt,
+            submittedAt: createdAt,
+            submissionCount: 3,
+            intakeChannel: "chatbot",
+          },
+          { applicantId, createdAt, intakeChannel: "traditional" },
+          {
+            applicantId,
+            createdAt: new Date("2004-03-01T12:00:00Z"),
+            submittedAt: createdAt,
+          },
+        ]);
+        const result = await oversight.intakeMetrics(7, asOf);
+        expect(result).toMatchObject({
+          visits: 1,
+          views: 2,
+          starts: 2,
+          submitted: 1,
+          conversion: 0.5,
+        });
+        expect(result.channels).toContainEqual({
+          channel: "chatbot",
+          starts: 1,
+          submitted: 1,
+        });
+        const cohort = await authenticated(owner).reports.performance({
+          period: "monthly",
+          year: 2004,
+          month: 5,
+        });
+        expect(cohort).toMatchObject({
+          totalApplications: 2,
+          approved: 0,
+          approvalRate: null,
+          avgProcessingDays: null,
+        });
+        const signedAt = new Date("2004-05-21T12:00:00Z");
+        const signed = {
+          applicantId,
+          createdAt,
+          submittedAt: createdAt,
+          humanDecisionByUserId: applicantId + 1000000,
+          humanDecisionAt: signedAt,
+        };
+        await database.insert(applications).values([
+          {
+            ...signed,
+            status: "approved",
+            approvedAt: signedAt,
+            irbNumber: `IRB-${randomUUID()}`,
+          },
+          { ...signed, status: "permanently_rejected" },
+          {
+            ...signed,
+            status: "approved",
+            approvedAt: signedAt,
+            irbNumber: `IRB-${randomUUID()}`,
+            humanDecisionByUserId: applicantId,
+          },
+          { ...signed, status: "rejected", humanDecisionByUserId: null },
+          {
+            ...signed,
+            status: "approved",
+            approvedAt: signedAt,
+            irbNumber: null,
+          },
+        ]);
+        const report = await authenticated(owner).reports.performance({
+          period: "monthly",
+          year: 2004,
+          month: 5,
+        });
+        expect(report).toMatchObject({
+          totalApplications: 7,
+          approved: 1,
+          rejected: 1,
+          approvalRate: 50,
+          avgProcessingDays: 1,
+        });
+        await expect(
+          authenticated(owner).admin.periodAnalytics({ granularity: "month" })
+        ).resolves.toBeInstanceOf(Array);
+        const dashboard = await authenticated(owner).admin.operations();
+        expect(dashboard.queue.length).toBeLessThanOrEqual(8);
+        expect(dashboard.pendingAdmin).toEqual(expect.any(Number));
+      } finally {
+        await database
+          .delete(analyticsEvents)
+          .where(eq(analyticsEvents.sessionId, sessionId));
+        await database
+          .delete(applications)
+          .where(eq(applications.applicantId, applicantId));
+        await database.delete(users).where(eq(users.id, applicantId));
+      }
+    });
+  }
+);

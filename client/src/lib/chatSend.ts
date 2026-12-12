@@ -5,7 +5,7 @@ export type ChatSendInput = {
   messages: { role: "user" | "assistant"; content: string }[];
   lang?: "ar" | "en";
 };
-export type ChatSendResult = { reply: string; updatesApplied: string[]; missing: string[] };
+export type ChatSendResult = { reply: string; updatesApplied: string[]; missing: string[]; withheld?: boolean };
 
 /** A mutation with an ambiguous response must never be replayed through aliases. */
 export async function sendChatApplicationTurn(

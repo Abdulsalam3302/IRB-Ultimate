@@ -1,12 +1,12 @@
 import { safeLogError } from "./_core/safeLog";
+import { documentText } from "./_core/documentText";
 /**
  * IRB Saudi Arabia — research-proposal DOCX package.
  *
  * Generates a unique, professionally branded research proposal suitable for
  * institutional review after the applicant verifies every draft statement. The document is driven by
- * the applicant's own Stage 1 & 2 data and enriched by an LLM that produces a
- * rigorous, ethics-aligned narrative. A deterministic fallback guarantees the
- * export never throws for a Stage-2-complete application.
+ * the applicant's own Stage 1 & 2 data. On model failure, the export
+ * supplies a source-only draft with explicit gaps for author review.
  *
  * Export symbols are kept stable for server/_core/exportRoutes.ts:
  *   - isStage2CompleteForProposal(app)
@@ -80,7 +80,6 @@ type ProposalAiContent = {
     lineItems: BudgetLineItem[];
     justification: string;
     total: string;
-    selfFunded: boolean;
   };
   reporting: string;
   letterOfIntent: string;
@@ -130,7 +129,7 @@ const WHITE = "FFFFFF";
 const GREY = "555555";
 
 const nz = (v: unknown, fallback = ""): string => {
-  if (typeof v === "string" && v.trim().length > 0) return v.trim();
+  if (typeof v === "string") return documentText(v).trim() || fallback;
   if (typeof v === "number" && Number.isFinite(v)) return String(v);
   return fallback;
 };
@@ -361,18 +360,16 @@ async function generateProposalContent(app: Application): Promise<ProposalAiCont
     // Extra headroom: a reasoning model spends a large hidden budget before
     // emitting this many sections; the env default can truncate mid-<think>.
     maxTokens: 4096,
+    timeoutMs: 24_000,
   });
 
   const raw = response.choices[0]?.message?.content;
   const text = typeof raw === "string" ? raw : "";
   const parsed = safeJsonParse(text) as Partial<ProposalAiContent> | null;
 
-  // Salvage partial AI output: if the model produced at least the abstract OR
-  // the methodology, keep everything it returned and let normalizeContent fill
-  // any gaps from the applicant's own data — far better than discarding a
-  // mostly-complete proposal because the JSON tail was truncated. Only fall
-  // back entirely when nothing usable parsed.
-  if (!parsed || (!parsed.abstract && !parsed.methodology)) {
+  // A methods-only response supplies no usable AI narrative. Methods and
+  // factual statements below are sourced from the application.
+  if (typeof parsed?.abstract !== "string" || !parsed.abstract.trim()) {
     throw new Error("AI proposal generation returned incomplete content");
   }
   return normalizeContent(parsed, app);
@@ -430,7 +427,7 @@ export function fallbackContent(app: Application): ProposalAiContent {
     budget: {
       lineItems: [{ category: "Budget not supplied", item: missing, justification: "Provide a documented itemized budget", costSar: "Not provided" }],
       justification: `Applicant-reported funding source: ${nz(app.fundingSource, missing)}. No costs or funding commitments have been inferred.`,
-      total: "Not provided", selfFunded: false,
+      total: "Not provided",
     },
     reporting: `${missing} Confirm monitoring responsibilities, adverse-event reporting, renewal requirements, and retention rules with the responsible committee and applicable jurisdiction.`,
     letterOfIntent: `[UNSIGNED DRAFT — author must review]\nPlease consider the proposed study: ${nz(app.researchTitle, missing)}.\n${nz(app.researchObjectives, missing)}\nInvestigator: ${nz(app.principalInvestigator, missing)}. This draft makes no funding, compliance, or institutional commitment.`,
@@ -447,7 +444,6 @@ function coverPage(app: Application): Paragraph[] {
   const pi = nz(app.principalInvestigator, "Principal Investigator");
   const inst = nz(app.piInstitution);
   const dept = nz(app.piDepartment);
-  const irb = nz(app.irbNumber);
 
   const blanks = (n: number) =>
     Array.from({ length: n }, () => new Paragraph({ children: [] }));
@@ -525,17 +521,13 @@ function coverPage(app: Application): Paragraph[] {
           }),
         ]
       : []),
-    ...(irb
-      ? [
-          new Paragraph({
-            alignment: AlignmentType.CENTER,
-            spacing: { after: 80 },
-            children: [
-              new TextRun({ text: `IRB Reference: ${irb}`, font: FONT, size: 22, color: JADE_DARK }),
-            ],
-          }),
-        ]
-      : []),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 80 },
+      children: [
+        new TextRun({ text: `Draft application #${app.id}`, font: FONT, size: 22, color: JADE_DARK }),
+      ],
+    }),
     new Paragraph({
       alignment: AlignmentType.CENTER,
       spacing: { before: 200, after: 400 },
@@ -579,19 +571,23 @@ function coverPage(app: Application): Paragraph[] {
 // Document assembly
 // ---------------------------------------------------------------------------
 
-export async function generateSnihProposalDocx(app: Application): Promise<Buffer> {
+export async function generateSnihProposalDocx(
+  app: Application,
+  options: { aiReserved: boolean } = { aiReserved: false },
+): Promise<Buffer> {
   if (!isStage2CompleteForProposal(app)) {
     throw new Error("STAGE2_INCOMPLETE");
   }
 
-  let content: ProposalAiContent;
-  let generationMode = "AI-assisted draft; prose requires verification";
-  try {
-    content = await generateProposalContent(app);
-  } catch (e) {
-    console.error("[IRB Saudi Arabia proposal] AI generation failed, using fallback:", safeLogError(e));
-    content = fallbackContent(app);
-    generationMode = "AI unavailable — source-only draft with explicit missing-information markers";
+  let content = fallbackContent(app);
+  let generationMode = "AI unavailable — source-only draft with explicit missing-information markers";
+  if (options.aiReserved && process.env.AI_ENABLED !== "0") {
+    try {
+      content = await generateProposalContent(app);
+      generationMode = "AI-assisted draft for verification";
+    } catch (e) {
+      console.warn("[IRB Saudi Arabia proposal] Using source-only draft:", safeLogError(e));
+    }
   }
 
   const refs = content.references.length
@@ -663,22 +659,6 @@ export async function generateSnihProposalDocx(app: Application): Promise<Buffer
 
     // 13. Budget (table + justification)
     sectionHeading("12. Budget"),
-    new Paragraph({
-      spacing: { after: 120, line: LINE_SPACING },
-      children: [
-        new TextRun({
-          text: content.budget.selfFunded
-            ? "Funding status: Self-funded. Amounts reflect modest direct costs only."
-            : `Funding status: Externally funded${
-                nz(app.fundingSource) ? ` (${nz(app.fundingSource)})` : ""
-              }.`,
-          bold: true,
-          font: FONT,
-          size: BODY_SIZE,
-          color: JADE_DARK,
-        }),
-      ],
-    }),
     buildBudgetTable(content.budget.lineItems, content.budget.total),
     subHeading("Budget Justification"),
     ...bodyBlock(content.budget.justification),

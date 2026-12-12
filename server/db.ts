@@ -1,12 +1,14 @@
+import { appeals, directory } from "../drizzle/governanceSchema";
 import { canEditApplication } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
 import { randomBytes } from "node:crypto";
 import { applicationScreeningJobs } from "../drizzle/screeningSchema";
+import { nativeStaffTotp } from "../drizzle/staffTotpSchema";
 import { cancelAccountEmails } from "./email/outbox";
 import { accountAuthState, passwordResetTokens } from "../drizzle/authSchema";
 import { TRPCError } from "@trpc/server";
 import { listMissingRequirements, STAGE1_FIELDS, STAGE2_FIELDS } from "./services/irb.validation";
-import { and, eq, desc, sql, ne, count, avg, inArray, isNull, or, lte, gt } from "drizzle-orm";
+import { and, eq, desc, sql, ne, count, avg, inArray, isNull, or, lte, gt, lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   InsertUser, users,
@@ -53,6 +55,10 @@ export async function getDb() {
   }
   return _db;
 }
+
+export type DatabaseTransaction = Parameters<
+  Parameters<NonNullable<Awaited<ReturnType<typeof getDb>>>["transaction"]>[0]
+>[0];
 
 export async function closeDatabase(): Promise<void> {
   const pool = _pool;
@@ -115,8 +121,8 @@ export async function upsertUser(user: InsertUser): Promise<void> {
   }
 }
 
-export async function getUserByOpenId(openId: string) {
-  const db = await getDb();
+export async function getUserByOpenId(openId: string, tx?: DatabaseTransaction) {
+  const db = tx ?? await getDb();
   if (!db) return undefined;
   const result = await db.select({ user: users, authVersion: accountAuthState.version }).from(users)
     .leftJoin(accountAuthState, eq(accountAuthState.userId, users.id)).where(eq(users.openId, openId)).limit(1);
@@ -186,23 +192,32 @@ export async function createLocalUser(input: {
   name: string | null;
   email: string;
   passwordHash: string;
-}) {
+}, beforeCommit?: (tx: DatabaseTransaction, userId: number) => Promise<void>) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   const normalizedEmail = input.email.trim().toLowerCase();
   // A claimed email address is not a verified identity. Provision the first
   // administrator through an authenticated operator or verified identity flow.
   const role = "user" as const;
-  await db.insert(users).values({
-    openId: input.openId,
-    name: input.name,
-    email: normalizedEmail,
-    passwordHash: input.passwordHash,
-    loginMethod: "password",
-    role,
-    lastSignedIn: new Date(),
+  const account = await db.transaction(async tx => {
+    await tx.insert(users).values({
+      openId: input.openId,
+      name: input.name,
+      email: normalizedEmail,
+      passwordHash: input.passwordHash,
+      loginMethod: "password",
+      role,
+      lastSignedIn: new Date(),
+    });
+    const created = await getUserByOpenId(input.openId, tx);
+    if (!created) throw new Error("Could not read the new account");
+    await beforeCommit?.(tx, created.id);
+    return created;
   });
-  return getUserByOpenId(input.openId);
+  // Directory allocation acquires its own locks and can be retried after commit.
+  const { assignDirectoryNumbers } = await import("./services/governance");
+  await assignDirectoryNumbers(account.id).catch(err=>console.warn("[directory] Initial numbering deferred",safeLogError(err)));
+  return account;
 }
 
 /**
@@ -254,8 +269,13 @@ export async function purgeExampleTestAccounts(): Promise<{ users: number; appli
 export async function getAllUsers() {
   const db = await getDb();
   if (!db) return [];
-  const rows = await db.select().from(users).orderBy(desc(users.createdAt));
-  return rows.map(withoutPassword);
+  const rows = await db.select({id:users.id,name:users.name,email:users.email,role:users.role,loginMethod:users.loginMethod,openId:users.openId,createdAt:users.createdAt,lastSignedIn:users.lastSignedIn,memberNumber:directory.memberNumber,
+    isSenior:committeeMembers.isSenior,seat:committeeMembers.id}).from(users)
+    .leftJoin(directory,eq(directory.userId,users.id))
+    .leftJoin(committeeMembers,and(eq(committeeMembers.userId,users.id),eq(committeeMembers.isActive,true),sql`${committeeMembers.appointedAt} IS NOT NULL`,sql`CHAR_LENGTH(TRIM(${committeeMembers.qualificationReference}))>=10`))
+    .where(sql`COALESCE(${users.loginMethod},'') NOT IN ('digital_reviewer','deleted') AND ${users.openId} NOT LIKE 'digital-reviewer:%'`)
+    .orderBy(desc(users.createdAt));
+  return rows.map(r=>({...r,level:r.role==="admin"?"admin":r.isSenior?"senior":r.seat?"committee":"user"}));
 }
 
 // ─── PDPL self-service: data export + account erasure ──────────────────────
@@ -288,6 +308,8 @@ export async function exportUserData(userId: number) {
   ]);
 
   return {
+    directory: (await db.select().from(directory).where(eq(directory.userId,userId)))[0] ?? null,
+    appeals: await db.select({applicationId:appeals.applicationId,round:appeals.submissionCount,grounds:appeals.grounds,outcome:appeals.outcome,resolution:appeals.resolution}).from(appeals).where(eq(appeals.applicantId,userId)),
     exportedAt: new Date().toISOString(),
     user,
     applications: apps,
@@ -316,8 +338,8 @@ export async function exportUserData(userId: number) {
  *    password removed, and the openId rotated to a random tombstone so every
  *    outstanding session cookie stops resolving to an account (this is our
  *    session revocation for deleted users).
- *  - Committee membership and notifications are removed. The audit log is
- *    retained (tamper-evidence) but now points at an anonymised identity.
+ *  - Committee membership and notifications are removed. Retained audit
+ *    events still point to the internal identifier of the erased account.
  */
 export async function eraseUserAccount(userId: number): Promise<{
   deletedDraftApplications: number;
@@ -368,14 +390,23 @@ export async function eraseUserAccount(userId: number): Promise<{
     await db.delete(applications).where(inArray(applications.id, draftIds));
   }
 
+  // Snapshot authority before the account is anonymised and its appointment removed.
+  await tx.insert(auditLog).values({
+    userId,
+    actorRole: auditActorRole(userId),
+    action: "account_self_deleted",
+    details: `Drafts removed: ${draftIds.length}; regulatory records retained: ${retained}; object deletions queued: ${storageErasure.queuedStorageDeletions}; object deletions blocked for review: ${storageErasure.blockedStorageDeletions}`,
+  });
   await db.delete(committeeMembers).where(eq(committeeMembers.userId, userId));
   await db.delete(notifications).where(eq(notifications.userId, userId));
 
   await tx.delete(applicationScreeningJobs).where(eq(applicationScreeningJobs.applicantId, userId));
+  await tx.delete(nativeStaffTotp).where(eq(nativeStaffTotp.userId, userId));
   await cancelAccountEmails(tx, userId);
   await db.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, userId));
   await db.delete(accountAuthState).where(eq(accountAuthState.userId, userId));
 
+  await tx.update(directory).set({phone:null}).where(eq(directory.userId,userId));
   const tombstone = `deleted:${userId}:${Date.now().toString(36)}`.slice(0, 64);
   await db.update(users).set({
     openId: tombstone,
@@ -428,10 +459,24 @@ export async function getApplicationsByApplicant(applicantId: number) {
   return db.select().from(applications).where(eq(applications.applicantId, applicantId)).orderBy(desc(applications.createdAt));
 }
 
-export async function getAllApplications() {
+/** Admin list and owner audit selector share a single bounded-width projection.
+ * Fetch protocol content, full reasons, documents and contact details of the
+ * research team only when the user opens one authorised application. */
+export async function getAdminApplicationList() {
   const db = await getDb();
-  if (!db) return [];
-  return db.select().from(applications).orderBy(desc(applications.createdAt));
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+  return db.select({
+    id: applications.id, applicantId: applications.applicantId,
+    applicantName: users.name, applicantEmail: users.email,
+    status: applications.status, createdAt: applications.createdAt, submittedAt: applications.submittedAt,
+    researchTitle: sql<string | null>`LEFT(${applications.researchTitle}, 255)`,
+    irbNumber: applications.irbNumber,
+    stage1AiScore: applications.stage1AiScore, stage2AiScore: applications.stage2AiScore,
+    proceedDespiteStage1: applications.proceedDespiteStage1, proceedDespiteStage2: applications.proceedDespiteStage2,
+    proceedDespiteStage1Reason: sql<string | null>`LEFT(${applications.proceedDespiteStage1Reason}, 80)`,
+    proceedDespiteStage2Reason: sql<string | null>`LEFT(${applications.proceedDespiteStage2Reason}, 80)`,
+  }).from(applications).leftJoin(users, eq(applications.applicantId, users.id))
+    .orderBy(desc(applications.createdAt), desc(applications.id));
 }
 
 /** Cheap status query — used by the auto-reassign hook so we don't
@@ -450,6 +495,25 @@ export async function updateApplication(id: number, data: Partial<InsertApplicat
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   await db.update(applications).set(data).where(eq(applications.id, id));
+}
+
+/** Archiving is a draft-only operation. A signed record must remain verifiable,
+ * and pending applications and appeals cannot disappear through administration. */
+export async function archiveApplication(id: number, actorId: number, reason: string, action: "admin_deleted" | "admin_hidden") {
+  const db = await getDb();
+  if (!db) throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
+  return db.transaction(async tx => {
+    const [record] = await tx.select().from(applications).where(eq(applications.id,id)).for("update");
+    if (!record) throw new TRPCError({code:"NOT_FOUND"});
+    if (record.submittedAt || record.humanDecisionAt || record.irbNumber || !canEditApplication(record)) {
+      throw new TRPCError({code:"CONFLICT",message:"Only unsubmitted drafts can be archived. Keep the review and decision history intact."});
+    }
+    const [unresolved] = await tx.select({id:appeals.id}).from(appeals)
+      .where(and(eq(appeals.applicationId,id),eq(appeals.outcome,"pending"))).for("update");
+    if (unresolved) throw new TRPCError({code:"CONFLICT",message:"Resolve the pending appeal before archiving."});
+    await tx.update(applications).set({status:"hidden",adminNotes:reason}).where(eq(applications.id,id));
+    await tx.insert(auditLog).values({applicationId:id,userId:actorId,actorRole:"admin",action,details:reason});
+  });
 }
 
 export async function transitionApplicationStatus(id: number, expected: Application["status"][], data: Partial<InsertApplication>) {
@@ -545,21 +609,57 @@ export async function submitApplicationForReview(applicationId: number, applican
       await tx.update(committeeMembers).set({ totalAssignments: sql`${committeeMembers.totalAssignments} + 1` }).where(eq(committeeMembers.id, member.id));
     }
     const nextStatus = selected.length >= requiredMembers ? "under_review" : "pending_admin";
-    await tx.update(applications).set({ status: nextStatus, submittedAt: now, ...(app.submittedAt ? { submissionCount: sql`${applications.submissionCount} + 1` } : {}) }).where(eq(applications.id, applicationId));
+    await tx.update(applications).set({ status: nextStatus, submittedAt: now, humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null, ...(app.submittedAt ? { submissionCount: sql`${applications.submissionCount} + 1` } : {}) }).where(eq(applications.id, applicationId));
     const [version] = await tx.select({ max: sql<number>`COALESCE(MAX(${applicationVersions.version}), 0)` }).from(applicationVersions).where(eq(applicationVersions.applicationId, applicationId));
     const snapshot = Object.fromEntries([...GATEWAY_FIELDS, ...STAGE2_FIELDS].map(k => [k, app[k]]));
     await tx.insert(applicationVersions).values({ applicationId, version: Number(version.max) + 1, snapshot: JSON.stringify(snapshot), status: nextStatus, stage1AiScore: app.stage1AiScore, stage2AiScore: app.stage2AiScore });
     await tx.insert(applicationScreeningJobs).values({ applicationId, applicantId, applicationVersion: Number(version.max) + 1,
-      snapshotJson: JSON.stringify({ ...app, status: nextStatus, submittedAt: now.toISOString(),
+      snapshotJson: JSON.stringify({ ...app, status: nextStatus, submittedAt: now.toISOString(), humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null,
         submissionCount: app.submittedAt ? app.submissionCount + 1 : app.submissionCount }) });
-    await tx.insert(auditLog).values({ applicationId, userId: applicantId, action: "application_submitted", details: `Assigned to ${selected.length} human committee members; qualified human decision required.` });
+    await tx.insert(auditLog).values({ applicationId, userId: applicantId, actorRole: auditActorRole(applicantId), action: "application_submitted", details: `Assigned to ${selected.length} human committee members; qualified human decision required.` });
     return { app, selected, nextStatus, activeMemberCount: rows.length, alreadySubmitted: false };
+  });
+}
+
+/** Preserve the original decision and append the withdrawal attribution atomically.
+ * Keep withdrawal available to appointed administrators while new issuance is paused. */
+export async function retractApprovedStudy(input: {
+  actorUserId: number; applicationId: number; reason: string; minutesReference: string;
+}) {
+  const database = await getDb();
+  if (!database) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+  return database.transaction(async tx => {
+    const [app] = await tx.select().from(applications)
+      .where(eq(applications.id, input.applicationId)).for("update");
+    if (!app) throw new TRPCError({ code: "NOT_FOUND" });
+    const [actor] = await tx.select({user: users, seat: committeeMembers}).from(users)
+      .innerJoin(committeeMembers, eq(committeeMembers.userId,users.id))
+      .where(and(eq(users.id,input.actorUserId),eq(committeeMembers.isActive,true))).limit(1).for("update");
+    if (!actor || actor.user.role !== "admin" || actor.user.id === app.applicantId ||
+        !actor.seat.appointedAt || (actor.seat.qualificationReference?.trim().length ?? 0) < 10 ||
+        ["digital_reviewer","deleted"].includes(actor.user.loginMethod ?? "") || actor.user.openId.startsWith("digital-reviewer:")) {
+      throw new TRPCError({ code:"FORBIDDEN", message:"Independent appointed administrator required." });
+    }
+    if (app.status !== "approved" || !app.approvedAt || !app.irbNumber || !app.humanDecisionAt ||
+        !app.humanDecisionByUserId || app.humanDecisionByUserId === app.applicantId ||
+        input.reason.trim().length < 10 || input.minutesReference.trim().length < 5) {
+      throw new TRPCError({ code:"CONFLICT", message:"Check the original approval and withdrawal record." });
+    }
+    await tx.update(applications).set({
+      status:"retracted", retractedByUserId: actor.user.id, retractedAt: new Date(),
+      retractionReason:input.reason, retractionCertificateUrl:null,
+    }).where(eq(applications.id,app.id));
+    await tx.insert(auditLog).values({
+      applicationId:app.id, userId:actor.user.id, actorRole:"admin", action:"admin_retracted",
+      details:`Withdrawal record ${input.minutesReference}`,
+    });
+    return app;
   });
 }
 
 /** Final decisions require an explicitly appointed independent human signer. */
 export async function finalizeApplicationDecision(input: {
-  applicationId: number; actorUserId: number; decision: "approved" | "rejected"; notes?: string; direct?: boolean;
+  applicationId: number; actorUserId: number; decision: "approved" | "rejected"; notes: string; minutesReference:string; round:number; assessedCategory:NonNullable<Application["irbCategory"]>; independent:true;
 }) {
   const dbi = await getDb();
   if (!dbi) throw new Error("Database not available");
@@ -568,28 +668,40 @@ export async function finalizeApplicationDecision(input: {
     if (!app) throw new TRPCError({ code: "NOT_FOUND" });
     const [actor] = await tx.select({ user: users, member: committeeMembers }).from(users)
       .innerJoin(committeeMembers, eq(committeeMembers.userId, users.id))
-      .where(and(eq(users.id, input.actorUserId), eq(committeeMembers.isActive, true), sql`${committeeMembers.appointedAt} IS NOT NULL`, sql`CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10`)).limit(1);
-    if (!actor || actor.user.role !== "admin" || actor.user.loginMethod === "digital_reviewer" || actor.user.openId.startsWith("digital-reviewer:") || actor.user.id === app.applicantId) {
-      throw new TRPCError({ code: "FORBIDDEN", message: "An independent, appointed human committee administrator must record the decision." });
+      .where(and(eq(users.id, input.actorUserId), eq(committeeMembers.isActive, true), sql`${committeeMembers.appointedAt} IS NOT NULL`, sql`CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10`)).limit(1).for("update");
+    if (!actor || (actor.user.role !== "admin" && !actor.member.isSenior) || actor.user.loginMethod === "deleted" || actor.user.loginMethod === "digital_reviewer" || actor.user.openId.startsWith("digital-reviewer:") || actor.user.id === app.applicantId) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "An independent, appointed senior committee member must record the decision." });
     }
     if (!["under_review", "pending_admin"].includes(app.status) || !app.submittedAt) throw new TRPCError({ code: "CONFLICT", message: "A decision can only be made on a submitted application awaiting human review." });
+    if (input.round!==app.submissionCount || input.assessedCategory!==app.irbCategory || !input.independent || input.minutesReference.trim().length<5 || input.notes.trim().length<20)
+      throw new TRPCError({code:"CONFLICT",message:"Check the review round, category and signed decision record."});
+    if (process.env.IRB_ISSUANCE_ENABLED !== "true") throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Certificate issuance is disabled pending institutional authority and qualified committee activation." });
     if (input.decision === "approved") {
-      if (process.env.IRB_ISSUANCE_ENABLED !== "true") throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Certificate issuance is disabled pending institutional authority and qualified committee activation." });
       const missing = listMissingRequirements(app);
       if (missing.length) throw new TRPCError({ code: "BAD_REQUEST", message: `Application requirements remain incomplete: ${missing.join(", ")}` });
-      const votes = await tx.select({ userId: users.id, status: reviewAssignments.status }).from(reviewAssignments)
+    }
+    const votes = await tx.select({ userId: users.id, status: reviewAssignments.status }).from(reviewAssignments)
         .innerJoin(committeeMembers, eq(committeeMembers.id, reviewAssignments.committeeMemberId))
         .innerJoin(users, eq(users.id, committeeMembers.userId))
         .where(and(eq(reviewAssignments.applicationId, app.id), eq(committeeMembers.isActive, true), sql`${committeeMembers.appointedAt} IS NOT NULL`, sql`CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10`, ne(users.id, app.applicantId), sql`COALESCE(${users.loginMethod}, '') NOT IN ('digital_reviewer', 'deleted')`, sql`${users.openId} NOT LIKE 'digital-reviewer:%'`));
-      const approvals = new Set(votes.filter(v => v.status === "approved").map(v => v.userId)).size;
-      const required = app.irbCategory === "full_board" ? 3 : 1;
-      if (approvals < required || votes.some(v => v.status === "rejected")) throw new TRPCError({ code: "PRECONDITION_FAILED", message: `At least ${required} independent human approval(s) and resolution of committee rejections are required.` });
+    const recommendations = (decision: "approved" | "rejected") =>
+      new Set(votes.filter(v => v.status === decision).map(v => v.userId)).size;
+    // These are minimum workflow controls. The chair/delegate still verifies
+    // the applicable committee quorum and minutes for this study and round.
+    const required = app.irbCategory === "full_board" ? 3 : 1;
+    const approvals = recommendations("approved");
+    const rejections = recommendations("rejected");
+    if (input.decision === "rejected" && (rejections < required || rejections <= approvals)) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: `At least ${required} independent rejection recommendation(s) and a majority are required.` });
+    }
+    if (input.decision === "approved" && (approvals < required || rejections > 0)) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: `At least ${required} independent human approval(s) and resolution of committee rejections are required.` });
     }
     const status = input.decision === "approved" ? "approved" : app.submissionCount >= 2 ? "permanently_rejected" : "rejected";
     const irbNumber = input.decision === "approved" ? `IRB-SA-${new Date().getUTCFullYear()}-${randomBytes(10).toString("hex").toUpperCase()}` : null;
     await tx.update(applications).set({ status, irbNumber, humanDecisionAt: new Date(), humanDecisionByUserId: input.actorUserId, adminNotes: input.notes || null, approvedAt: input.decision === "approved" ? new Date() : null, rejectionReason: input.decision === "rejected" ? input.notes || "Application rejected by the human committee" : null, certificateUrl: null }).where(eq(applications.id, app.id));
     await tx.update(reviewAssignments).set({ status: "expired" }).where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "pending")));
-    await tx.insert(auditLog).values({ applicationId: app.id, userId: input.actorUserId, action: input.decision === "approved" ? input.direct ? "admin_direct_approval" : "admin_approved" : "admin_rejected", details: `Human committee decision. ${input.notes || ""}${irbNumber ? ` IRB Number: ${irbNumber}` : ""}` });
+    await tx.insert(auditLog).values({ applicationId: app.id, userId: input.actorUserId, actorRole: auditActorRole(input.actorUserId), action: input.decision === "approved" ? "admin_approved" : "admin_rejected", details: `Independence and category confirmed. Record ${input.minutesReference}, round ${input.round}, ${input.assessedCategory}. ${input.notes}${irbNumber ? ` IRB Number: ${irbNumber}` : ""}` });
     const [updated] = await tx.select().from(applications).where(eq(applications.id, app.id));
     return updated;
   });
@@ -623,19 +735,35 @@ export async function generateIrbNumber(): Promise<string> {
   return `IRB-SA-${new Date().getUTCFullYear()}-${randomBytes(10).toString("hex").toUpperCase()}`;
 }
 
+// Raw legacy statuses remain visible in the case list. Decision totals require
+// a recorded independent signer, and approval numbers must be verifiable.
+const signed = sql`${applications.humanDecisionAt} IS NOT NULL
+  AND ${applications.humanDecisionByUserId} > 0
+  AND ${applications.humanDecisionByUserId} <> ${applications.applicantId}`;
+const approvalRecord = sql`${signed}
+  AND ${applications.approvedAt} IS NOT NULL
+  AND ${applications.irbNumber} REGEXP '^[A-Za-z0-9-]{6,64}$'`;
+export const reportedDecisions = {
+  approved: sql`${applications.status} = 'approved' AND ${approvalRecord} AND ${applications.retractedAt} IS NULL`,
+  rejected: sql`${applications.status} IN ('rejected','permanently_rejected') AND ${signed}`,
+  retracted: sql`${applications.status} = 'retracted' AND ${approvalRecord}
+    AND ${applications.retractedByUserId} > 0 AND ${applications.retractedByUserId} <> ${applications.applicantId}
+    AND ${applications.retractedAt} >= ${applications.approvedAt}`,
+};
+
 export async function getApplicationStats() {
   const database = await getDb();
   if (!database) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Statistics are temporarily unavailable." });
   const [row] = await database.select({
     total: count(),
-    approved: sql<number>`COALESCE(SUM(${applications.status} = 'approved' AND ${applications.humanDecisionAt} IS NOT NULL), 0)`,
-    rejected: sql<number>`COALESCE(SUM(${applications.status} IN ('rejected', 'permanently_rejected')), 0)`,
-    pending: sql<number>`COALESCE(SUM(${applications.status} NOT IN ('approved', 'rejected', 'permanently_rejected', 'draft', 'retracted', 'hidden')), 0)`,
-    retracted: sql<number>`COALESCE(SUM(${applications.status} = 'retracted'), 0)`,
+    approved: sql<number>`COALESCE(SUM(${reportedDecisions.approved}), 0)`,
+    rejected: sql<number>`COALESCE(SUM(${reportedDecisions.rejected}), 0)`,
+    pending: sql<number>`COALESCE(SUM(${applications.status} IN ('submitted','under_review','pending_admin') AND ${applications.submittedAt} IS NOT NULL), 0)`,
+    retracted: sql<number>`COALESCE(SUM(${reportedDecisions.retracted}), 0)`,
     submissions: sql<number>`COALESCE(SUM(${applications.submittedAt} IS NOT NULL), 0)`,
     chatbot: sql<number>`COALESCE(SUM(${applications.intakeChannel} = 'chatbot'), 0)`,
     traditional: sql<number>`COALESCE(SUM(${applications.intakeChannel} = 'traditional'), 0)`,
-    avgProcessingDays: sql<number | null>`AVG(CASE WHEN ${applications.status} = 'approved' AND ${applications.humanDecisionAt} IS NOT NULL AND ${applications.submittedAt} IS NOT NULL THEN TIMESTAMPDIFF(SECOND, ${applications.submittedAt}, ${applications.approvedAt}) / 86400.0 ELSE NULL END)`,
+    avgProcessingDays: sql<number | null>`AVG(CASE WHEN ${reportedDecisions.approved} AND ${applications.approvedAt} >= ${applications.submittedAt} THEN TIMESTAMPDIFF(SECOND, ${applications.submittedAt}, ${applications.approvedAt}) / 86400.0 ELSE NULL END)`,
   }).from(applications);
   return {
     total: Number(row.total), approved: Number(row.approved), rejected: Number(row.rejected), pending: Number(row.pending),
@@ -717,7 +845,7 @@ export async function addCommitteeMember(data: InsertCommitteeMember) {
 export async function getCommitteeMemberByUserId(userId: number) {
   const db = await getDb();
   if (!db) return undefined;
-  const result = await db.select().from(committeeMembers).where(eq(committeeMembers.userId, userId)).limit(1);
+  const result = await db.select().from(committeeMembers).where(eq(committeeMembers.userId, userId)).orderBy(desc(committeeMembers.isActive),desc(committeeMembers.id)).limit(1);
   return result.length > 0 ? result[0] : undefined;
 }
 
@@ -725,6 +853,28 @@ export async function getAllCommitteeMembers() {
   const db = await getDb();
   if (!db) return [];
   return db.select().from(committeeMembers).orderBy(desc(committeeMembers.createdAt));
+}
+
+/** Keep appointment evidence private, including in the administrator MCP tool. */
+export async function getAdminCommitteeList() {
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+  return db.select({
+    id: committeeMembers.id, userId: committeeMembers.userId,
+    userName: users.name, userEmail: users.email,
+    title: committeeMembers.title, specialization: committeeMembers.specialization,
+    institution: committeeMembers.institution, isActive: committeeMembers.isActive,
+    isSenior: committeeMembers.isSenior,
+    isQualified: sql<boolean>`${committeeMembers.isActive} = 1
+      AND ${committeeMembers.appointedAt} IS NOT NULL
+      AND CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10
+      AND COALESCE(${users.loginMethod}, '') NOT IN ('digital_reviewer', 'deleted')
+      AND ${users.openId} NOT LIKE 'digital-reviewer:%'`.mapWith(value => Number(value) === 1),
+    totalAssignments: committeeMembers.totalAssignments, totalResponses: committeeMembers.totalResponses,
+    totalApprovals: committeeMembers.totalApprovals, totalRejections: committeeMembers.totalRejections,
+    averageResponseTimeMs: committeeMembers.averageResponseTimeMs,
+  }).from(committeeMembers).leftJoin(users, eq(committeeMembers.userId, users.id))
+    .orderBy(desc(committeeMembers.createdAt), desc(committeeMembers.id));
 }
 
 export async function getActiveCommitteeMembers() {
@@ -742,10 +892,17 @@ export async function updateCommitteeMember(id: number, data: Partial<InsertComm
   await db.update(committeeMembers).set(data).where(eq(committeeMembers.id, id));
 }
 
-export async function removeCommitteeMember(id: number) {
+export async function removeCommitteeMember(id: number, actorId: number) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  await db.update(committeeMembers).set({ isActive: false }).where(eq(committeeMembers.id, id));
+  if (!db) throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
+  await db.transaction(async tx => {
+    const [result] = await tx.update(committeeMembers).set({isActive:false})
+      .where(and(eq(committeeMembers.id,id),eq(committeeMembers.isActive,true)));
+    if (result.affectedRows !== 1) throw new TRPCError({code:"CONFLICT", message:"Appointment is already inactive or unavailable."});
+    await tx.update(reviewAssignments).set({status:"expired"})
+      .where(and(eq(reviewAssignments.committeeMemberId,id),eq(reviewAssignments.status,"pending")));
+    await tx.insert(auditLog).values({userId:actorId,actorRole:"admin",action:"committee_member_removed",details:`Appointment #${id} deactivated`});
+  });
 }
 
 // ─── Review Assignment helpers ──────────────────────────────────────────────
@@ -803,8 +960,9 @@ export async function recordHumanReview(input: { reviewId: number; userId: numbe
     const rejections = new Set(votes.filter(v => v.status === "rejected").map(v => v.userId)).size;
     // Escalate consensus either way to the human decision authority. A vote
     // recorded after another transaction's final decision cannot reopen it.
-    if (approvals >= 3 || rejections >= 3) await tx.update(applications).set({ status: "pending_admin" }).where(eq(applications.id, app.id));
-    await tx.insert(auditLog).values({ applicationId: app.id, userId: input.userId, action: `review_${input.decision}`, details: input.comments || `Human committee reviewer ${input.decision} the application.` });
+    const threshold = app.irbCategory === "full_board" ? 3 : 1;
+    if (approvals >= threshold || rejections >= threshold) await tx.update(applications).set({ status: "pending_admin" }).where(eq(applications.id, app.id));
+    await tx.insert(auditLog).values({ applicationId: app.id, userId: input.userId, actorRole: auditActorRole(input.userId), action: `review_${input.decision}`, details: input.comments || `Human committee reviewer ${input.decision} the application.` });
     return { success: true, approvals, rejections, applicationId: app.id, applicantId: app.applicantId };
   });
 }
@@ -864,22 +1022,45 @@ export async function countRejectionsByApplication(applicationId: number): Promi
 
 // ─── Audit Log helpers ──────────────────────────────────────────────────────
 
-export async function addAuditLog(data: InsertAuditLogEntry) {
+/**
+ * The role is part of the audit event. Snapshot the highest current authority
+ * in the INSERT statement itself so later appointments can't rewrite history.
+ * A missing actor or an automated task remains unattributed.
+ */
+export function auditActorRole(userId?: number | null) {
+  if (userId == null) return null;
+  return sql`(
+    SELECT CASE
+      WHEN u.role = 'admin' THEN 'admin'
+      WHEN m.isSenior = 1 THEN 'senior'
+      WHEN m.id IS NOT NULL THEN 'committee'
+      ELSE 'user'
+    END
+    FROM users u LEFT JOIN committee_members m
+      ON m.userId = u.id AND m.isActive = 1 AND m.appointedAt IS NOT NULL
+      AND CHAR_LENGTH(TRIM(COALESCE(m.qualificationReference, ''))) >= 10
+    WHERE u.id = ${userId} AND COALESCE(u.loginMethod,'') NOT IN ('deleted','digital_reviewer')
+      AND u.openId NOT LIKE 'digital-reviewer:%'
+    ORDER BY m.isSenior DESC, m.id DESC LIMIT 1
+  )`;
+}
+
+export async function addAuditLog(data: Omit<InsertAuditLogEntry, "actorRole">) {
   const db = await getDb();
-  if (!db) return;
-  await db.insert(auditLog).values(data);
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Audit storage unavailable." });
+  await db.insert(auditLog).values({ ...data, actorRole: auditActorRole(data.userId) });
 }
 
 export async function getAuditLogByApplication(applicationId: number) {
   const db = await getDb();
-  if (!db) return [];
-  return db.select().from(auditLog).where(eq(auditLog.applicationId, applicationId)).orderBy(desc(auditLog.createdAt));
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Audit storage unavailable." });
+  return db.select().from(auditLog).where(eq(auditLog.applicationId, applicationId)).orderBy(desc(auditLog.createdAt), desc(auditLog.id));
 }
 
 export async function getFullAuditLog() {
   const db = await getDb();
-  if (!db) return [];
-  return db.select().from(auditLog).orderBy(desc(auditLog.createdAt)).limit(500);
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Audit storage unavailable." });
+  return db.select().from(auditLog).orderBy(desc(auditLog.createdAt), desc(auditLog.id)).limit(500);
 }
 
 // ─── File Upload helpers ───────────────────────────────────────────────────
@@ -951,14 +1132,14 @@ export async function getMonthlyAnalytics(months: number = 12) {
   const db = await getDb();
   if (!db) return [];
   const result = await db.execute(sql`
-    SELECT 
+    SELECT
       DATE_FORMAT(createdAt, '%Y-%m') as month,
       COUNT(*) as total,
-      SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) as approved,
-      SUM(CASE WHEN status IN ('rejected', 'permanently_rejected') THEN 1 ELSE 0 END) as rejected,
-      SUM(CASE WHEN status IN ('under_review', 'pending_admin', 'submitted') THEN 1 ELSE 0 END) as pending,
-      AVG(CASE WHEN approvedAt IS NOT NULL AND submittedAt IS NOT NULL 
-        THEN TIMESTAMPDIFF(HOUR, submittedAt, approvedAt) ELSE NULL END) as avgReviewHours
+      SUM(CASE WHEN ${reportedDecisions.approved} THEN 1 ELSE 0 END) as approved,
+      SUM(CASE WHEN ${reportedDecisions.rejected} THEN 1 ELSE 0 END) as rejected,
+      SUM(CASE WHEN status IN ('under_review', 'pending_admin', 'submitted') AND submittedAt IS NOT NULL THEN 1 ELSE 0 END) as pending,
+      AVG(CASE WHEN ${reportedDecisions.approved} AND approvedAt >= submittedAt
+        THEN TIMESTAMPDIFF(SECOND, submittedAt, approvedAt)/3600 ELSE NULL END) as avgReviewHours
     FROM applications
     WHERE createdAt >= DATE_SUB(NOW(), INTERVAL ${months} MONTH)
     GROUP BY DATE_FORMAT(createdAt, '%Y-%m')
@@ -980,20 +1161,20 @@ const PERIOD_SQL: Record<AnalyticsGranularity, { bucket: string; interval: strin
 export async function getPeriodAnalytics(granularity: AnalyticsGranularity = "month") {
   const spec = PERIOD_SQL[granularity] ?? PERIOD_SQL.month;
   const db = await getDb();
-  if (!db) return [];
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
   const result = await db.execute(sql`
     SELECT
       ${sql.raw(spec.bucket)} as period,
       COUNT(*) as total,
-      SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) as approved,
-      SUM(CASE WHEN status IN ('rejected', 'permanently_rejected') THEN 1 ELSE 0 END) as rejected,
-      SUM(CASE WHEN status = 'retracted' THEN 1 ELSE 0 END) as retracted,
-      SUM(CASE WHEN status IN ('under_review', 'pending_admin', 'submitted') THEN 1 ELSE 0 END) as pending,
+      SUM(CASE WHEN ${reportedDecisions.approved} THEN 1 ELSE 0 END) as approved,
+      SUM(CASE WHEN ${reportedDecisions.rejected} THEN 1 ELSE 0 END) as rejected,
+      SUM(CASE WHEN ${reportedDecisions.retracted} THEN 1 ELSE 0 END) as retracted,
+      SUM(CASE WHEN status IN ('under_review', 'pending_admin', 'submitted') AND submittedAt IS NOT NULL THEN 1 ELSE 0 END) as pending,
       SUM(CASE WHEN submittedAt IS NOT NULL THEN 1 ELSE 0 END) as submissions,
       SUM(CASE WHEN intakeChannel = 'chatbot' THEN 1 ELSE 0 END) as chatbot,
       SUM(CASE WHEN intakeChannel = 'traditional' OR intakeChannel IS NULL THEN 1 ELSE 0 END) as traditional,
-      AVG(CASE WHEN approvedAt IS NOT NULL AND submittedAt IS NOT NULL
-        THEN TIMESTAMPDIFF(HOUR, submittedAt, approvedAt) ELSE NULL END) as avgReviewHours
+      AVG(CASE WHEN ${reportedDecisions.approved} AND approvedAt >= submittedAt
+        THEN TIMESTAMPDIFF(SECOND, submittedAt, approvedAt)/3600 ELSE NULL END) as avgReviewHours
     FROM applications
     WHERE createdAt >= DATE_SUB(NOW(), ${sql.raw(spec.interval)})
     GROUP BY period
@@ -1067,12 +1248,6 @@ export async function searchUsersByEmail(query: string) {
   return rows.map(withoutPassword);
 }
 
-export async function updateUserRole(userId: number, role: "user" | "admin") {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  await db.update(users).set({ role }).where(eq(users.id, userId));
-}
-
 export async function getUserCount() {
   const db = await getDb();
   if (!db) return 0;
@@ -1140,7 +1315,7 @@ export async function searchPublicRegistry(input: RegistrySearchInput) {
   const pageSize = Math.min(50, Math.max(1, input.pageSize ?? 20));
   const offset = (page - 1) * pageSize;
 
-  const conds: any[] = [eq(applications.status, "approved"), sql`${applications.humanDecisionAt} IS NOT NULL`, sql`${applications.humanDecisionByUserId} IS NOT NULL`];
+  const conds: any[] = [eq(applications.status, "approved"), ne(applications.humanDecisionByUserId, applications.applicantId), sql`${applications.irbNumber} IS NOT NULL`, sql`${applications.approvedAt} IS NOT NULL`, sql`${applications.humanDecisionAt} IS NOT NULL`, sql`${applications.humanDecisionByUserId} IS NOT NULL`];
   if (input.researchType) {
     conds.push(eq(applications.researchType, input.researchType as any));
   }
@@ -1175,7 +1350,7 @@ export async function searchPublicRegistry(input: RegistrySearchInput) {
       researchType: applications.researchType,
       irbCategory: applications.irbCategory,
       approvedAt: applications.approvedAt,
-      hasCertificate: sql<boolean>`${applications.certificateUrl} IS NOT NULL`,
+      hasCertificate: sql<boolean>`${applications.irbNumber} IS NOT NULL`,
     })
     .from(applications)
     .where(whereClause)
@@ -1223,8 +1398,24 @@ export async function getRegistryStats() {
 export async function createAdverseEvent(data: InsertAdverseEvent) {
   const dbi = await getDb();
   if (!dbi) throw new Error("Database not available");
-  const r = await dbi.insert(adverseEvents).values(data);
-  return r[0].insertId;
+  return dbi.transaction(async tx => {
+    const [result] = await tx.insert(adverseEvents).values(data);
+    await tx.insert(auditLog).values({
+      applicationId: data.applicationId, userId: data.reportedByUserId,
+      actorRole: auditActorRole(data.reportedByUserId), action: "adverse_event_reported",
+      details: `AE #${result.insertId} · ${data.severity} · ${data.status ?? "reported"}`,
+    });
+    if (data.status === "escalated" && BOOT_OWNER_OPEN_ID) {
+      const [owner] = await tx.select({ id: users.id, openId: users.openId }).from(users)
+        .where(and(eq(users.openId, BOOT_OWNER_OPEN_ID), eq(users.role, "admin"))).limit(1);
+      if (owner?.openId === BOOT_OWNER_OPEN_ID) await tx.insert(notifications).values({
+        userId: owner.id, applicationId: data.applicationId, type: "general",
+        title: "Safety review required | مراجعة سلامة عاجلة",
+        message: "An escalated event needs attention in Audit & safety. يوجد حدث مصعّد يستدعي المتابعة في التدقيق والسلامة.",
+      });
+    }
+    return result.insertId;
+  });
 }
 
 export async function getAdverseEventsByApplication(applicationId: number) {
@@ -1235,16 +1426,28 @@ export async function getAdverseEventsByApplication(applicationId: number) {
     .orderBy(desc(adverseEvents.occurredAt));
 }
 
-export async function getAllAdverseEvents() {
+type SafetyQuery = { before?: number; openOnly?: boolean };
+export async function getAllAdverseEvents({ before, openOnly }: SafetyQuery = {}) {
   const dbi = await getDb();
-  if (!dbi) return [];
-  return dbi.select().from(adverseEvents).orderBy(desc(adverseEvents.createdAt)).limit(500);
+  if (!dbi) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+  return dbi.select().from(adverseEvents).where(and(
+    openOnly ? ne(adverseEvents.status, "closed") : undefined,
+    before ? lt(adverseEvents.id, before) : undefined,
+  )).orderBy(desc(adverseEvents.id)).limit(26);
 }
 
-export async function updateAdverseEvent(id: number, data: Partial<InsertAdverseEvent>) {
+export async function updateAdverseEvent(id: number, userId: number, data: Pick<InsertAdverseEvent, "status" | "adminNotes">) {
   const dbi = await getDb();
   if (!dbi) throw new Error("Database not available");
-  await dbi.update(adverseEvents).set(data).where(eq(adverseEvents.id, id));
+  return dbi.transaction(async tx => {
+    const [event] = await tx.select().from(adverseEvents).where(eq(adverseEvents.id, id)).for("update");
+    if (!event) throw new TRPCError({ code: "NOT_FOUND" });
+    await tx.update(adverseEvents).set(data).where(eq(adverseEvents.id, id));
+    await tx.insert(auditLog).values({
+      userId, actorRole: auditActorRole(userId), applicationId: event.applicationId,
+      action: "ae_admin_update", details: `AE #${id} · ${event.status} → ${data.status ?? "notes only"}`,
+    });
+  });
 }
 
 // ─── Amendments ──────────────────────────────────────────────────────────
@@ -1252,8 +1455,15 @@ export async function updateAdverseEvent(id: number, data: Partial<InsertAdverse
 export async function createAmendment(data: InsertAmendment) {
   const dbi = await getDb();
   if (!dbi) throw new Error("Database not available");
-  const r = await dbi.insert(amendments).values(data);
-  return r[0].insertId;
+  return dbi.transaction(async tx => {
+    const [result] = await tx.insert(amendments).values(data);
+    await tx.insert(auditLog).values({
+      applicationId: data.applicationId, userId: data.requestedByUserId,
+      actorRole: auditActorRole(data.requestedByUserId), action: "amendment_submitted",
+      details: `Amendment #${result.insertId} · ${data.type ?? "minor"}`,
+    });
+    return result.insertId;
+  });
 }
 
 export async function getAmendmentsByApplication(applicationId: number) {
@@ -1264,10 +1474,13 @@ export async function getAmendmentsByApplication(applicationId: number) {
     .orderBy(desc(amendments.createdAt));
 }
 
-export async function getAllAmendments() {
+export async function getAllAmendments({ before, openOnly }: SafetyQuery = {}) {
   const dbi = await getDb();
-  if (!dbi) return [];
-  return dbi.select().from(amendments).orderBy(desc(amendments.createdAt)).limit(500);
+  if (!dbi) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+  return dbi.select().from(amendments).where(and(
+    openOnly ? inArray(amendments.status, ["submitted", "under_review"]) : undefined,
+    before ? lt(amendments.id, before) : undefined,
+  )).orderBy(desc(amendments.id)).limit(26);
 }
 
 export async function updateAmendment(id: number, data: Partial<InsertAmendment>) {
@@ -1285,11 +1498,11 @@ export async function decideAmendment(input: { id: number; actorUserId: number; 
     if (!["submitted", "under_review"].includes(amendment.status)) throw new TRPCError({ code: "CONFLICT", message: "This amendment has already been decided." });
     const [app] = await tx.select().from(applications).where(eq(applications.id, amendment.applicationId)).for("update");
     const [actor] = await tx.select({ user: users, member: committeeMembers }).from(users).innerJoin(committeeMembers, eq(committeeMembers.userId, users.id)).where(and(eq(users.id, input.actorUserId), eq(committeeMembers.isActive, true))).limit(1);
-    if (!app || !actor || actor.user.role !== "admin" || !actor.member.appointedAt || !actor.member.qualificationReference || actor.user.loginMethod === "digital_reviewer" || actor.user.id === app.applicantId || actor.user.id === amendment.requestedByUserId) throw new TRPCError({ code: "FORBIDDEN", message: "An independent appointed human committee administrator must decide the amendment." });
+    if (!app || !actor || actor.user.role !== "admin" || !actor.member.appointedAt || (actor.member.qualificationReference?.trim().length ?? 0) < 10 || ["deleted", "digital_reviewer"].includes(actor.user.loginMethod ?? "") || actor.user.openId.startsWith("digital-reviewer:") || actor.user.id === app.applicantId || actor.user.id === amendment.requestedByUserId) throw new TRPCError({ code: "FORBIDDEN", message: "An independent appointed human committee administrator must decide the amendment." });
     if (!["under_review", "pending_admin", "approved"].includes(app.status)) throw new TRPCError({ code: "CONFLICT", message: "Parent application is not active." });
-    if (input.decision === "approved" && (process.env.IRB_ISSUANCE_ENABLED !== "true" || (app.status === "approved" && !app.humanDecisionAt))) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Institutional authority and a verified parent approval are required." });
+    if (process.env.IRB_ISSUANCE_ENABLED !== "true" || (app.status === "approved" && (!app.humanDecisionAt || !app.humanDecisionByUserId))) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Institutional authority and an active study with a verified decision record are required." });
     await tx.update(amendments).set({ status: input.decision, adminNotes: input.adminNotes || null, decidedAt: new Date() }).where(eq(amendments.id, input.id));
-    await tx.insert(auditLog).values({ applicationId: app.id, userId: input.actorUserId, action: "amendment_decided", details: `Human committee decision on amendment #${input.id}: ${input.decision}. ${input.adminNotes || ""}` });
+    await tx.insert(auditLog).values({ applicationId: app.id, userId: input.actorUserId, actorRole: auditActorRole(input.actorUserId), action: "amendment_decided", details: `Human committee decision on amendment #${input.id}: ${input.decision}. ${input.adminNotes || ""}` });
   });
 }
 
@@ -1306,7 +1519,7 @@ export async function enqueueContinuingReviewReminder(applicationId: number, act
     anniversary.setUTCFullYear(anniversary.getUTCFullYear() + 1);
     if (anniversary.getTime() - Date.now() > daysAhead * 86_400_000) return false;
     await tx.insert(notifications).values({ userId: app.applicantId, applicationId, type: "general", title: "Annual continuing review reminder", message: `The annual review anniversary of ${app.irbNumber || `application #${app.id}`} is approaching or overdue. Contact the responsible committee about its continuing-review requirements and approval conditions.` });
-    await tx.insert(auditLog).values({ applicationId, userId: actorUserId, action: "continuing_review_reminder_sent", details: `Annual anniversary ${anniversary.toISOString()}; ${daysAhead}-day reminder window. This reminder is not a renewal decision.` });
+    await tx.insert(auditLog).values({ applicationId, userId: actorUserId, actorRole: auditActorRole(actorUserId), action: "continuing_review_reminder_sent", details: `Annual anniversary ${anniversary.toISOString()}; ${daysAhead}-day reminder window. This reminder is not a renewal decision.` });
     return true;
   });
 }
@@ -1445,8 +1658,6 @@ export async function ingestAnalyticsEvent(input: {
   path: string;
   eventType: "pageview" | "heartbeat" | "leave";
   dwellMs: number;
-  userId?: number | null;
-  ipHash?: string | null;
   country?: string | null;
   region?: string | null;
   city?: string | null;
@@ -1458,36 +1669,35 @@ export async function ingestAnalyticsEvent(input: {
   const dwell = Math.max(0, Math.min(input.dwellMs || 0, 120_000));
   const pageInc = input.eventType === "pageview" ? 1 : 0;
 
-  await dbi.insert(analyticsSessions).values({
-    sessionId: input.sessionId,
-    userId: input.userId ?? null,
-    ipHash: input.ipHash ?? null,
-    country: input.country ?? null,
-    region: input.region ?? null,
-    city: input.city ?? null,
-    uaClass: input.uaClass ?? null,
-    startedAt: now,
-    lastSeenAt: now,
-    pageviews: pageInc,
-    dwellMs: dwell,
-  }).onDuplicateKeyUpdate({
-    set: {
+  await dbi.transaction(async tx => {
+    await tx.insert(analyticsSessions).values({
+      sessionId: input.sessionId,
+      country: input.country ?? null,
+      region: input.region ?? null,
+      city: input.city ?? null,
+      uaClass: input.uaClass ?? null,
+      startedAt: now,
       lastSeenAt: now,
-      pageviews: sql`${analyticsSessions.pageviews} + ${pageInc}`,
-      dwellMs: sql`${analyticsSessions.dwellMs} + ${dwell}`,
-      ...(input.userId != null ? { userId: input.userId } : {}),
-      ...(input.country ? { country: input.country } : {}),
-      ...(input.region ? { region: input.region } : {}),
-      ...(input.city ? { city: input.city } : {}),
-    },
-  });
+      pageviews: pageInc,
+      dwellMs: dwell,
+    }).onDuplicateKeyUpdate({
+      set: {
+        lastSeenAt: now,
+        pageviews: sql`${analyticsSessions.pageviews} + ${pageInc}`,
+        dwellMs: sql`${analyticsSessions.dwellMs} + ${dwell}`,
+        ...(input.country ? { country: input.country } : {}),
+        ...(input.region ? { region: input.region } : {}),
+        ...(input.city ? { city: input.city } : {}),
+      },
+    });
 
-  await dbi.insert(analyticsEvents).values({
-    sessionId: input.sessionId,
-    path: input.path,
-    eventType: input.eventType,
-    dwellMs: dwell,
-    createdAt: now,
+    await tx.insert(analyticsEvents).values({
+      sessionId: input.sessionId,
+      path: input.path,
+      eventType: input.eventType,
+      dwellMs: dwell,
+      createdAt: now,
+    });
   });
 
   return { ok: true as const };

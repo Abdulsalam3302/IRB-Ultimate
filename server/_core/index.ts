@@ -13,13 +13,15 @@ import { registerPasswordResetRoutes } from "./passwordReset";
 import { registerEmailRoutes } from "../email/routes";
 import { startEmailOutboxWorker } from "../email/outbox";
 import { registerNativeAuthRoutes } from "./nativeAuth";
+import { registerNativeStaffTotp } from "./nativeStaffTotp";
 import { registerAuthRedirectRoutes } from "./authRedirects";
 import { registerSecurity, registerApiGuards, registerErrorHandler, createUploadAdmission, isUploadRequestPath, normalizeApiPath } from "./security";
 import { registerExportRoutes } from "./exportRoutes";
-import { appRouter } from "../routers";
+import { appRouter, loadApplicationForViewer } from "../routers";
+import { TRPCError } from "@trpc/server";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
-import { UPLOADS_DIR_PATH } from "../storage";
+import { UPLOADS_DIR_PATH, resolveStorageProvider } from "../storage";
 import { APP_VERSION } from "@shared/const";
 import { sdk } from "./sdk";
 import { registerIrbAgentRoutes, registerMcpJsonRpc } from "../agent/irbApiRoutes";
@@ -29,6 +31,7 @@ import { ensureDefaultCommittee } from "../services/committeeAutoEnroll";
 import * as db from "../db";
 import * as fsSync from "node:fs";
 import { pingDatabase, verifyDatabaseReadiness } from "./readiness";
+import { createUploadReadiness, sendUploadReadiness, UPLOAD_READINESS_PATH } from "./uploadReadiness";
 import { assertStaffMfa } from "./staffAuth";
 import { attachRemoteScanner } from "../services/remoteScanner";
 import { startStorageDeletionWorker } from "../services/storageDeletion";
@@ -53,6 +56,7 @@ async function findAvailablePort(startPort: number = 3000): Promise<number> {
   throw new Error(`No available port found starting from ${startPort}`);
 }
 
+import { assignDirectoryNumbers } from "../services/governance";
 import { runMigrations } from "../migrate";
 
 /**
@@ -91,6 +95,10 @@ async function startServer() {
   const startWorkers = () => {
     if (workersStarted) return;
     workersStarted = true;
+    // Backfill existing accounts in small, serialized batches without blocking readiness.
+    void (async () => {
+      while (await assignDirectoryNumbers() === 300) await new Promise(resolve => setTimeout(resolve, 50));
+    })().catch(err => console.error("[directory] Account numbering incomplete",safeLogError(err)));
     stops.push(startEmailOutboxWorker(), startSubmissionScreeningWorker(), startStorageDeletionWorker(), startReviewSlaWorker());
     startCertificateBackupScheduler();
     void ensureDefaultCommittee()
@@ -133,6 +141,7 @@ async function startServer() {
   registerSecurity(app, { beforeRateLimit: (req, res, next) => {
     const path = normalizeApiPath(req.path);
     if (databaseGate.ready || path === "/api/health" || path === "/api/ready") return next();
+    if (path === UPLOAD_READINESS_PATH) return sendUploadReadiness(res, false);
     if (!(path.startsWith("/api/") || path.toLowerCase().startsWith("/uploads/"))) return next();
     res.setHeader("Retry-After", "60");
     res.setHeader("Cache-Control", "no-store");
@@ -146,6 +155,7 @@ async function startServer() {
   // Signed email webhooks and unsubscribe links need their raw/urlencoded bodies, so they
   // mount before the JSON parsers but after security headers, the maintenance gate and
   // the shared rate limiter.
+  app.get(UPLOAD_READINESS_PATH, createUploadReadiness());
   registerEmailRoutes(app);
   app.use(createUploadAdmission(req => sdk.authenticateRequest(req)));
   // Body parser sizing — the 21 MB cap covers a 15 MB upload + base64 +
@@ -180,7 +190,7 @@ async function startServer() {
         process.env.RENDER_GIT_COMMIT ||
         process.env.RAILWAY_GIT_COMMIT_SHA ||
         "dev",
-      host: process.env.RENDER ? "render" : process.env.RAILWAY_ENVIRONMENT ? "railway" : "local",
+      host: process.env.IRB_HOST === "vps" ? "vps" : process.env.RENDER ? "render" : process.env.RAILWAY_ENVIRONMENT ? "railway" : "local",
       features: {
         chatApplicationSendMessage: procedurePaths.includes("chatApplication.sendMessage"),
         applicationSendChatMessage: procedurePaths.includes("application.sendChatMessage"),
@@ -240,16 +250,20 @@ async function startServer() {
   const apiNotFound = (req: Request, res: Response) => {
     res.status(404).json({ error: "not found", path: req.path });
   };
-  // Local-disk uploads — only mounted when no Forge / S3 driver is
-  // configured. Files persist under <project>/uploads/ and are served
-  // here so the SPA can render <a href="/uploads/...">.
-  //
+  // The app also has private object stores and a local certificate cache.
+  // Only mount the local file handler when the selected provider permits it.
+  let localUploads = false;
+  try {
+    localUploads = resolveStorageProvider() === "local";
+  } catch {
+    console.warn("[Storage] Private uploads are unavailable.");
+  }
   // SECURITY: every /uploads/<userId>/... request must be authenticated.
   // We refuse to serve HTML/SVG and force Content-Disposition: attachment
   // so a stored file can never be rendered as active content on the SPA
   // origin. Without this, any logged-in user could upload `evil.html` and
   // get a same-origin XSS surface.
-  if (!process.env.BUILT_IN_FORGE_API_URL && !process.env.S3_BUCKET) {
+  if (localUploads) {
     if (!fsSync.existsSync(UPLOADS_DIR_PATH)) {
       fsSync.mkdirSync(UPLOADS_DIR_PATH, { recursive: true });
     }
@@ -288,19 +302,7 @@ async function startServer() {
           if (!fileRow || !fileRow.applicationId) {
             res.status(403).type("text/plain").send("forbidden"); return;
           }
-          const application = await db.getApplicationById(fileRow.applicationId);
-          if (!application) {
-            res.status(404).type("text/plain").send("not found"); return;
-          }
-          if (application.applicantId !== user.id) {
-            assertStaffMfa(user);
-            const member = await db.getCommitteeMemberByUserId(user.id);
-            const reviews = member ? await db.getReviewsByApplication(application.id) : [];
-            const isAssignedReviewer = member?.isActive && member.appointedAt && member.qualificationReference && reviews.some(r => r.committeeMemberId === member.id && r.expiresAt && new Date(r.expiresAt).getTime() > Date.now());
-            if (!isAssignedReviewer) {
-              res.status(403).type("text/plain").send("forbidden"); return;
-            }
-          }
+          await loadApplicationForViewer({ user }, fileRow.applicationId);
         }
         // Force download semantics on every served file.
         res.setHeader("Content-Disposition", "attachment");
@@ -309,6 +311,9 @@ async function startServer() {
         res.setHeader("Cache-Control", "private, no-store");
         next();
       } catch (err) {
+        if (err instanceof TRPCError && (err.code === "FORBIDDEN" || err.code === "NOT_FOUND")) {
+          res.status(403).type("text/plain").send("forbidden"); return;
+        }
         console.error("[Uploads] authz failure:", safeLogError(err));
         if (!res.headersSent) res.status(500).type("text/plain").send("server error");
       }
@@ -321,6 +326,11 @@ async function startServer() {
       // Cache header is set in middleware above; keep static defaults short.
       maxAge: 0,
     }));
+  } else {
+    app.use("/uploads", (_req, res) => {
+      res.setHeader("Cache-Control", "private, no-store");
+      res.sendStatus(404);
+    });
   }
   // OAuth callback under /api/oauth/callback
   registerOAuthRoutes(app);
@@ -329,6 +339,7 @@ async function startServer() {
   // session cookie as every other auth path, so the rest of the app is
   // provider-agnostic.
   registerNativeAuthRoutes(app);
+  registerNativeStaffTotp(app);
   registerPasswordResetRoutes(app);
   registerDevLoginRoutes(app);
   // Application export (HTML for printing, ZIP for inspectors). Streamed

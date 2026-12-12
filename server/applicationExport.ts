@@ -1,26 +1,33 @@
 // Application export — renders the full IRB application (Stage 1 +
-// Stage 2 + authors + audit log + AI scores) as a printable HTML
+// Stage 2 + authors + authorized audit log) as a printable HTML
 // document. The applicant downloads this and includes it as an
 // attachment to a grant proposal or institutional submission.
 //
-// Inspector ZIP — bundles the printable HTML + the certificate (when
-// approved) + the audit log (CSV) + a manifest with SHA-256 hashes
+// Inspector ZIP — bundles printable HTML, the available decision record,
+// the audit log (CSV) and a manifest with SHA-256 hashes
 // into a single ZIP. Used for NCBE inspections.
 
 import archiver from "archiver";
 import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
 import type { Application } from "../drizzle/schema";
+import { hasDecisionProvenance, isCertificateEligibleStatus, renderCertificateHtml } from "./certificateV2";
+import { documentText } from "./_core/documentText";
 
 function escapeHtml(s: string | null | undefined): string {
-  return String(s ?? "")
+  return documentText(s)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
 
-function row(label: string, value: any, opts: { wide?: boolean } = {}): string {
+export function verifiedNumber(app: Application): string | null {
+  return (app.status === "approved" || app.status === "retracted") && hasDecisionProvenance(app)
+    ? app.irbNumber : null;
+}
+
+function row(label: string, value: unknown, opts: { wide?: boolean } = {}): string {
   const v = value === null || value === undefined || value === "" ? "—" : escapeHtml(String(value));
   return `<tr${opts.wide ? ' class="wide"' : ""}>
     <td class="lab">${escapeHtml(label)}</td>
@@ -31,19 +38,20 @@ function row(label: string, value: any, opts: { wide?: boolean } = {}): string {
 interface ExportData {
   app: Application;
   authors: Array<{ name: string; email: string; institution?: string | null; department?: string | null; country?: string | null }>;
-  audit: Array<{ action: string; details: string | null; createdAt: Date }>;
+  audit: Array<{ action: string; details: string | null; createdAt: Date; actorRole?: string | null; userId?: number | null }> | null;
   applicantName?: string | null;
   applicantEmail?: string | null;
 }
 
 export function renderApplicationHtml(data: ExportData): string {
   const { app, authors, audit, applicantName, applicantEmail } = data;
-  const stage1Score = app.stage1AiScore ?? null;
-  const stage2Score = app.stage2AiScore ?? null;
-  const status = String(app.status || "—");
+  const unverified = isCertificateEligibleStatus(app.status) && !hasDecisionProvenance(app);
+  const number = verifiedNumber(app);
+  const status = unverified ? "Independent committee verification required" : String(app.status || "—");
   const created = app.createdAt ? new Date(app.createdAt).toLocaleString("en-US") : "—";
   const submitted = app.submittedAt ? new Date(app.submittedAt).toLocaleString("en-US") : "—";
-  const approved = app.approvedAt ? new Date(app.approvedAt).toLocaleString("en-US") : "—";
+  const approved = !unverified && app.approvedAt && ["approved", "retracted"].includes(app.status)
+    ? new Date(app.approvedAt).toLocaleString("en-US") : "—";
 
   const authorRows = authors.length === 0
     ? `<tr><td colspan="2" class="empty">No co-authors registered.</td></tr>`
@@ -58,14 +66,14 @@ export function renderApplicationHtml(data: ExportData): string {
         )
         .join("");
 
-  const auditRows = audit.length === 0
+  const auditRows = !audit?.length
     ? `<tr><td colspan="3" class="empty">No audit entries.</td></tr>`
     : audit
         .slice(0, 100)
         .map(
           a => `<tr>
             <td class="dim">${escapeHtml(new Date(a.createdAt).toLocaleString("en-US"))}</td>
-            <td><strong>${escapeHtml(a.action)}</strong></td>
+            <td><strong>${escapeHtml(a.action)}</strong><br>${escapeHtml(a.actorRole ?? "Unattributed")} ${a.userId == null ? "" : "#" + escapeHtml(String(a.userId))}</td>
             <td class="val">${escapeHtml(a.details || "")}</td>
           </tr>`
         )
@@ -75,7 +83,7 @@ export function renderApplicationHtml(data: ExportData): string {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>IRB Application ${escapeHtml(app.irbNumber || `#${app.id}`)}</title>
+<title>IRB Application ${escapeHtml(number || `#${app.id}`)}</title>
 <style>
   @page { size: A4; margin: 18mm 14mm; }
   body { font: 11pt/1.45 -apple-system, "Segoe UI", system-ui, sans-serif; color: #111; max-width: 760px; margin: 0 auto; }
@@ -89,20 +97,13 @@ export function renderApplicationHtml(data: ExportData): string {
   table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 10pt; }
   table.audit td { padding: 4px 6px; border-bottom: 1px solid #f3f4f6; vertical-align: top; }
   td.lab { width: 32%; padding: 6px 8px 6px 0; color: #4b5563; vertical-align: top; }
-  td.val { padding: 6px 0; vertical-align: top; }
+  td.val { padding: 6px 0; vertical-align: top; overflow-wrap: anywhere; unicode-bidi: plaintext; }
   td.dim { color: #6b7280; font-size: 9pt; white-space: nowrap; }
   td.empty { color: #9ca3af; padding: 8px 0; font-style: italic; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 9pt; font-weight: 600; }
   .badge.ok { background: #d1fae5; color: #065f46; }
   .badge.warn { background: #fef3c7; color: #92400e; }
   .badge.bad { background: #fee2e2; color: #991b1b; }
-  .scores { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0 16px; }
-  .score-card { border: 1px solid #d1d5db; border-radius: 8px; padding: 10px 14px; }
-  .score-card .label { font-size: 9pt; color: #6b7280; text-transform: uppercase; letter-spacing: 0.5px; }
-  .score-card .num { font-size: 22pt; font-weight: 700; line-height: 1; margin-top: 4px; }
-  .num.ok { color: #059669; }
-  .num.warn { color: #d97706; }
-  .num.bad { color: #dc2626; }
   footer { margin-top: 24px; padding-top: 10px; border-top: 1px solid #e5e7eb; font-size: 9pt; color: #6b7280; text-align: center; }
 </style>
 </head>
@@ -113,7 +114,7 @@ export function renderApplicationHtml(data: ExportData): string {
 </header>
 
 <div class="meta">
-  <div><b>IRB Number:</b> ${escapeHtml(app.irbNumber || "(pending)")}</div>
+  <div><b>IRB Number:</b> ${escapeHtml(number || "—")}</div>
   <div><b>Status:</b> <span class="badge ${status === "approved" ? "ok" : status.includes("reject") ? "bad" : "warn"}">${escapeHtml(status.replace(/_/g, " "))}</span></div>
   <div><b>Application ID:</b> #${app.id}</div>
   <div><b>Submission #:</b> ${app.submissionCount}</div>
@@ -122,19 +123,6 @@ export function renderApplicationHtml(data: ExportData): string {
   <div><b>Approved:</b> ${escapeHtml(approved)}</div>
   <div><b>Applicant:</b> ${escapeHtml(applicantName || "—")} ${applicantEmail ? `&lt;${escapeHtml(applicantEmail)}&gt;` : ""}</div>
 </div>
-
-${stage1Score !== null || stage2Score !== null ? `
-<div class="scores">
-  <div class="score-card">
-    <div class="label">AI Compliance — Stage 1 (Gateway)</div>
-    <div class="num ${stage1Score == null ? "" : stage1Score >= 80 ? "ok" : stage1Score >= 60 ? "warn" : "bad"}">${stage1Score ?? "—"}<span style="font-size:14pt;color:#6b7280">/100</span></div>
-  </div>
-  <div class="score-card">
-    <div class="label">AI Ethics — Stage 2 (Detailed)</div>
-    <div class="num ${stage2Score == null ? "" : stage2Score >= 80 ? "ok" : stage2Score >= 60 ? "warn" : "bad"}">${stage2Score ?? "—"}<span style="font-size:14pt;color:#6b7280">/100</span></div>
-  </div>
-</div>
-` : ""}
 
 <h2>Stage 1 — Classification &amp; Investigators</h2>
 <table>
@@ -147,6 +135,8 @@ ${stage1Score !== null || stage2Score !== null ? `
   ${row("Department", app.piDepartment)}
   ${row("Funding Source", app.fundingSource)}
   ${row("Estimated Duration", app.estimatedDuration)}
+  ${app.clinicalTrialDetails ? row("Clinical Trial Details", app.clinicalTrialDetails) : ""}
+  ${app.retrospectiveDataSource ? row("Retrospective Data Source", app.retrospectiveDataSource) : ""}
 </table>
 
 <h2>Co-Investigators &amp; Authors</h2>
@@ -168,18 +158,17 @@ ${stage1Score !== null || stage2Score !== null ? `
   ${row("Conflict of Interest", app.conflictOfInterest, { wide: true })}
 </table>
 
-<h2>Audit Trail (most recent 100 events)</h2>
+${audit ? `<h2>Audit Trail (most recent 100 events)</h2>
 <table class="audit">
   <thead>
     <tr><th align="left">Timestamp</th><th align="left">Action</th><th align="left">Details</th></tr>
   </thead>
   <tbody>${auditRows}</tbody>
-</table>
+</table>` : ""}
 
 <footer>
   Generated ${escapeHtml(new Date().toLocaleString("en-US"))} by IRB Saudi Arabia ·
-  Verify any IRB number at the platform's public registry · Document is human-readable;
-  print to PDF via your browser for an archival copy.
+  This application summary confers no ethics approval. Verify current standing in the registry and the authorized committee record.
 </footer>
 </body>
 </html>`;
@@ -190,18 +179,41 @@ ${stage1Score !== null || stage2Score !== null ? `
  * stream straight to the HTTP response without buffering the whole
  * archive in memory.
  */
-export function buildInspectorZip(data: ExportData): { stream: PassThrough; filename: string } {
+export function buildInspectorZip(data: ExportData & { audit: NonNullable<ExportData["audit"]> }): { stream: PassThrough; filename: string } {
   const html = renderApplicationHtml(data);
   // Spreadsheet applications execute formula-like CSV cells, even when quoted.
   const csvCell = (value: string) => `"${(/^[\s]*[=+@\-\t\r]/.test(value) ? "'" + value : value).replace(/"/g, '\"\"')}"`;
   const auditCsv = [
-    "timestamp,action,details",
+    "timestamp,action,details,actor_role,internal_user_id",
     ...data.audit.map(a => {
       const ts = new Date(a.createdAt).toISOString();
-      return [ts, a.action, a.details || ""].map(csvCell).join(",");
+      return [ts, a.action, a.details || "", a.actorRole ?? "", String(a.userId ?? "")].map(csvCell).join(",");
     }),
   ].join("\n");
 
+  const entries = [
+    { path: "application.html", content: html },
+    { path: "audit-log.csv", content: auditCsv },
+  ];
+  const decision = hasDecisionProvenance(data.app);
+  if (decision) {
+    entries.push({ path: "decision.html", content: renderCertificateHtml({
+      app: data.app, applicantName: data.applicantName ?? null, applicantEmail: data.applicantEmail ?? null,
+    }) });
+  }
+  entries.push({ path: "README.txt", content: `IRB Saudi Arabia — Confidential inspector export
+
+Restrict access to authorized personnel. The manifest can detect changes to
+the indexed files. Institutional review and independent authentication of
+the signed committee record remain necessary.
+
+  application.html  Application details and up to 100 recent audit events
+  audit-log.csv     All exported audit events in UTC
+  ${decision ? "decision.html     Current platform decision record" : "No eligible decision document is available."}
+  manifest.json     Byte counts and SHA-256 hashes for all other files
+
+Compare the SHA-256 digest of each indexed file with its entry in manifest.json.
+` });
   // Checksums detect accidental changes; without an external signed digest
   // they do not prove authenticity or protect against intentional replacement.
   const hash = (buf: Buffer | string) =>
@@ -212,14 +224,12 @@ export function buildInspectorZip(data: ExportData): { stream: PassThrough; file
       generatedAt: new Date().toISOString(),
       application: {
         id: data.app.id,
-        irbNumber: data.app.irbNumber,
+        irbNumber: verifiedNumber(data.app),
+        decisionRecordAvailable: decision,
         status: data.app.status,
         submissionCount: data.app.submissionCount,
       },
-      contents: [
-        { path: "application.html", sha256: hash(html), bytes: Buffer.byteLength(html) },
-        { path: "audit-log.csv", sha256: hash(auditCsv), bytes: Buffer.byteLength(auditCsv) },
-      ],
+      contents: entries.map(({path, content}) => ({ path, sha256: hash(content), bytes: Buffer.byteLength(content) })),
     },
     null,
     2
@@ -231,31 +241,10 @@ export function buildInspectorZip(data: ExportData): { stream: PassThrough; file
   archive.on("error", err => stream.destroy(err));
   stream.on("close", () => { if (!stream.readableEnded) archive.abort(); });
 
-  archive.append(html, { name: "application.html" });
-  archive.append(auditCsv, { name: "audit-log.csv" });
+  for (const entry of entries) archive.append(entry.content, { name: entry.path });
   archive.append(manifest, { name: "manifest.json" });
-  // README so downstream consumers understand what they're looking at
-  archive.append(
-    `IRB Saudi Arabia — Inspector Export
-================================
 
-This archive contains a checksum-indexed snapshot of an IRB application.
-The embedded manifest is not an independent signature or authenticity proof.
-Regulatory acceptance requires the responsible institution's review.
-
-Files
-  application.html  Full Stage 1 + Stage 2 + authors + audit-trail HTML
-  audit-log.csv     Machine-readable audit events
-  manifest.json     SHA-256 hashes of every file in this archive
-
-Verification
-  sha256sum application.html audit-log.csv
-  …compare against manifest.json:contents[].sha256
-`,
-    { name: "README.txt" }
-  );
-
-  const filename = `irb-${(data.app.irbNumber || `app-${data.app.id}`).replace(/[^a-zA-Z0-9_-]/g, "-")}-inspector.zip`;
+  const filename = `irb-${verifiedNumber(data.app) || `app-${data.app.id}`}-inspector.zip`;
   void archive.finalize().catch(err => stream.destroy(err));
   return { stream, filename };
 }

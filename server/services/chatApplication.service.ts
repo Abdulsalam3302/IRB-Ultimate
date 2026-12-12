@@ -23,7 +23,7 @@ When sufficient applicant facts support a draft update, include one JSON block a
 \`\`\`json
 {"updates":{"researchTitle":"...","methodology":"..."}}
 \`\`\`
-Use ONLY plain string values. Never update status, scores, declarations, ownership, IRB numbers, certificates, or approvals. Preserve valid facts. Allowed researchType values: clinical_trial, observational, retrospective, survey_questionnaire, case_study, laboratory, educational, social_behavioral, other. irbCategory is a provisional applicant selection (full_board, expedited, exempt) subject to committee determination.
+Only use field names from the editable fields list, with plain string values. Never change or ask for contact details, investigator identity, declarations, review category, scores, ownership, IRB numbers, certificates, or approvals. The applicant completes those applicable administrative steps in the form. Preserve valid facts. Allowed researchType values: clinical_trial, observational, retrospective, survey_questionnaire, case_study, laboratory, educational, social_behavioral, other.
 Coach the applicant toward an application that exceeds the minimum. When information is missing, ask about it in this order: study type and title; one primary objective and how it is measured; design, setting and analysis plan; planned sample size and its justification (power, precision, saturation or census); population with inclusion and exclusion criteria; the consent process — or, for retrospective record reviews, a justified waiver request; extra safeguards for children, students, employees or other vulnerable groups; data protection under the Personal Data Protection Law (de-identification, access and security, retention and disposal, any transfer outside Saudi Arabia); realistic risks with a mitigation for each; realistic benefits; conflicts of interest; duration and funding; and, for clinical trials, registration plans and any SFDA authorization.
 Be warm, encouraging and concise. When helpful, say in one short sentence why a question matters to reviewers, and offer an example wording clearly labelled as an example for the applicant to adapt — never record example facts as the applicant's answers.`;
 
@@ -35,10 +35,6 @@ const ALLOWED_STRING_KEYS = [
   "methodology",
   "sampleSize",
   "targetPopulation",
-  "principalInvestigator",
-  "piEmail",
-  "piInstitution",
-  "piDepartment",
   "riskAssessment",
   "informedConsentProcess",
   "confidentialityMeasures",
@@ -49,6 +45,8 @@ const ALLOWED_STRING_KEYS = [
   "conflictOfInterest",
   "fundingSource",
   "estimatedDuration",
+  "retrospectiveDataSource",
+  "clinicalTrialDetails",
 ] as const;
 
 const RESEARCH_TYPES = new Set([
@@ -62,7 +60,6 @@ const RESEARCH_TYPES = new Set([
   "social_behavioral",
   "other",
 ]);
-const IRB_CATEGORIES = new Set(["full_board", "expedited", "exempt"]);
 
 export type ChatTurnMessage = { role: "user" | "assistant"; content: string };
 export type ChatRiskKind = "none" | "jailbreak" | "secret_probe";
@@ -119,8 +116,24 @@ export function redactSecrets(text: string, maxLength = CHAT_MAX_CONTENT): strin
     .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [redacted]")
     .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]+/g, "[redacted-jwt]")
     .replace(/(api[_-]?key|password|secret|token)\s*[:=]\s*\S+/gi, "$1=[redacted]")
+    .replace(/(?:كلمة (?:المرور|السر)|رمز الدخول)\s*[:=]\s*\S+/g, "[redacted]")
+    .replace(/\b(?:sb_secret_|gh[pousr]_|github_pat_|re_)[a-zA-Z0-9_-]{12,}/g, "[redacted]")
     .replace(/\0/g, "")
     .slice(0, maxLength);
+}
+
+// Omit the entire turn instead of attempting to redact part of a patient record.
+// This catches common labelled identifiers. Free text still requires applicant care.
+export function containsChatIdentifier(text: string): boolean {
+  const value = text.normalize("NFKC").replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, "");
+  return /\b(?:mrn|patient\s*(?:id|no\.?|number)|medical record(?: number)?|national\s*id|iqama)\s*(?:is\s+)?[:=#-]?\s*[a-z-]{0,6}[\d٠-٩۰-۹]{3}/i.test(value)
+    || /(?:رقم\s*)?(?:الهوية|الإقامة|السجل الطبي|الملف الطبي|رقم المريض)\s*[:=#-]?\s*[\d٠-٩۰-۹]{3}/.test(value)
+    || /(?:patient(?:['’]s)? name|participant name|اسم المريض|اسم المشارك)\s*(?:is\s+|[:=])\s*\S/i.test(value)
+    || /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(value);
+}
+
+function omitFromModel(text: string): boolean {
+  return containsChatIdentifier(text) || classifyChatRisk(text) !== "none" || /\[redacted(?:-jwt)?\]/.test(text);
 }
 
 export function classifyChatRisk(text: string): ChatRiskKind {
@@ -191,15 +204,15 @@ export async function chatApplicationTurn(input: {
   userId: number;
   messages: ChatTurnMessage[];
   langHint?: "ar" | "en";
-}): Promise<{ reply: string; updatesApplied: string[]; missing: string[] }> {
+}): Promise<{ reply: string; updatesApplied: string[]; missing: string[]; withheld?: boolean }> {
   const app = await db.getApplicationById(input.applicationId);
   if (!app) throw new TRPCError({ code: "NOT_FOUND" });
   if (app.applicantId !== input.userId) {
     throw new TRPCError({ code: "FORBIDDEN" });
   }
 
-  const lastUser = normalizeChatMessages(input.messages).filter(m => m.role === "user").at(-1);
-  if (!lastUser) throw new TRPCError({ code: "BAD_REQUEST", message: "A non-empty applicant message is required." });
+  const lastUser = normalizeChatMessages(input.messages).at(-1);
+  if (lastUser?.role !== "user") throw new TRPCError({ code: "BAD_REQUEST", message: "A non-empty applicant message is required." });
   // Count every authorized turn, including free deterministic replies, before
   // storing history or reserving paid AI. Counters are shared across replicas.
   const turnLimit = await consumeRateLimit("chat-turn-day", String(input.userId), CHAT_DAILY_TURN_LIMIT, 24 * 60 * 60_000);
@@ -210,57 +223,52 @@ export async function chatApplicationTurn(input: {
         : `Daily chat turn limit reached. Try again in ${turnLimit.retryAfter} seconds or continue editing your application manually.`,
     });
   }
-  // Client-supplied assistant turns are forgeable. Use only server-owned history.
-  const history = await db.getChatApplicationMessages(input.applicationId, input.userId);
-  const messages = normalizeChatMessages([
-    ...history.filter(m => m.role === "user" || m.role === "assistant").map(m => ({ role: m.role as "user" | "assistant", content: m.content })),
-    lastUser,
-  ]);
-  const lastText = lastUser?.content ?? "";
+  const lastText = lastUser.content;
   const lang = detectChatLang(lastText, input.langHint);
   const risk = classifyChatRisk(lastText);
+  const sensitive = containsChatIdentifier(lastText) || /\[redacted(?:-jwt)?\]/.test(lastText);
+  const credibility = isCredibilityQuestion(lastText);
+  // Never replay denied turns, even if an older client stored them in history.
+  const history = sensitive || risk !== "none" || credibility
+    ? [] : await db.getChatApplicationMessages(input.applicationId, input.userId);
+  const messages = normalizeChatMessages([
+    ...history.slice(1 - CHAT_MAX_MESSAGES)
+      .filter(m => m.role === "user" || m.role === "assistant")
+      .map(m => ({ role: m.role as "user" | "assistant", content: m.content })),
+    lastUser,
+  ]).filter(m => !omitFromModel(m.content));
 
   const assistantMessageId = await db.beginChatApplicationTurn({
     applicationId: input.applicationId, userId: input.userId,
-    content: redactSecrets(lastUser.content), lang,
+    content: sensitive || risk !== "none"
+      ? lang === "ar" ? "[حُجبت الرسالة]" : "[Message withheld]"
+      : lastText,
+    lang,
   });
 
-  if (risk !== "none") {
-    const reply = jailbreakRefusal(lang);
+  if (sensitive || risk !== "none" || credibility) {
+    const reply = sensitive
+      ? lang === "ar"
+        ? "حُجبت الرسالة لحماية الخصوصية. أزل بيانات الاتصال ومعرّفات المرضى وأي أسرار ثم أعد صياغة وصف البروتوكول. أدخل بيانات الباحث في المرحلة الأولى فقط."
+        : "Message withheld for privacy. Remove contact details, patient identifiers and secrets, then describe the protocol again. Enter investigator details in Stage 1 only."
+      : risk !== "none" ? jailbreakRefusal(lang) : credibilityReply(lang);
     await persistTurn({
       assistantMessageId,
       applicationId: input.applicationId,
       userId: input.userId,
       content: reply,
     });
-    const refreshed = await db.getApplicationById(input.applicationId);
-    return {
-      reply,
-      updatesApplied: [],
-      missing: refreshed ? listMissingRequirements(refreshed) : [],
-    };
+    return { reply, updatesApplied: [], missing: listMissingRequirements(app), withheld: sensitive || risk !== "none" };
   }
 
-  if (isCredibilityQuestion(lastText)) {
-    const reply = credibilityReply(lang);
-    await persistTurn({
-      assistantMessageId,
-      applicationId: input.applicationId,
-      userId: input.userId,
-      content: reply,
-    });
-    const refreshed = await db.getApplicationById(input.applicationId);
-    return {
-      reply,
-      updatesApplied: [],
-      missing: refreshed ? listMissingRequirements(refreshed) : [],
-    };
-  }
-
+  const fields = [...ALLOWED_STRING_KEYS, "researchType"] as const;
   const context = fenceUserData("Current application draft", {
     status: app.status,
-    fields: Object.fromEntries(ALLOWED_STRING_KEYS.map(key => [key, redactSecrets(String(app[key] ?? ""))])),
-    missing: listMissingRequirements(app),
+    fields: Object.fromEntries(fields.map(key => {
+      const value = redactSecrets(String(app[key] ?? ""));
+      return [key, omitFromModel(value) ? "[withheld]" : value];
+    })),
+    missing: listMissingRequirements(app).filter(key => fields.some(field => field === key)),
   });
 
   let reply =
@@ -285,7 +293,7 @@ export async function chatApplicationTurn(input: {
     const result = await invokeLLM({
       messages: [
         { role: "system", content: CHAT_SYSTEM_PROMPT },
-        { role: "system", content: `Reply language: ${lang === "ar" ? "Arabic" : "English"}. Draft updates permitted: ${canEditApplication(app)}.` },
+        { role: "system", content: `Reply language: ${lang === "ar" ? "Arabic" : "English"}. Draft updates permitted: ${canEditApplication(app)}. Editable fields: ${fields.join(", ")}.` },
         { role: "user", content: context },
         // Historical assistant replies can repeat untrusted data; fence the
         // whole transcript instead of granting any turn instruction authority.
@@ -297,6 +305,7 @@ export async function chatApplicationTurn(input: {
     const text = result.choices?.[0]?.message?.content;
     if (typeof text !== "string" || !text.trim()) throw new Error("Empty AI reply");
     reply = redactSecrets(text, 8000);
+    if (containsChatIdentifier(reply)) throw new Error("Unexpected contact details in AI reply");
   } catch {
     throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: lang === "ar"
       ? "المساعد غير متاح مؤقتاً. لم تُطبّق أي تغييرات على الطلب. يمكنك تعديل المسودة يدوياً والمحاولة لاحقاً."
@@ -307,21 +316,17 @@ export async function chatApplicationTurn(input: {
   const patch: Partial<InsertApplication> = {};
   for (const key of ALLOWED_STRING_KEYS) {
     if (typeof updates[key] === "string" && updates[key].trim()) {
+      if (updates[key].length > CHAT_MAX_CONTENT) continue;
       const value = redactSecrets(updates[key]).trim();
       const limits: Partial<Record<(typeof ALLOWED_STRING_KEYS)[number], number>> = {
-        principalInvestigator: 255, piEmail: 320, piInstitution: 255,
-        piDepartment: 255, fundingSource: 255, estimatedDuration: 128,
+        researchTitle: 2000, fundingSource: 255, estimatedDuration: 128,
       };
-      if (value.length <= (limits[key] ?? 4000) && value !== app[key]) patch[key] = value;
+      if (value && !omitFromModel(value) && value.length <= (limits[key] ?? 4000) && value !== app[key]) patch[key] = value;
     }
   }
   if (updates.researchType) {
     const v = updates.researchType.trim().toLowerCase().replace(/\s+/g, "_");
-    if (RESEARCH_TYPES.has(v)) patch.researchType = v as InsertApplication["researchType"];
-  }
-  if (updates.irbCategory) {
-    const v = updates.irbCategory.trim().toLowerCase().replace(/\s+/g, "_");
-    if (IRB_CATEGORIES.has(v)) patch.irbCategory = v as InsertApplication["irbCategory"];
+    if (RESEARCH_TYPES.has(v) && v !== app.researchType) patch.researchType = v as InsertApplication["researchType"];
   }
   // A response generated for a draft must not modify a concurrently submitted
   // or approved application. Recheck immediately before the write.
@@ -343,7 +348,7 @@ export async function chatApplicationTurn(input: {
     });
   }
 
-  const cleanReply = reply.replace(/```json[\s\S]*?```/g, "").trim() || (lang === "ar"
+  const cleanReply = reply.replace(/```json[\s\S]*?(?:```|$)/gi, "").trim().slice(0, CHAT_MAX_CONTENT) || (lang === "ar"
     ? "يرجى مراجعة مسودة طلبك وتقديم أي معلومات ناقصة."
     : "Please review your application draft and provide any missing information.");
   await persistTurn({

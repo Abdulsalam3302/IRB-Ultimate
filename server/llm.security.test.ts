@@ -23,6 +23,31 @@ describe("LLM transport and incomplete evidence", () => {
     expect(JSON.parse(String(init.body)).max_tokens).toBe(8192);
     expect(init.redirect).toBe("error");
   });
+  it.each([
+    ["MiniMax-M3", "fast", "disabled", undefined],
+    ["MiniMax-M3", "deep", "adaptive", undefined],
+    ["MiniMax-M3.1-Flash", "fast", "adaptive", "low"],
+    ["MiniMax-M3.1-Flash", "deep", "adaptive", "high"],
+    ["MiniMax-M4", "fast", "adaptive", "low"],
+    ["MiniMax-M4", "deep", "adaptive", "high"],
+  ] as const)("sends compatible bounded options for %s %s", async (model, profile, thinking, effort) => {
+    const fetcher = vi.fn(async () => Response.json({ choices: [{ message: { content: "OK" } }] }));
+    vi.stubGlobal("fetch", fetcher);
+    await invokeLLM({ ...params, model, profile, maxTokens: 256 });
+    const [, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    const payload = JSON.parse(String(init.body));
+    expect(payload).toMatchObject({ model, max_completion_tokens: 256, thinking: { type: thinking } });
+    expect(payload).not.toHaveProperty("max_tokens");
+    expect(payload.reasoning_effort).toBe(effort);
+  });
+  it.each([["api.minimax.io", " (HTTP 402)"], ["provider.example", ""]])(
+    "limits the inactive subscription code to its issuing provider at %s", async (host, suffix) => {
+      const response = Response.json({ base_resp: { status_code: 2062 } });
+      Object.defineProperty(response, "url", { value: `https://${host}/v1/chat/completions` });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+      await expect(invokeLLM(params)).rejects.toThrow(new Error("LLM provider unavailable" + suffix));
+    }
+  );
   it.each([401, 402, 429])("shares HTTP %i cooldown between chat and assessment without exposing errors", async (status) => {
     const fetcher = vi.fn(async () => new Response("echoed secret patient record", { status }));
     vi.stubGlobal("fetch", fetcher);

@@ -308,6 +308,19 @@ function isMinimaxModel(model: string): boolean {
   return /minimax/i.test(model) || /api\.minimax\.io/i.test(ENV.llmApiUrl);
 }
 
+// MiniMax's OpenAI endpoint rejects disabled thinking for M3.1 Flash and M4.
+// Keep the deployed model unchanged and pin reasoning cost on interactive calls.
+function applyModelOptions(payload: Record<string, unknown>, model: string,
+  profile: LlmProfile, explicit: InvokeParams["thinking"]) {
+  if (!isMinimaxModel(model)) return;
+  if (/(?:^|[\/-])m(?:3\.1-flash|4)(?:$|-)/i.test(model)) {
+    payload.thinking = { type: "adaptive" };
+    payload.reasoning_effort = profile === "fast" ? "low" : "high";
+  } else if (/(?:^|[\/-])m3(?:$|-)/i.test(model)) {
+    payload.thinking = { type: resolveThinking(profile, explicit) };
+  }
+}
+
 // The service uses a single account. Share the cooldown across chat and reviews
 // in this process. Never retain response bodies, provider messages or user input.
 class ProviderFailure extends Error {}
@@ -344,6 +357,10 @@ function checkEnvelope(value: unknown, response: Response) {
     type?: unknown;
   };
   const code = base_resp?.status_code;
+  if ((code === 2062 || code === "2062") && response.url &&
+      new URL(response.url).hostname === "api.minimax.io") {
+    throw providerFailure(402, response);
+  }
   if (error == null && type !== "error" && (base_resp == null || code === 0 || code === "0")) return;
 
   // HTTP 200 can still carry a provider error, even alongside plausible choices.
@@ -401,9 +418,8 @@ async function invokeBoundedLLM(params: InvokeParams): Promise<InvokeResult> {
   const payload: Record<string, unknown> = {
     model,
     messages: messages.map(normalizeMessage),
-    max_tokens: maxTokens,
-    // MiniMax prefers max_completion_tokens on newer APIs; harmless elsewhere.
-    max_completion_tokens: maxTokens,
+    // Send one output limit. Some compatible gateways reject both together.
+    [isMinimaxModel(model) ? "max_completion_tokens" : "max_tokens"]: maxTokens,
   };
 
   if (tools && tools.length > 0) {
@@ -418,16 +434,7 @@ async function invokeBoundedLLM(params: InvokeParams): Promise<InvokeResult> {
     payload.tool_choice = normalizedToolChoice;
   }
 
-  // Anthropic-native thinking budget (Forge / Claude).
-  if (ENV.llmProvider === "anthropic" || ENV.llmProvider === "claude") {
-    payload.thinking = { budget_tokens: profile === "fast" ? 128 : 1024 };
-  }
-
-  // MiniMax-M3: disable thinking on the fast path (measured ~2–3× faster).
-  const thinking = resolveThinking(profile, params.thinking);
-  if (thinking && isMinimaxModel(model) && /m3/i.test(model)) {
-    payload.thinking = { type: thinking };
-  }
+  applyModelOptions(payload, model, profile, params.thinking);
 
   const normalizedResponseFormat = normalizeResponseFormat({
     responseFormat,

@@ -29,7 +29,8 @@ async function probeAi(userId: number): Promise<
   try {
     const result = await invokeLLM({
       messages: [{ role: "user", content: "Reply with exactly: OK" }],
-      maxTokens: 16,
+      // Leave room for providers that include reasoning in the token budget.
+      maxTokens: 256,
       timeoutMs: 15_000,
       profile: "fast",
     });

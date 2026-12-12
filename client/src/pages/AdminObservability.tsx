@@ -43,7 +43,7 @@ export default function AdminObservability() {
     disabled: isAr ? "الذكاء الاصطناعي معطّل في الإعدادات. لم يُستهلك أي طلب." : "AI is disabled in settings. No request was charged.",
     not_configured: isAr ? "أكمل إعداد اتصال النموذج أولاً." : "Complete the model connection settings before testing.",
     ok: isAr ? "وصل الرد المتوقع على طلب الاختبار." : "The test returned the expected reply.",
-    billing: isAr ? "تعذّر الطلب بسبب الفوترة. تحقّق من الرصيد وأعد المحاولة بعد دقيقة." : "Billing blocked the request. Check available credit and retry after one minute.",
+    billing: isAr ? "توقف الطلب بسبب الفوترة. تحقّق من نوع المفتاح وتغطية النموذج قبل الدفع. أعد الاختبار بعد دقيقة من التفعيل." : "Billing blocked the request. Check the key type and model coverage before paying. Test again one minute after activation.",
     authentication: isAr ? "تعذّر توثيق الاتصال. راجع مفتاح الخدمة وأعد المحاولة بعد دقيقة." : "Authentication failed. Check the service key and retry after one minute.",
     rate_limit: isAr ? "تجاوزت الخدمة حد الطلبات المؤقت. انتظر قليلاً قبل إعادة الفحص." : "The service rate limit was reached. Wait before testing again.",
     budget: isAr ? "نفدت الحصة اليومية. تتجدد عند منتصف الليل بالتوقيت العالمي." : "The daily allowance is exhausted. It resets at midnight UTC.",

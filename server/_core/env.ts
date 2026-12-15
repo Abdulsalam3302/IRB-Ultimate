@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { boundedInt } from "./limits";
 const isProduction = process.env.NODE_ENV === "production";
 
@@ -30,6 +31,21 @@ if (!isProduction && rawJwtSecret.length < 16) {
   console.warn(
     "[env] JWT_SECRET is short (<16 chars). Set a strong secret before deploying."
   );
+}
+
+// The private pilot uses a single read-only file, never a client build argument,
+// command-line parameter, or a Docker environment entry containing the key.
+function modelKey() {
+  if (process.env.IRB_SYNTHETIC_PILOT !== "true") {
+    return process.env.LLM_API_KEY?.trim() || process.env.BUILT_IN_FORGE_API_KEY || "";
+  }
+  if (process.env.AI_ENABLED !== "1") return "";
+  if (process.env.IRB_HOST !== "vps" || process.env.LLM_API_URL !== "https://api.minimax.io/v1") {
+    throw new Error("Unexpected private pilot AI configuration");
+  }
+  const key = readFileSync("/run/secrets/irb-minimax", "utf8").trim();
+  if (!/^[A-Za-z0-9_.-]{32,512}$/.test(key)) throw new Error("Invalid private pilot AI credential");
+  return key;
 }
 
 export const ENV = {
@@ -97,8 +113,7 @@ export const ENV = {
   // while keeping Forge for everything else.
   llmApiUrl:
     process.env.LLM_API_URL?.trim() || process.env.BUILT_IN_FORGE_API_URL || "",
-  llmApiKey:
-    process.env.LLM_API_KEY?.trim() || process.env.BUILT_IN_FORGE_API_KEY || "",
+  llmApiKey: modelKey(),
   llmModel: process.env.LLM_MODEL ?? "MiniMax-M3",
   llmMaxTokens: boundedInt(process.env.LLM_MAX_TOKENS, 8192, 512, 16384),
   /** Cap for interactive AI (review / enhance / autocomplete). Keeps latency down. */

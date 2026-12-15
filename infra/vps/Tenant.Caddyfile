@@ -1,0 +1,45 @@
+{
+	admin off
+	skip_install_trust
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 45s
+			idle 90s
+		}
+	}
+	log {
+		exclude http.log.error
+	}
+}
+
+http://:8080 {
+	bind 127.0.0.1
+	respond /live 200
+}
+
+https://irb-stage.test {
+	bind unix//run/irb/https.sock|0600
+	tls internal
+	header -Server
+	header X-Robots-Tag "noindex, nofollow, noarchive"
+	@signin path /login /sign-in
+	redir @signin /auth 302
+	redir /mcp /api/mcp 307
+	encode /assets/* zstd gzip
+	request_body {
+		max_size 22020096
+	}
+	reverse_proxy app:3000 {
+		header_up -Forwarded
+		header_up -X-Real-IP
+		# All operators share one conservative rate limit. Unix peers have no IP.
+		header_up X-Forwarded-For 127.0.0.1
+		transport http {
+			dial_timeout 4s
+			response_header_timeout 150s
+		}
+	}
+}

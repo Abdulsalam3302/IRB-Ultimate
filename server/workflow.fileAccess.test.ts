@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  privateRead: vi.fn(),
   binding: vi.fn(), createContext: vi.fn(), file: vi.fn(), application: vi.fn(), committee: vi.fn(), reviews: vi.fn(), storageGet: vi.fn(),
 }));
 vi.mock("./_core/env", async importOriginal => {
@@ -10,7 +11,7 @@ vi.mock("./_core/env", async importOriginal => {
   return { ...original, ENV: { ...original.ENV, isProduction: true, ownerOpenId: "synthetic:12" } };
 });
 vi.mock("./_core/context", () => ({ createContext: mocks.createContext }));
-vi.mock("./storage", () => ({ assertDownloadBinding: mocks.binding, storageGet: mocks.storageGet, storagePut: vi.fn() }));
+vi.mock("./storage", () => ({ assertDownloadBinding: mocks.binding, readPrivateVpsUpload: mocks.privateRead, storageGet: mocks.storageGet, storagePut: vi.fn() }));
 vi.mock("./db", () => ({
   getFileUploadById: mocks.file, getApplicationById: mocks.application,
   getCommitteeMemberByUserId: mocks.committee, getReviewsByApplication: mocks.reviews,
@@ -43,6 +44,29 @@ afterEach(() => vi.unstubAllEnvs());
 afterAll(async () => { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); });
 
 describe("private downloads follow application ownership and staff authority", () => {
+  it("authorizes a private volume download before returning bytes without any redirect", async () => {
+    const row = { userId: 8, applicationId: 42, fileName: "synthetic.pdf", storageProvider: "vps-private" };
+    mocks.file.mockResolvedValue(row);
+    mocks.privateRead.mockResolvedValue(Buffer.from("Synthetic"));
+    login(11, "user", "aal2");
+    expect((await download()).status).toBe(403);
+    expect(mocks.privateRead).not.toHaveBeenCalled();
+    login(7);
+    const response = await download();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("Synthetic");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("content-disposition")).toBe('attachment; filename="synthetic.pdf"');
+    expect(response.headers.get("content-type")).toBe("application/octet-stream");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("location")).toBeNull();
+    expect(mocks.privateRead).toHaveBeenCalledExactlyOnceWith(row);
+    expect(mocks.storageGet).not.toHaveBeenCalled();
+    mocks.privateRead.mockRejectedValueOnce(new Error("sensitive storage diagnostics"));
+    const unavailable = await download();
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.text()).not.toContain("sensitive storage diagnostics");
+  });
   it("does not sign a mismatched storage binding or disclose its location", async () => {
     mocks.binding.mockImplementationOnce(() => { throw new Error("private location"); });
     const response = await download();

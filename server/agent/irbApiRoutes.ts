@@ -11,7 +11,7 @@ import {
   listMissingRequirements,
 } from "../services/irb.validation";
 import * as db from "../db";
-import { assertDownloadBinding, storageGet } from "../storage";
+import { assertDownloadBinding, readPrivateVpsUpload, storageGet } from "../storage";
 import { assertStaffMfa } from "../_core/staffAuth";
 import { isOriginAllowed } from "../_core/security";
 
@@ -148,6 +148,13 @@ export function registerIrbAgentRoutes(app: Express) {
         }
       }
       try {
+        if (file.storageProvider === "vps-private") {
+          const bytes = await readPrivateVpsUpload(file);
+          res.setHeader("Referrer-Policy", "no-referrer");
+          res.setHeader("X-Content-Type-Options", "nosniff");
+          res.attachment(file.fileName).type("application/octet-stream").send(bytes);
+          return;
+        }
         assertDownloadBinding(file);
         const { url } = await storageGet(file.fileKey, 300);
         res.setHeader("Referrer-Policy", "no-referrer");

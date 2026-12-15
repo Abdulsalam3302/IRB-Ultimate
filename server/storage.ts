@@ -11,6 +11,7 @@ import { ENV } from './_core/env';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { assertPrivateVpsPilot, privateVpsVolume } from "./storage.vps";
 
 const PROJECT_ROOT = process.cwd();
 const UPLOADS_DIR = path.resolve(process.env.UPLOADS_DIR || path.join(PROJECT_ROOT, "uploads"));
@@ -30,7 +31,7 @@ function hasS3Credentials(): boolean {
   );
 }
 
-export type StorageProvider = "supabase" | "forge" | "s3" | "local";
+export type StorageProvider = "supabase" | "forge" | "s3" | "local" | "vps-private";
 export type StorageBinding = { storageProvider: StorageProvider; storageOrigin: string; storageBucket: string };
 export class StorageDeletionBlockedError extends Error {
   constructor(public readonly code: "binding_changed" | "unsupported_provider" | "invalid_scope") { super("Storage deletion requires operator review"); }
@@ -52,6 +53,7 @@ export function supabaseStorageProject() {
 /** Public location identifiers only; never persist credentials or signed URLs. */
 export function getStorageBinding(): StorageBinding {
   const storageProvider = resolveStorageProvider();
+  if (storageProvider === "vps-private") return { storageProvider, ...privateVpsVolume().binding };
   if (storageProvider === "local") return { storageProvider, storageOrigin: UPLOADS_DIR, storageBucket: "" };
   if (storageProvider === "s3") {
     const region = process.env.AWS_REGION || "";
@@ -87,6 +89,7 @@ export function assertDownloadBinding(file: {
 export async function storageDeleteBound(binding: StorageBinding, relKey: string): Promise<void> {
   const key = normalizeStorageKey(relKey);
   assertStorageBinding(binding);
+  if (binding.storageProvider === "vps-private") return privateVpsVolume().remove(key);
   if (binding.storageProvider === "supabase") {
     const { supabaseDelete } = await import("./storage.supabase");
     return supabaseDelete(key);
@@ -109,6 +112,12 @@ export async function storageDeleteBound(binding: StorageBinding, relKey: string
 
 export function resolveStorageProvider(): StorageProvider {
   const provider = ENV.storageProvider || "auto";
+  // This is never a fallback. Keep the synthetic pilot isolated even if
+  // another provider has credentials or the local driver is enabled.
+  if (provider === "vps-private") {
+    assertPrivateVpsPilot();
+    return provider;
+  }
   if (provider !== "auto" && !["supabase", "forge", "s3", "local"].includes(provider)) {
     throw new Error("Invalid storage provider configuration");
   }
@@ -281,6 +290,11 @@ export async function storagePut(
 ): Promise<{ key: string; url: string }> {
   normalizeStorageKey(relKey);
   const provider = resolveStorageProvider();
+  if (provider === "vps-private") {
+    await privateVpsVolume().put(relKey, data);
+    // Only the authenticated file-id route can return these bytes.
+    return { key: relKey, url: "" };
+  }
   if (provider === "supabase") {
     const { supabasePut } = await import("./storage.supabase");
     return supabasePut(relKey, data, contentType);
@@ -299,6 +313,7 @@ export async function storageGet(
 ): Promise<{ key: string; url: string }> {
   normalizeStorageKey(relKey);
   const provider = resolveStorageProvider();
+  if (provider === "vps-private") throw new Error("Private objects have no download URL");
   if (provider === "supabase") {
     const { supabaseGetUrl } = await import("./storage.supabase");
     return supabaseGetUrl(relKey, expiresInSec);
@@ -309,6 +324,18 @@ export async function storageGet(
     return s3GetUrl(relKey, expiresInSec);
   }
   return localGet(relKey);
+}
+
+/** Caller has authorized the file row against the current session. */
+export async function readPrivateVpsUpload(file: {
+  userId: number; fileKey: string; fileSize: number | null;
+  storageProvider: string | null; storageOrigin: string | null; storageBucket: string | null;
+}): Promise<Buffer> {
+  assertDownloadBinding(file);
+  if (file.storageProvider !== "vps-private" || !normalizeStorageKey(file.fileKey).startsWith(`${file.userId}/`) || !file.fileSize) {
+    throw new Error("Private upload metadata mismatch");
+  }
+  return privateVpsVolume().read(file.fileKey, file.fileSize);
 }
 
 /** Extract a storage key from a stored /uploads path or signed object URL. */

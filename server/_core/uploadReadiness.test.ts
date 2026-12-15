@@ -9,6 +9,10 @@ const { scanner, direct, egress, fetchMock, env } = vi.hoisted(() => ({
   },
 }));
 vi.mock("./env", () => ({ ENV: env }));
+const { volume } = vi.hoisted(() => ({ volume: vi.fn() }));
+vi.mock("../storage.vps", async importOriginal => ({
+  ...(await importOriginal<typeof import("../storage.vps")>()), privateVpsVolume: volume,
+}));
 vi.mock("./ssrfGuard", () => ({ assertSafeEgress: egress }));
 vi.mock("../services/remoteScanner", () => ({ remoteScannerStatus: scanner }));
 vi.mock("../services/directScanner", async importOriginal => ({
@@ -149,6 +153,23 @@ describe("production upload dependency monitoring", () => {
     vi.stubEnv("UPLOAD_SCAN_REQUIRED", "true");
     env.storageProvider = "local";
     expect(await endpoint()()).toEqual(unavailable);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rechecks a private VPS volume and requires a live scanner without calling cloud storage", async () => {
+    env.storageProvider = "vps-private";
+    vi.stubEnv("IRB_HOST", "vps");
+    vi.stubEnv("IRB_SYNTHETIC_PILOT", "true");
+    vi.stubEnv("ALLOW_LOCAL_STORAGE", "false");
+    vi.stubEnv("IRB_ISSUANCE_ENABLED", "false");
+    vi.stubEnv("PUBLIC_REGISTRY_ENABLED", "false");
+    const probe = endpoint();
+    volume.mockReturnValue({ binding: { storageOrigin: "vps-private://synthetic", storageBucket: "test" } });
+    expect(await probe()).toEqual(available);
+    volume.mockImplementationOnce(() => { throw new Error("internal mount information"); });
+    expect(await probe()).toEqual(unavailable);
+    scanner.mockReturnValue({ connected: 0, active: 0, available: 0 });
+    expect(await probe()).toEqual(unavailable);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

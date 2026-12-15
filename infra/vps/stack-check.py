@@ -75,6 +75,34 @@ class StackChecks(unittest.TestCase):
         self.assertEqual({port["target"] for port in edge["ports"]}, {80, 443})
         self.assertEqual({port["host_ip"] for port in edge["ports"]}, {"127.0.0.1"})
 
+    def test_private_tenant_has_no_host_ports_or_inherited_production_connections(self):
+        data = self.config("-f", str(ROOT / "tenant.yaml"), "--profile", "standby",
+                           IRB_PRIVATE_DIR="/private/fixture", MAIL_PROVIDER="resend",
+                           LLM_API_KEY="example-foreign", RESEND_API_KEY="example-foreign",
+                           DATABASE_URL="mysql://external.example:3306/production",
+                           SITE_HOST="foreign.example", STORAGE_PROVIDER="supabase",
+                           VITE_SUPABASE_ANON_KEY="example-foreign", SUPABASE_URL="https://foreign.example")
+        services = data["services"]
+        self.assertEqual(set(services), {"app", "caddy", "db", "clamav", "clamav-fallback"})
+        for service in services.values():
+            self.assertFalse(service.get("ports") or service.get("privileged") or service.get("network_mode"))
+            self.assertNotIn("example-foreign", json.dumps(service))
+            self.assertNotIn("foreign.example", json.dumps(service))
+        self.assertEqual(set(services["caddy"]["networks"]), {"application"})
+        self.assertTrue(data["networks"]["application"]["internal"])
+        app = services["app"]
+        env = app["environment"]
+        self.assertEqual(env["MAIL_PROVIDER"], "disabled")
+        self.assertEqual(env["DATABASE_URL"], "mysql://irb:synthetic-db@db:3306/irb")
+        self.assertEqual(env["STORAGE_PROVIDER"], "vps-private")
+        self.assertEqual(env["IRB_SYNTHETIC_PILOT"], "true")
+        self.assertEqual(env["LLM_API_KEY"], "")
+        self.assertEqual(env["LLM_GLOBAL_DAILY_LIMIT"], "12")
+        mounts = {v["target"]: v for v in app["volumes"]}
+        self.assertTrue(mounts["/run/secrets/irb-minimax"]["read_only"])
+        self.assertFalse(mounts["/app/private-objects"]["bind"].get("create_host_path", False))
+        self.assertEqual(mounts["/app/private-objects"]["source"], "/srv/irb-private/objects")
+
     def test_storage_gateway_is_only_available_to_caddy(self):
         data = self.config("-f", str(ROOT / "storage-edge.yaml"))
         edge = data["networks"]["ingress"]

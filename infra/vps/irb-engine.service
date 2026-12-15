@@ -1,0 +1,22 @@
+[Unit]
+Description=IRB rootless container engine
+ConditionPathIsMountPoint=/srv/irb-private
+StartLimitIntervalSec=120
+StartLimitBurst=4
+
+[Service]
+Environment=PATH=/opt/irb/docker/usr/bin:/opt/irb/docker/usr/libexec/docker:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_MTU=1500
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=builtin
+ExecStart=/opt/irb/docker/usr/bin/dockerd-rootless.sh --data-root=/srv/irb-private/engine --init-path=/opt/irb/docker/usr/libexec/docker/docker-init --log-driver=local --log-opt max-size=8m --log-opt max-file=3 --default-address-pool base=172.28.0.0/16,size=24
+Restart=on-failure
+RestartSec=8
+TimeoutStopSec=150
+Delegate=yes
+KillMode=mixed
+LimitNOFILE=65536
+TasksMax=3072
+
+[Install]
+WantedBy=default.target

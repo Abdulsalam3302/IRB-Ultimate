@@ -1,0 +1,78 @@
+# Private SSH-only synthetic tenant. Use only with an independent rootless
+# engine. No network or volume is external. No host TCP ports, even loopback.
+services:
+  caddy:
+    ports: !reset []
+    networks: !override [application]
+    environment: !override
+      SITE_HOST: irb-stage.test
+    volumes:
+      - ./Tenant.Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${IRB_PRIVATE_DIR:?Provide private tenant directory}/edge
+        target: /run/irb
+        bind: {create_host_path: false}
+
+  app:
+    build:
+      args:
+        VITE_PUBLIC_SITE_URL: https://irb-stage.test
+        VITE_APP_ID: irb-private-test
+        VITE_PUBLIC_ANALYTICS_ENABLED: "0"
+        VITE_SUPABASE_URL: ""
+        SUPABASE_BROWSER_PUBLIC: ""
+    volumes:
+      - type: bind
+        source: /srv/irb-private/objects
+        target: /app/private-objects
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${IRB_PRIVATE_DIR:?Provide private tenant directory}/keys/minimax
+        target: /run/secrets/irb-minimax
+        read_only: true
+        bind: {create_host_path: false}
+    environment:
+      IRB_SYNTHETIC_PILOT: "true"
+      VITE_APP_ID: irb-private-test
+      PUBLIC_APP_URL: https://irb-stage.test
+      PUBLIC_SITE_URL: https://irb-stage.test
+      ALLOWED_ORIGINS: https://irb-stage.test
+      DATABASE_URL: mysql://irb:${MARIADB_PASSWORD}@db:3306/irb
+      STORAGE_PROVIDER: vps-private
+      MAX_TOTAL_UPLOAD_BYTES: "104857600"
+      SUPABASE_URL: ""
+      SUPABASE_STORAGE_URL: ""
+      SUPABASE_STORAGE_SECRET_KEY: ""
+      SUPABASE_STORAGE_BUCKET: ""
+      SUPABASE_SECRET_KEY: ""
+      AWS_REGION: ""
+      AWS_ACCESS_KEY_ID: ""
+      AWS_SECRET_ACCESS_KEY: ""
+      S3_BUCKET: ""
+      MAIL_PROVIDER: disabled
+      MAIL_ENCRYPTION_KEY: ""
+      RESEND_API_KEY: ""
+      RESEND_WEBHOOK_SECRET: ""
+      SMTP_HOST: ""
+      SMTP_USER: ""
+      SMTP_PASSWORD: ""
+      UPLOAD_SCANNER_MODE: clamav
+      SCANNER_PUBLIC_ORIGIN: https://irb-stage.test
+      SCANNER_WORKER_TOKENS: ""
+      CLAMAV_FALLBACK_HOST: clamav-fallback
+      CLAMAV_SCAN_TIMEOUT_MS: "26000"
+      ALLOWED_EGRESS_HOSTS: api.minimax.io
+      LLM_API_URL: https://api.minimax.io/v1
+      LLM_API_KEY: ""
+      LLM_PROVIDER: openai
+      LLM_MODEL: MiniMax-M3.1-Flash
+      LLM_USER_DAILY_LIMIT: "5"
+      LLM_GLOBAL_DAILY_LIMIT: "12"
+      LLM_MAX_CONCURRENCY: "1"
+      LLM_MAX_TOKENS: "4096"
+      LLM_FAST_MAX_TOKENS: "2048"
+      LLM_TIMEOUT_MS: "45000"
+  db:
+    environment:
+      MARIADB_DATABASE: irb
+      MARIADB_USER: irb

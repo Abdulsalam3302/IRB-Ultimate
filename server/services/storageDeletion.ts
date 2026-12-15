@@ -272,7 +272,7 @@ function bindingOf(
   file: Pick<FileUpload, "storageProvider" | "storageOrigin" | "storageBucket">
 ): StorageBinding | null {
   if (
-    !["supabase", "s3", "forge", "local"].includes(
+    !["supabase", "s3", "forge", "local", "vps-private"].includes(
       file.storageProvider || ""
     ) ||
     !file.storageOrigin ||

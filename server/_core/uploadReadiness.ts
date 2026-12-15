@@ -28,6 +28,8 @@ export function createUploadReadiness(): RequestHandler {
   function storageReady(): Promise<boolean> {
     const binding = getStorageBinding();
     const provider = binding.storageProvider;
+    // Binding the pilot volume rechecks its mount and permissions each time.
+    if (provider === "vps-private") return Promise.resolve(true);
     if (provider !== "supabase" && provider !== "s3") return Promise.resolve(false);
     const key = JSON.stringify(binding);
     if (cached?.key === key && cached.until > Date.now()) return Promise.resolve(cached.ready);

@@ -1,0 +1,24 @@
+[Unit]
+Description=Pass IRB TLS unchanged to the private IRB ingress
+Requires=irb-ingress.socket
+After=irb-ingress.socket
+
+[Service]
+User=deploy-irb
+Group=deploy-irb
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=256 /home/deploy-irb/hybrid/edge/ingress.sock
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX AF_INET
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+MemoryMax=96M
+TasksMax=12
+CPUQuota=50%
+Restart=on-failure

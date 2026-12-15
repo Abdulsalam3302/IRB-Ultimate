@@ -98,6 +98,22 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     expect(await (await db.getDb())!.select().from(applicationScreeningJobs).where(inArray(applicationScreeningJobs.applicationId, [app.id]))).toHaveLength(1);
   });
 
+  it("preserves a complete draft when formal intake is paused", async () => {
+    const saved = process.env.IRB_INTAKE_MODE;
+    const app = await application({ status: "stage2_pending" });
+    try {
+      process.env.IRB_INTAKE_MODE = "draft";
+      expect(await caller(applicant).application.getSubmissionReadiness({id: app.id})).toMatchObject({
+        canSubmit: false, blockers: [{code: "DRAFT_ONLY"}],
+      });
+      await expect(caller(applicant).application.submit({id: app.id})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+      expect((await db.getApplicationById(app.id))?.submittedAt).toBeNull();
+    } finally {
+      if (saved === undefined) delete process.env.IRB_INTAKE_MODE;
+      else process.env.IRB_INTAKE_MODE = saved;
+    }
+  });
+
   it("accepts a complete short-answer protocol without a numeric AI gate and assigns by category", async () => {
     const app = await application({ status: "stage2_pending", irbCategory: "expedited", sampleSize: "50", stage1Passed: false, stage2Passed: false, stage1AiScore: null, stage2AiScore: null });
     const readiness = await caller(applicant).application.getSubmissionReadiness({ id: app.id });

@@ -1,3 +1,4 @@
+import { draftOnly } from "./intake";
 import type { Application } from "../../drizzle/schema";
 import { STAGE2_FIELDS as FIELD_LABELS } from "../../shared/stage2Fields";
 import {
@@ -67,9 +68,10 @@ export function getSubmissionReadiness(app: Application) {
       labelAr: labels[1],
     };
   });
+  const paused = draftOnly();
   return {
     canSubmit:
-      !alreadySubmitted && validateApplicationReadiness(app).readyToSubmit,
+      !paused && !alreadySubmitted && validateApplicationReadiness(app).readyToSubmit,
     missingFields,
     blockers: alreadySubmitted
       ? [
@@ -79,7 +81,11 @@ export function getSubmissionReadiness(app: Application) {
             messageAr: "تم تقديم هذا الطلب بالفعل.",
           },
         ]
-      : [],
+      : paused ? [{
+          code: "DRAFT_ONLY",
+          messageEn: "Your draft is saved. Formal submission will open after committee authorization.",
+          messageAr: "مسودتك محفوظة. سيتاح التقديم الرسمي بعد اعتماد اللجنة.",
+        }] : [],
     ai: {
       stage1: reviewState(app.stage1AiFeedback, app.stage1AiScore),
       stage2: reviewState(app.stage2AiFeedback, app.stage2AiScore),

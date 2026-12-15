@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { draftOnly } from "../services/intake";
 import { safeErrorCode, safeLogError } from "./safeLog";
 import { isDatabaseAvailabilityError } from "./dbAvailability";
 import express, { type Request, type Response, type NextFunction } from "express";
@@ -99,8 +100,11 @@ async function startServer() {
     void (async () => {
       while (await assignDirectoryNumbers() === 300) await new Promise(resolve => setTimeout(resolve, 50));
     })().catch(err => console.error("[directory] Account numbering incomplete",safeLogError(err)));
-    stops.push(startEmailOutboxWorker(), startSubmissionScreeningWorker(), startStorageDeletionWorker(), startReviewSlaWorker());
-    startCertificateBackupScheduler();
+    stops.push(startEmailOutboxWorker(), startStorageDeletionWorker());
+    if (!draftOnly()) {
+      stops.push(startSubmissionScreeningWorker(), startReviewSlaWorker());
+      startCertificateBackupScheduler();
+    }
     void ensureDefaultCommittee()
       .then(r => console.log("[committee] auto-enroll", r))
       .catch(err => console.warn("[committee] auto-enroll failed", safeLogError(err)));

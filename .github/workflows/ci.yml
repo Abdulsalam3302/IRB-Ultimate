@@ -87,6 +87,13 @@ jobs:
           npm ci --omit=dev --ignore-scripts
           npm audit --omit=dev --audit-level=low
 
+      - name: Verify isolated production gateway
+        working-directory: infra/vps/gateway
+        run: |
+          npm ci --ignore-scripts
+          npm audit --audit-level=low
+          node verify.mjs
+
       - name: Typecheck
         run: pnpm check
 
@@ -97,6 +104,7 @@ jobs:
         run: |
           python3 -IB infra/vps/host-preflight-test.py
           python3 -I infra/vps/stack-check.py
+          python3 -I infra/vps/hybrid-check.py
           python3 -I infra/vps/pilot-check.py
           python3 -I infra/vps/recovery-test.py
           python3 -I scripts/test_rotate_vercel_token.py

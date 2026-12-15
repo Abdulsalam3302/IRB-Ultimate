@@ -22,10 +22,13 @@ openssl x509 -in "$private/dbcerts/db.crt" -noout -checkend 2592000 >/dev/null 2
 systemctl --user is-active --quiet irb-engine.service 2>/dev/null || fail 'engine service inactive'
 "$docker" info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -q '"name=rootless"' ||
   fail 'rootless engine unavailable'
-# Reject extra workloads in this dedicated engine. Image EXPOSE metadata
+# Reject unknown projects and check this pilot independently of live health.
+projects=$("$docker" ps --format '{{.Label "com.docker.compose.project"}}') || fail 'cannot list projects'
+if grep -qvxE "irb-private|irb-live" <<<"$projects"; then fail "unknown project"; fi
+# Image EXPOSE metadata
 # alone does not imply a published host port.
-names=$("$docker" ps --format '{{.Names}}' 2>/dev/null) || fail 'cannot list containers'
-[[ $(printf '%s\n' "$names" | wc -l) -eq 5 ]] || fail 'expected five running containers'
+names=$("$docker" ps --filter label=com.docker.compose.project=irb-private --format '{{.Names}}' 2>/dev/null) || fail 'cannot list containers'
+[[ $(printf '%s\n' "$names" | wc -l) -eq 5 ]] || fail 'expected five pilot containers'
 format='{{.State.Status}} {{.State.Health.Status}} {{.HostConfig.NetworkMode}} {{if .HostConfig.PortBindings}}published{{else}}0{{end}} {{.HostConfig.PublishAllPorts}}{{range .NetworkSettings.Ports}}{{if .}} published{{end}}{{end}}'
 for service in app caddy db clamav clamav-fallback; do
   name="irb-private-$service-1"

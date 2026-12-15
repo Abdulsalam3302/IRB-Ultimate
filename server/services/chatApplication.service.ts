@@ -1,3 +1,4 @@
+import { containsChatIdentifier, redactSecrets as scrub } from "../_core/modelPrivacy";
 import { canEditApplication } from "../../shared/applicationWorkflow";
 import { TRPCError } from "@trpc/server";
 import * as db from "../db";
@@ -110,27 +111,8 @@ export function detectChatLang(text: string, hint?: string): "ar" | "en" {
   return arabic > latin ? "ar" : "en";
 }
 
-export function redactSecrets(text: string, maxLength = CHAT_MAX_CONTENT): string {
-  return String(text ?? "")
-    .replace(/sk-[a-zA-Z0-9_-]{8,}/g, "[redacted]")
-    .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [redacted]")
-    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]+/g, "[redacted-jwt]")
-    .replace(/(api[_-]?key|password|secret|token)\s*[:=]\s*\S+/gi, "$1=[redacted]")
-    .replace(/(?:كلمة (?:المرور|السر)|رمز الدخول)\s*[:=]\s*\S+/g, "[redacted]")
-    .replace(/\b(?:sb_secret_|gh[pousr]_|github_pat_|re_)[a-zA-Z0-9_-]{12,}/g, "[redacted]")
-    .replace(/\0/g, "")
-    .slice(0, maxLength);
-}
-
-// Omit the entire turn instead of attempting to redact part of a patient record.
-// This catches common labelled identifiers. Free text still requires applicant care.
-export function containsChatIdentifier(text: string): boolean {
-  const value = text.normalize("NFKC").replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, "");
-  return /\b(?:mrn|patient\s*(?:id|no\.?|number)|medical record(?: number)?|national\s*id|iqama)\s*(?:is\s+)?[:=#-]?\s*[a-z-]{0,6}[\d٠-٩۰-۹]{3}/i.test(value)
-    || /(?:رقم\s*)?(?:الهوية|الإقامة|السجل الطبي|الملف الطبي|رقم المريض)\s*[:=#-]?\s*[\d٠-٩۰-۹]{3}/.test(value)
-    || /(?:patient(?:['’]s)? name|participant name|اسم المريض|اسم المشارك)\s*(?:is\s+|[:=])\s*\S/i.test(value)
-    || /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(value);
-}
+export { containsChatIdentifier };
+export const redactSecrets = (text: string, maxLength = CHAT_MAX_CONTENT) => scrub(text, maxLength);
 
 function omitFromModel(text: string): boolean {
   return containsChatIdentifier(text) || classifyChatRisk(text) !== "none" || /\[redacted(?:-jwt)?\]/.test(text);

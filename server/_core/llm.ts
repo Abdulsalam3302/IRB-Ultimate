@@ -1,3 +1,4 @@
+import { protectModelText } from "./modelPrivacy";
 import { ENV } from "./env";
 import { Semaphore } from "./concurrency";
 import { boundedInt } from "./limits";
@@ -168,7 +169,7 @@ const normalizeMessage = (message: Message) => {
       role,
       name,
       tool_call_id,
-      content,
+      content: protectModelText(content),
     };
   }
 
@@ -179,14 +180,16 @@ const normalizeMessage = (message: Message) => {
     return {
       role,
       name,
-      content: contentParts[0].text,
+      content: protectModelText(contentParts[0].text),
     };
   }
 
   return {
     role,
     name,
-    content: contentParts,
+    content: contentParts.map(part => part.type === "text"
+      ? { ...part, text: protectModelText(part.text) }
+      : part),
   };
 };
 

@@ -1,0 +1,62 @@
+{
+	admin off
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 50s
+			idle 90s
+		}
+	}
+	log {
+		exclude http.log.error
+	}
+}
+
+http://:8080 {
+	bind 127.0.0.1
+	respond /live 200
+}
+
+https://{$IRB_ORIGIN} {
+	bind 127.0.0.1 unix//run/irb/ingress.sock|0600
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+			disable_http_challenge
+		}
+	}
+	header -Server
+	header Cache-Control "private, no-store"
+	@edge {
+		import /run/irb-edge/header
+		header_regexp X-Irb-Client-IP ^[a-fA-F0-9:.]{2,45}$
+	}
+	handle @edge {
+		@signin path /login /sign-in
+		redir @signin /auth 302
+		redir /mcp /api/mcp 307
+		request_body {
+			max_size 22020096
+		}
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		encode @assets zstd gzip
+		reverse_proxy app:3000 {
+			header_up Host irb-sa.org
+			header_up -Forwarded
+			header_up -X-Real-IP
+			header_up X-Forwarded-Host irb-sa.org
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-For {http.request.header.X-Irb-Client-IP}
+			header_up -X-Irb-Edge
+			header_up -X-Irb-Client-IP
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 150s
+			}
+		}
+	}
+	respond 404
+}

@@ -1,3 +1,4 @@
+import { draftOnly } from "./services/intake";
 import { appeals, directory } from "../drizzle/governanceSchema";
 import { canEditApplication } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
@@ -577,6 +578,9 @@ export async function updateEditableApplication(
 
 /** One durable submission claim, assignments, counters, audit and snapshot. */
 export async function submitApplicationForReview(applicationId: number, applicantId: number) {
+  if (draftOnly()) throw new TRPCError({
+    code: "PRECONDITION_FAILED", message: "Formal submission is paused. Your draft remains available.",
+  });
   const dbi = await getDb();
   if (!dbi) throw new Error("Database not available");
   return dbi.transaction(async tx => {
@@ -1072,12 +1076,12 @@ export async function addFileUpload(data: InsertFileUpload, cleanupReservationId
     await lockStorageQuota(tx);
     const [user] = await tx.select().from(users).where(eq(users.id, data.userId)).for("update");
     if (!user || user.loginMethod === "deleted") throw new TRPCError({ code: "UNAUTHORIZED" });
-    if (cleanupReservationId !== undefined) await commitStorageReservation(tx, cleanupReservationId, data);
-    await assertStorageAllowance(tx, data.userId, data.fileSize || 0);
     if (data.applicationId) {
       const [app] = await tx.select().from(applications).where(eq(applications.id, data.applicationId)).for("update");
       if (!app || !canEditApplication(app) || (app.applicantId !== data.userId && user.role !== "admin")) throw new TRPCError({ code: "CONFLICT", message: "Application is no longer accepting uploads." });
     }
+    if (cleanupReservationId !== undefined) await commitStorageReservation(tx, cleanupReservationId, data);
+    await assertStorageAllowance(tx, data.userId, data.fileSize || 0);
     const result = await tx.insert(fileUploads).values(data);
     const id = result[0].insertId;
     await tx.update(fileUploads).set({ fileUrl: `/api/irb/files/${id}` }).where(eq(fileUploads.id, id));

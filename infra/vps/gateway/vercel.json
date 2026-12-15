@@ -1,0 +1,9 @@
+{
+  "framework": null,
+  "installCommand": "npm ci --ignore-scripts --no-fund",
+  "buildCommand": "node -e \"if(!process.env.IRB_EDGE_TOKEN || !process.env.IRB_ORIGIN) process.exit(1)\"",
+  "outputDirectory": "public",
+  "redirects": [
+    {"source": "/:path*", "has": [{"type": "host", "value": "www.irb-sa.org"}], "destination": "https://irb-sa.org/:path*", "permanent": true}
+  ]
+}

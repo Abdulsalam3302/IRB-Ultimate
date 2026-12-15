@@ -169,7 +169,9 @@ export default function SubmitApplication() {
                       id="submission-readiness"
                       className="font-semibold mb-2"
                     >
-                      {readiness.canSubmit
+                      {readiness.blockers.some(item => item.code === "DRAFT_ONLY")
+                        ? isAr ? "إعداد المسودة" : "Draft preparation"
+                        : readiness.canSubmit
                         ? isAr
                           ? "المعلومات والإقرارات المطلوبة مكتملة"
                           : "Required information and declarations are complete"

@@ -14,6 +14,17 @@ describe("LLM transport and incomplete evidence", () => {
   it("does not repair truncated assessment into an approval", () => {
     expect(safeJsonParse('{"passed":true,"score":100')).toEqual({});
   });
+  it("withholds identified records and scrubs contact details before transport", async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "OK" }, finish_reason: "stop" }] })));
+    vi.stubGlobal("fetch", fetcher);
+    for (const content of ['{"MRN":"123456"}', "رقم الملف الطبي: ١٢٣٤"]) {
+      await expect(invokeLLM({ messages: [{ role: "user", content }] })).rejects.toThrow("identifying information");
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+    await invokeLLM({ messages: [{ role: "user", content: "Contact test@example.org or +966512345678 password=example" }] });
+    const [, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect(String(init.body)).not.toMatch(/test@example|966512345678|password=example/);
+  });
   it("bounds deep completion tokens and normalizes an existing /v1 base", async () => {
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "OK" }, finish_reason: "stop" }] })));
     vi.stubGlobal("fetch", fetcher);

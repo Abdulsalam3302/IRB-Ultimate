@@ -16,6 +16,7 @@ COPY server ./server
 COPY drizzle ./drizzle
 COPY scripts/build-public-pages.ts scripts/scanner-worker-core.mjs ./scripts/
 ARG VITE_PUBLIC_SITE_URL
+ARG VITE_IRB_INTAKE_MODE
 ARG VITE_SUPABASE_URL
 ARG SUPABASE_BROWSER_PUBLIC
 ARG VITE_PUBLIC_ANALYTICS_ENABLED=0

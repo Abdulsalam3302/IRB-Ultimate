@@ -3,7 +3,7 @@ import { useT } from "@/contexts/LanguageContext";
 
 /** Platform scope notice. */
 export function PlatformNotice() {
-  const { t } = useT();
+  const { t, lang } = useT();
 
   return (
     <div
@@ -12,7 +12,11 @@ export function PlatformNotice() {
     >
       <div className="container flex items-start justify-center gap-2 max-w-4xl mx-auto">
         <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-forest-700" aria-hidden />
-        <span>{t("platform.notice")}</span>
+        <span>{import.meta.env.VITE_IRB_INTAKE_MODE === "draft"
+          ? lang === "ar"
+            ? "إعداد المسودات فقط. التقديم الرسمي وإصدار الشهادات غير متاحين بعد. استخدم أمثلة غير سرية واحذف بيانات الأشخاص قبل الرفع أو استخدام الذكاء الاصطناعي الخارجي."
+            : "Draft preparation only. Formal review and certificates are pending committee authorization. Use non-confidential examples and remove personal details before uploads or external AI assistance."
+          : t("platform.notice")}</span>
       </div>
     </div>
   );

@@ -1,0 +1,133 @@
+# Production IRB only. A distinct Compose project, no host TCP/UDP bindings.
+name: irb-live
+x-base: &base
+  restart: unless-stopped
+  read_only: true
+  security_opt: [no-new-privileges:true]
+  logging: {driver: local, options: {max-size: "8m", max-file: "3"}}
+x-scanner: &scanner
+  <<: *base
+  pull_policy: never
+  image: irb-vps-clamav:1.5.4
+  mem_limit: 3500m
+  cpus: 1
+  pids_limit: 128
+  tmpfs:
+    - /run/clamav:rw,noexec,nosuid,nodev,size=256m
+    - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+  stop_grace_period: 30s
+  networks: [scanning, updates]
+services:
+  clamav:
+    <<: *scanner
+    volumes: [primary:/var/lib/clamav]
+  clamav-fallback:
+    <<: *scanner
+    volumes: [secondary:/var/lib/clamav]
+  app:
+    <<: *base
+    pull_policy: never
+    image: irb-vps-app:${RELEASE:?Supply a full release commit}
+    init: true
+    cap_drop: [ALL]
+    mem_limit: 3g
+    cpus: 2
+    pids_limit: 400
+    shm_size: 256m
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777"]
+    networks: [application, scanning, egress]
+    stop_grace_period: 30s
+    volumes:
+      - certificate-cache:/app/uploads
+      - type: bind
+        source: ${IRB_LIVE:?Provide absolute deployment path}/application.env
+        target: /run/irb.env
+        read_only: true
+        bind: {create_host_path: false}
+    # Keep credentials off Docker inspect and out of the build environment.
+    command: ["sh", "-ec", "node scripts/check-pdf-runtime.mjs && exec node --env-file=/run/irb.env dist/index.js"]
+    environment:
+      RELEASE: ${RELEASE}
+      NODE_ENV: production
+      TZ: UTC
+      HOME: /tmp
+      PORT: "3000"
+      IRB_HOST: vps
+      IRB_INTAKE_MODE: draft
+      IRB_SYNTHETIC_PILOT: "false"
+      VITE_APP_ID: irb-sa-prod
+      PUBLIC_APP_URL: https://irb-sa.org
+      PUBLIC_SITE_URL: https://irb-sa.org
+      ALLOWED_ORIGINS: https://irb-sa.org
+      TRUST_PROXY_HOPS: "1"
+      DATABASE_POOL_MAX: "8"
+      DATABASE_QUEUE_MAX: "40"
+      STAFF_MFA_REQUIRED: "true"
+      DEV_LOGIN_ENABLED: "0"
+      PILOT_LOGIN_ENABLED: "0"
+      IRB_ISSUANCE_ENABLED: "false"
+      PUBLIC_REGISTRY_ENABLED: "false"
+      ALLOW_LOCAL_STORAGE: "false"
+      STORAGE_PROVIDER: supabase
+      UPLOAD_SCAN_REQUIRED: "true"
+      UPLOAD_SCANNER_MODE: clamav
+      CLAMAV_HOST: clamav
+      CLAMAV_FALLBACK_HOST: clamav-fallback
+      CLAMAV_PORT: "3310"
+      CLAMAV_MAX_CONCURRENT: "2"
+      CLAMAV_SCAN_TIMEOUT_MS: "26000"
+      SCANNER_EXPECTED_ENGINE: "1.5.4"
+      PDF_MAX_CONCURRENCY: "1"
+      LLM_API_URL: https://api.minimax.io/v1
+      LLM_PROVIDER: openai
+      LLM_MODEL: MiniMax-M3.1-Flash
+      LLM_USER_DAILY_LIMIT: "10"
+      LLM_GLOBAL_DAILY_LIMIT: "60"
+      LLM_MAX_CONCURRENCY: "2"
+      LLM_MAX_TOKENS: "6144"
+      LLM_FAST_MAX_TOKENS: "2048"
+      LLM_TIMEOUT_MS: "55000"
+      MAIL_PROVIDER: resend
+      MAIL_FROM: committee@irb-sa.org
+      MAIL_DAILY_LIMIT: "90"
+  caddy:
+    <<: *base
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    environment:
+      IRB_ORIGIN: ${IRB_ORIGIN:?Verified DNS hostname required}
+    networks: [application, acme]
+    cap_drop: [ALL]
+    mem_limit: 256m
+    cpus: 0.75
+    pids_limit: 96
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+    volumes:
+      - ./Hybrid.Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - config:/config
+      - type: bind
+        source: ${IRB_LIVE}/edge
+        target: /run/irb
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${IRB_LIVE}/header
+        target: /run/irb-edge/header
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/live"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+networks:
+  application: {internal: true}
+  scanning: {internal: true}
+  updates: {}
+  egress: {}
+  acme: {}
+volumes:
+  primary: {}
+  secondary: {}
+  certificate-cache: {}
+  certificates: {}
+  config: {}

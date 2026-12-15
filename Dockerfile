@@ -46,8 +46,9 @@ COPY --from=build /app/dist ./dist
 # runtime read access to these fixed artifacts without copying any secrets.
 COPY --from=build --chmod=u=rwX,go=rX /app/drizzle ./drizzle
 COPY --chmod=0644 package.json ./
-COPY --chmod=0644 scripts/check-pdf-runtime.mjs ./scripts/
+COPY --chmod=u=rwX,go=rX scripts/check-pdf-runtime.mjs ./scripts/check-pdf-runtime.mjs
 USER node
+RUN test -r scripts/check-pdf-runtime.mjs && test -r drizzle/meta/_journal.json && test -r dist/index.js
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/api/ready',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["sh", "-c", "node scripts/check-pdf-runtime.mjs && exec node dist/index.js"]

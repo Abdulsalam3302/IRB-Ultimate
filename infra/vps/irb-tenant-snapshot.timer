@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly private IRB snapshot
+
+[Timer]
+OnCalendar=*-*-* 01:20:00 UTC
+RandomizedDelaySec=5min
+Persistent=true
+Unit=irb-tenant-snapshot.service
+
+[Install]
+WantedBy=timers.target

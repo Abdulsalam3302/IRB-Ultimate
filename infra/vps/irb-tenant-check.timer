@@ -1,0 +1,11 @@
+[Unit]
+Description=Check private IRB tenant five minutes apart after scanner warmup
+
+[Timer]
+OnActiveSec=12min
+OnUnitActiveSec=5min
+AccuracySec=10s
+Unit=irb-tenant-check.service
+
+[Install]
+WantedBy=timers.target

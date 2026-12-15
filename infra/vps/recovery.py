@@ -178,6 +178,15 @@ def check(project, env, selected):
     sid, expected = snapshot(project, env, selected)
     size = int(os.getenv("IRB_CHECK_MEMORY_GIB", "2"))
     require(2 <= size <= 64, "Set IRB_CHECK_MEMORY_GIB between 2 and 64.")
+    def compare(client):
+        count, restored = inventory(client)
+        require(restored == expected, "Restored table inventory mismatch.")
+        return count
+    count = verify_isolated_database(readback(sid), env, size, compare)
+    print(f"Isolated restore verified {sid} ({count} tables).")
+
+
+def verify_isolated_database(source_command, env, size, compare):
     # Create an independent empty server. No caller-supplied target, volumes, host
     # paths, network, inbound listeners, application services or saved DB credentials.
     create = [*DOCKER, "run", "--detach", "--rm", "--pull=never", "--network=none", "--read-only",
@@ -202,7 +211,7 @@ def check(project, env, selected):
             time.sleep(1)
         else:
             raise RuntimeError("Isolated database failed to become ready.")
-        with sp.Popen(readback(sid), stdout=sp.PIPE, stderr=sp.DEVNULL, env=env) as reader:
+        with sp.Popen(source_command, stdout=sp.PIPE, stderr=sp.DEVNULL, env=env) as reader:
             try:
                 result = sp.run(client, stdin=reader.stdout, stdout=sp.DEVNULL,
                                 stderr=sp.DEVNULL, timeout=5400)
@@ -211,15 +220,14 @@ def check(project, env, selected):
             finally:
                 if reader.poll() is None:
                     reader.kill()
-        count, restored = inventory(client)
-        require(restored == expected, "Restored table inventory mismatch.")
+        count = compare(client)
         run([*DOCKER, "exec", cid, "sh", "-ec",
              'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; exec mariadb-check --no-defaults '
              '--protocol=socket -u root --check irb_validation'],
             "Restored tables failed integrity check.", discard=True, timeout=1200)
     finally:
         run([*DOCKER, "rm", "--force", cid], "Check isolated restore container cleanup.")
-    print(f"Isolated restore verified {sid} ({count} tables).")
+    return count
 
 
 def main():

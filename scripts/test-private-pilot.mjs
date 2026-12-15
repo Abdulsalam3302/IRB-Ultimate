@@ -1,11 +1,12 @@
 /**
- * Node 24, on the operator's Mac with an existing Unix socket forwarded to
- * the isolated synthetic VPS HTTPS listener. No DNS, TCP fallback or redirects.
+ * Node 24, with the private Unix socket and CA provided by tenant-flow.sh.
+ * No DNS, TCP fallback or redirects.
  *
  * IRB_PILOT_SOCKET=/absolute/path/stage.sock IRB_PILOT_CA=/absolute/path/root.crt \
  *   node scripts/test-private-pilot.mjs
  *
  * IRB_PILOT_TEST_AI=1 opts into one potentially billable drafting request.
+ * IRB_PILOT_SNAPSHOT_WINDOW=1 allows a 90-second backup drill before erasure.
  * Creates two disposable native accounts. The application removes the draft
  * and file row during self-erasure. Verify the asynchronous object deletion
  * separately on the host. The app retains anonymised accounts and audit events.
@@ -44,7 +45,7 @@ async function configure() {
   };
 }
 
-async function send(path, { cookie, body, status = 200 } = {}) {
+async function send(path, { cookie, body, status = 200, authRetry = false } = {}) {
   const data = body === undefined ? undefined : JSON.stringify(body);
   const res = await new Promise((resolve, reject) => {
     const req = request(
@@ -52,7 +53,7 @@ async function send(path, { cookie, body, status = 200 } = {}) {
         ...transport,
         path,
         method: data === undefined ? "GET" : "POST",
-        signal: AbortSignal.timeout(45_000),
+        signal: AbortSignal.timeout(60_000),
         headers: {
           host: hostname,
           origin,
@@ -74,6 +75,15 @@ async function send(path, { cookie, body, status = 200 } = {}) {
     size += chunk.length;
     requireCheck(size <= 512 * 1024);
     chunks.push(chunk);
+  }
+  // Rapid repeat tests share a single source IP. Respect a single explicit
+  // authentication cooldown, including during cleanup after a failed run.
+  if (authRetry && res.statusCode === 429) {
+    const delay = Number(res.headers["retry-after"]);
+    if (Number.isInteger(delay) && delay > 0 && delay <= 60) {
+      await new Promise(resolve => setTimeout(resolve, delay * 1000 + 250));
+      return send(path, { cookie, body, status });
+    }
   }
   if (res.statusCode !== status) {
     step += ` (expected HTTP ${status}, got ${res.statusCode})`;
@@ -115,6 +125,7 @@ async function authenticate(account, mode) {
   const { email, password } = account;
   const res = await send(`/api/auth/${mode}`, {
     body: { email, password, name: "Synthetic Pilot Researcher" },
+    authRetry: true,
   });
   const auth = res.json();
   requireCheck(auth.ok === true && auth.role === "user");
@@ -267,7 +278,12 @@ async function run() {
   }
 
   step = "scanned upload";
-  const bytes = Buffer.from(`Synthetic private pilot file ${randomUUID()}\n`);
+  const drill = process.env.IRB_PILOT_SNAPSHOT_WINDOW === "1";
+  const bytes = Buffer.from(
+    drill
+      ? "IRB synthetic restore exercise\n"
+      : `Synthetic private pilot file ${randomUUID()}\n`
+  );
   const upload = await rpc(
     applicant,
     "application.uploadFile",
@@ -306,6 +322,11 @@ async function run() {
   step = "other researcher file denial";
   await expectDenied(403, other.cookie);
   passed.push("anonymous and unrelated researcher access denied");
+
+  if (drill) {
+    console.log("SYNTHETIC_SNAPSHOT_WINDOW");
+    await new Promise(resolve => setTimeout(resolve, 90_000));
+  }
 
   step = "applicant erasure and object deletion queue";
   const result = await erase(applicant);

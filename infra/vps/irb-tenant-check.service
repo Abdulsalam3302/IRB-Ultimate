@@ -1,0 +1,14 @@
+[Unit]
+Description=Check private IRB tenant health and isolation
+After=irb-engine.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash %h/current/infra/vps/tenant-check.sh
+TimeoutStartSec=90s
+UMask=0077
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX
+LimitCORE=0
+StandardOutput=null
+StandardError=journal

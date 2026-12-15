@@ -1,0 +1,13 @@
+[Unit]
+Description=Encrypted IRB synthetic database and object backup
+After=irb-engine.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash %h/current/infra/vps/tenant-snapshot.sh
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX
+LimitCORE=0
+Nice=10

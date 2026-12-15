@@ -2,6 +2,8 @@
 
 **Review candidate · 12 December 2026.** No purchase, DNS change or production migration is implied by this directory. The current public service stays on its existing hosts until owner approval and a verified handover. The owner handles NCBE registration. This deployment holds issuance and public registry publication off. An AI result cannot grant or refuse ethics approval.
 
+For the shared host, follow the [private SSH-only pilot](tenant.md). The commands below describe the separate standalone deployment.
+
 ## What to order
 
 For a single initial site, ask for a monthly Saudi-hosted Linux VPS with **8 vCPUs, 24 GB RAM and 300 GB NVMe** or more. Use a clean Ubuntu Server 24.04 LTS x86-64 image, a dedicated public IPv4, provider firewall, SSH public-key support, emergency console and a documented upgrade path. Check backup and support locations, bandwidth overage, renewals and cancellation in writing. Allow extra RAM for a second scanner and a full Supabase installation. At 24 GB keep builds, restores and heavy processing apart and measure peak memory before enabling the standby. For the full stack under concurrent workloads, start at 32–48 GB or isolate storage on another host after benchmarking.

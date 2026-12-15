@@ -42,9 +42,11 @@ RUN node node_modules/playwright/cli.js install --with-deps --only-shell chromiu
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/uploads && chown node:node /app/uploads
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/drizzle ./drizzle
-COPY package.json ./
-COPY scripts/check-pdf-runtime.mjs ./scripts/
+# A private checkout may have a restrictive umask. Give the unprivileged
+# runtime read access to these fixed artifacts without copying any secrets.
+COPY --from=build --chmod=u=rwX,go=rX /app/drizzle ./drizzle
+COPY --chmod=0644 package.json ./
+COPY --chmod=0644 scripts/check-pdf-runtime.mjs ./scripts/
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/api/ready',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

@@ -1,5 +1,5 @@
 import { canEditApplication } from "@shared/applicationWorkflow";
-import { readUploadBase64 } from "@/lib/files";
+import { useApplicationUpload } from "@/hooks/useApplicationUpload";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -62,25 +62,20 @@ function DeclarationForm({ appId }: { appId: number }) {
   }, [app]);
 
   const saveDeclaration = trpc.application.saveDeclaration.useMutation();
-  const uploadFile = trpc.application.uploadFile.useMutation();
+  const uploadFile = useApplicationUpload(appId);
 
   const allChecked = honesty && nbce && consent && policy;
 
   const handleCertUpload = async (file: File) => {
     setUploading(true);
     try {
-      const base64 = await readUploadBase64(file);
-      const result = await uploadFile.mutateAsync({
-        fileName: file.name,
-        fileData: base64,
-        contentType: file.type,
-        applicationId: appId,
-        category: "nbce_certificate",
-      });
+      const result = await uploadFile(file, "nbce_certificate");
       setCertUrl(result.url);
       toast.success(isAr ? "تم رفع الشهادة بنجاح" : "Certificate uploaded successfully");
-    } catch (error: any) {
-      toast.error(isAr ? "فشل رفع الشهادة" : "Failed to upload certificate");
+    } catch {
+      toast.error(isAr
+        ? "تعذّر رفع الشهادة. تحقّق من نوع الملف وحجمه (حتى 15 ميغابايت) ثم أعد المحاولة."
+        : "Could not upload the certificate. Check the format and size (up to 15 MB), then retry.");
     } finally {
       setUploading(false);
     }

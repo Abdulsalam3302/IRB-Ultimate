@@ -128,6 +128,8 @@ describe("shared rate allowance protection", () => {
 describe("upload admission before request-body parsing", () => {
   it.each([
     "/api/trpc/nested/application.uploadFile",
+    "/api/trpc/application.uploadChunk",
+    "/api/trpc/auth.me,application.uploadChunk?batch=1",
     "/api/trpc/application.uploadFile,application.uploadFile?batch=1",
   ])("applies early authentication to every upload URL resolved by tRPC: %s", async path => {
     const server = await appServer();
@@ -147,13 +149,14 @@ describe("upload admission before request-body parsing", () => {
     const statuses: number[] = [];
     for (const path of [
       "/API/TRPC/application.uploadFile",
+      "/api/trpc/application.uploadChunk",
       "/api/trpc/nested/application.uploadFile",
       "/api/trpc/application.uploadFile,application.uploadFile?batch=1",
     ]) {
       statuses.push((await server.send(path, { cookie }).response).status);
     }
     server.held[0].json({ complete: true }); await holding.response;
-    expect(statuses).toEqual([429, 429, 429]);
+    expect(statuses).toEqual([429, 429, 429, 429]);
     expect((await server.send("/api/trpc/nested/application.uploadFile", { cookie }).response).status).toBe(200);
   });
 

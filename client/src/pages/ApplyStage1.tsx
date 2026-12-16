@@ -5,7 +5,7 @@ import {
   reviewCategoryLabel,
 } from "@shared/applicationLabels";
 import { stage1FieldLabel, labelStage1Text } from "@shared/stage1Fields";
-import { readUploadBase64 } from "@/lib/files";
+import { useApplicationUpload } from "@/hooks/useApplicationUpload";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import {
@@ -169,7 +169,7 @@ function Stage1Editor({ appId }: { appId: number }) {
 
   const saveStage1 = trpc.application.saveStage1.useMutation();
   const runAiReview = trpc.application.runStage1Review.useMutation();
-  const uploadFile = trpc.application.uploadFile.useMutation();
+  const uploadFile = useApplicationUpload(appId);
   const addAuthor = trpc.authors.add.useMutation();
   const removeAuthor = trpc.authors.remove.useMutation();
   const aiEnhanceStage1 = trpc.application.aiEnhanceStage1.useMutation();
@@ -310,17 +310,10 @@ function Stage1Editor({ appId }: { appId: number }) {
     field: "questionnaireFileUrl" | "supplementaryFilesJson"
   ) => {
     try {
-      const base64 = await readUploadBase64(file);
-      const result = await uploadFile.mutateAsync({
-        fileName: file.name,
-        fileData: base64,
-        contentType: file.type,
-        applicationId: appId,
-        category:
-          field === "supplementaryFilesJson"
-            ? "supplementary"
-            : "questionnaire",
-      });
+      const result = await uploadFile(
+        file,
+        field === "supplementaryFilesJson" ? "supplementary" : "questionnaire"
+      );
       if (field === "supplementaryFilesJson") {
         setForm(prev => {
           const existing = safeParseSupplementary(prev.supplementaryFilesJson);

@@ -29,6 +29,8 @@ import { assertStorageBinding, storagePut } from "./storage";
 import { reserveStorageUpload, expediteStorageCleanup } from "./services/storageDeletion";
 import { scanUploadedFile } from "./services/uploadScanner";
 import { assertUploadArchiveSafe } from "./services/uploadArchiveGuard";
+import { appendUploadChunk, consumeUploadChunks } from "./services/uploadChunks";
+import type { TrpcContext } from "./_core/context";
 import * as emailService from "./emailService";
 import { searchLiterature } from "./literature";
 import { classifyUa, resolveCoarseGeo } from "./_core/analyticsGeo";
@@ -195,6 +197,16 @@ function matchesMagicBytes(buffer: Buffer, contentType: string): boolean {
 const MAX_AUTHORS_PER_APPLICATION = 25;
 
 // ─── Application Router ─────────────────────────────────────────────────────
+
+async function requireEditableUpload(user: NonNullable<TrpcContext["user"]>, applicationId: number) {
+  const app = await db.getApplicationById(applicationId);
+  if (!app) throw new TRPCError({ code: "NOT_FOUND", message: "Application not found" });
+  if (app.applicantId !== user.id) {
+    if (user.role !== "admin") throw new TRPCError({ code: "FORBIDDEN" });
+    assertStaffMfa(user);
+  }
+  assertApplicantCanEdit(app);
+}
 
 const applicationRouter = router({
   create: protectedProcedure
@@ -839,27 +851,36 @@ const applicationRouter = router({
       return result;
     }),
 
-  // Upload file to S3
+  // Keep requests below the edge payload limit. Unscanned fragments have no
+  // download URL and cannot reach durable storage through this procedure.
+  uploadChunk: protectedProcedure
+    .input(z.object({
+      applicationId: z.number().int().positive(),
+      uploadId: z.string().uuid(),
+      index: z.number().int().min(0).max(9),
+      total: z.number().int().min(1).max(10),
+      fileData: z.string().min(1).max(2_097_152),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      await requireEditableUpload(ctx.user, input.applicationId);
+      return appendUploadChunk(ctx.user.id, input);
+    }),
+
+  // One final validation, scan and storage path for both transfer modes.
   uploadFile: protectedProcedure
     .input(z.object({
       fileName: z.string().min(1).max(255),
-      fileData: z.string().min(1).max(28_000_000), // ~21 MB after base64 decode
+      fileData: z.string().max(28_000_000),
+      uploadId: z.string().uuid().optional(),
       contentType: z.string().min(1).max(128),
       applicationId: z.number().int().positive().optional(),
       category: z.enum(["questionnaire", "supplementary", "nbce_certificate", "rejection_file", "additional_document", "other"]).optional(),
     }))
     .mutation(async ({ ctx, input }) => {
-      // Enforce ownership BEFORE writing to storage, so an attacker cannot
-      // pollute another user's application file list.
-      if (input.applicationId !== undefined) {
-        const app = await db.getApplicationById(input.applicationId);
-        if (!app) throw new TRPCError({ code: "NOT_FOUND", message: "Application not found" });
-        if (app.applicantId !== ctx.user.id && ctx.user.role !== "admin") {
-          throw new TRPCError({ code: "FORBIDDEN" });
-        }
-        if (app.applicantId !== ctx.user.id) assertStaffMfa(ctx.user);
-        assertApplicantCanEdit(app);
+      if (input.uploadId && (input.applicationId === undefined || input.fileData !== "")) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid upload finalization" });
       }
+      if (input.applicationId !== undefined) await requireEditableUpload(ctx.user, input.applicationId);
 
       const usage = await db.getUserUploadUsage(ctx.user.id);
       if (usage.count >= 500 || usage.bytes >= 250 * 1024 * 1024) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Upload allowance reached. Contact support to review your storage needs." });
@@ -878,7 +899,9 @@ const applicationRouter = router({
       if (!UPLOAD_EXTENSIONS[contentType]?.includes(extension)) throw new TRPCError({ code: "BAD_REQUEST", message: "Filename extension must match the declared document type." });
 
       if (input.fileData.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(input.fileData) || !/^[^=]*={0,2}$/.test(input.fileData)) throw new TRPCError({ code: "BAD_REQUEST", message: "File must use canonical base64 encoding." });
-      const buffer = Buffer.from(input.fileData, "base64");
+      const buffer = input.uploadId && input.applicationId !== undefined
+        ? consumeUploadChunks(ctx.user.id, input.applicationId, input.uploadId)
+        : Buffer.from(input.fileData, "base64");
       if (buffer.length === 0) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "Empty file" });
       }

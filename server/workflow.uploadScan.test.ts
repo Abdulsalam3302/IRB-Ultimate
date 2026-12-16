@@ -5,6 +5,7 @@ import { Document, Packer, Paragraph } from "docx";
 import type { TrpcContext } from "./_core/context";
 
 const mocks = vi.hoisted(() => ({
+  getApp: vi.fn(),
   scan: vi.fn(),
   storage: vi.fn(),
   metadata: vi.fn(),
@@ -16,6 +17,7 @@ vi.mock("./services/uploadScanner", () => ({ scanUploadedFile: mocks.scan }));
 vi.mock("./storage", () => ({ storagePut: mocks.storage, assertStorageBinding: vi.fn() }));
 vi.mock("./services/storageDeletion", () => ({ reserveStorageUpload: mocks.reserve, expediteStorageCleanup: mocks.cleanup }));
 vi.mock("./db", () => ({
+  getApplicationById: mocks.getApp,
   getUserUploadUsage: vi.fn(async () => ({ count: 0, bytes: 0 })),
   addFileUpload: mocks.metadata,
   addAuditLog: mocks.audit,
@@ -50,6 +52,38 @@ beforeEach(() => {
 });
 
 describe("upload scan occurs before persistence", () => {
+  it("rechecks draft access and scans the reassembled file exactly once before storage", async () => {
+    const caller = appRouter.createCaller(context()).application;
+    const part = {
+      applicationId: 115,
+      uploadId: "c60d1e2f-a34e-4859-9cf2-5080d4a262af",
+      index: 0, total: 2, fileData: Buffer.alloc(1_572_864, "a").toString("base64"),
+    };
+    const finish = {
+      applicationId: part.applicationId, uploadId: part.uploadId,
+      fileName: "large.txt", contentType: "text/plain", fileData: "",
+    };
+    mocks.getApp.mockResolvedValue({ applicantId: 321, status: "draft" });
+    await expect(caller.uploadChunk(part)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    mocks.getApp.mockResolvedValue({ applicantId: 123, status: "draft" });
+    expect(await caller.uploadChunk(part)).toEqual({ received: 1 });
+    await caller.uploadChunk({ ...part, index: 1, fileData: "Yg==" });
+    expect(mocks.scan).not.toHaveBeenCalled();
+    expect(mocks.storage).not.toHaveBeenCalled();
+    mocks.getApp.mockResolvedValueOnce({ applicantId: 123, status: "approved" });
+    await expect(caller.uploadFile(finish)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.uploadFile({ ...finish, fileData: "YQ==" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    mocks.scan.mockResolvedValue({ status: "clean", scanner: "clamav" });
+    await caller.uploadFile(finish);
+    await expect(caller.uploadFile(finish)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(mocks.scan).toHaveBeenCalledTimes(1);
+    expect(mocks.storage).toHaveBeenCalledTimes(1);
+    const bytes = mocks.scan.mock.calls[0][0] as Buffer;
+    expect(bytes.length).toBe(1_572_865);
+    expect(bytes.at(-1)).toBe(98);
+    expect(mocks.storage.mock.calls[0][1]).toBe(bytes);
+  });
+
   it.each(["BAD_REQUEST", "SERVICE_UNAVAILABLE"] as const)(
     "does not write storage or metadata after scanner %s",
     async code => {

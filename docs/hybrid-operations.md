@@ -27,6 +27,13 @@ MiniMax remain external dependencies. Render is suspended.
   from dispatching webhooks to another endpoint on the same account.
 * Never include protocol text or decisions in service checks. Do not
   substitute a personal token for an approved production AI agreement.
+* The forms split files larger than 2 MiB into sequential requests. The app
+  binds pending chunks to a user, application and upload ID for five minutes.
+  A maximum of 60 MiB is reserved per process. Nothing reaches storage until
+  the complete file passes the ordinary checks. The maximum file is 15 MiB.
+  Restart interrupted uploads after a deploy. Before adding API replicas,
+  provide upload affinity or a protected shared staging area and repeat
+  the boundary tests. A single large base64 request can exceed edge limits.
 
 ## Release and monitoring
 

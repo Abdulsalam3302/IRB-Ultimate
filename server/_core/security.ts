@@ -23,6 +23,7 @@ const STRICT_RATE_LIMIT = 30;
 const AUTH_RATE_LIMIT = ENV.isProduction ? 5 : 60;
 const STRICT_ROUTES = [
   "/api/trpc/application.uploadFile",
+  "/api/trpc/application.uploadChunk",
   "/api/trpc/application.submit",
   "/api/trpc/governance.search",
   "/api/trpc/governance.appeal",
@@ -75,7 +76,9 @@ function trpcRoutePaths(path: string): string[] | null {
 }
 
 export function isUploadRequestPath(path: string): boolean {
-  return trpcRoutePaths(normalizeApiPath(path))?.includes("/api/trpc/application.uploadFile") ?? false;
+  return trpcRoutePaths(normalizeApiPath(path))?.some(p =>
+    p === "/api/trpc/application.uploadFile" || p === "/api/trpc/application.uploadChunk"
+  ) ?? false;
 }
 
 export function rateScope(path: string): "auth" | "strict" | "general" {

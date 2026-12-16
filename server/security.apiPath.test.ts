@@ -17,6 +17,8 @@ describe("API path normalization for policy checks", () => {
   it("keeps admission, parser selection and rate scope aligned with tRPC batch and nested paths", () => {
     for (const path of [
       "/api/trpc/application.uploadFile",
+      "/api/trpc/application.uploadChunk",
+      "/API/TRPC/nested/auth.me,application.uploadChunk",
       "/API/TRPC/application.uploadFile",
       "/api/trpc/nested/application.uploadFile",
       "/api/trpc/auth.me,application.uploadFile",
@@ -28,6 +30,7 @@ describe("API path normalization for policy checks", () => {
     for (const path of [
       "/api/trpc/application.uploadFile/unknownProcedure",
       "/api/trpc/application.uploadFileExtra",
+      "/api/trpc/application.uploadChunkExtra",
       "/api/trpc/Application.uploadFile",
       "/other/application.uploadFile",
     ]) expect(isUploadRequestPath(path)).toBe(false);

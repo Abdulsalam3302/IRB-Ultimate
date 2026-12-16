@@ -8,7 +8,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { useQueryClient } from "@tanstack/react-query";
 import { useT } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
-import { readUploadBase64 } from "@/lib/files";
+import { useApplicationUpload } from "@/hooks/useApplicationUpload";
 import { useStage2Draft, type Stage2Draft } from "@/hooks/useStage2Draft";
 import { registerStage2Editor } from "@/lib/stage2AgentBridge";
 import {
@@ -182,7 +182,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
   const runReview = trpc.application.runStage2Review.useMutation();
   const autoComplete = trpc.application.aiAutoComplete.useMutation();
   const resolveField = trpc.application.aiResolveField.useMutation();
-  const upload = trpc.application.uploadFile.useMutation();
+  const uploadFile = useApplicationUpload(app.id);
   const feedback = trpc.application.submitAiFeedback.useMutation();
   const missing = STAGE2_FIELDS.filter(
     field => getRequiredFieldIssue(draft.value.fields[field.key])
@@ -429,14 +429,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
     event.target.value = "";
     if (!file || !start("upload")) return;
     try {
-      const data = await readUploadBase64(file);
-      const result = await upload.mutateAsync({
-        fileName: file.name,
-        fileData: data,
-        contentType: file.type,
-        applicationId: app.id,
-        category: "rejection_file",
-      });
+      const result = await uploadFile(file, "rejection_file");
       if (alive.current) {
         draft.update(current => ({ ...current, rejectionFileUrl: result.url }));
         await flush();

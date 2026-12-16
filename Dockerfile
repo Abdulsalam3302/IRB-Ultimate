@@ -42,14 +42,17 @@ RUN node node_modules/playwright/cli.js install --with-deps --only-shell chromiu
     && apt-get update && apt-get install -y --no-install-recommends fonts-noto-core ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/uploads && chown node:node /app/uploads
-COPY --from=build /app/dist ./dist
 # A private checkout may have a restrictive umask. Give the unprivileged
 # runtime read access to these fixed artifacts without copying any secrets.
+COPY --from=build --chmod=u=rwX,go=rX /app/dist ./dist
 COPY --from=build --chmod=u=rwX,go=rX /app/drizzle ./drizzle
 COPY --chmod=0644 package.json ./
 COPY --chmod=u=rwX,go=rX scripts/check-pdf-runtime.mjs ./scripts/check-pdf-runtime.mjs
 USER node
-RUN test -r scripts/check-pdf-runtime.mjs && test -r drizzle/meta/_journal.json && test -r dist/index.js
+RUN test -r scripts/check-pdf-runtime.mjs && test -r drizzle/meta/_journal.json && test -r dist/index.js \
+    && test -r dist/public/sitemap.xml && test -r dist/public/email-logo.png \
+    && test -r dist/public/institutions/index.html \
+    && test -z "$(find dist/public dist/templates -type f ! -readable -print -quit)"
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/api/ready',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["sh", "-c", "node scripts/check-pdf-runtime.mjs && exec node dist/index.js"]

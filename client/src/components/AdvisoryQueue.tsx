@@ -303,8 +303,8 @@ export function AdvisoryQueue() {
         </div>
         <CardDescription>
           {ar
-            ? "تتطلب الطلبات الجديدة موافقة الباحث على الفحص التلقائي. بعد فحوص الخصوصية، يفحص MiniMax النصوص المؤهلة في ستة مجالات عبر مسارين. تبقى النتائج التفصيلية للمالك فقط. هذه المشورة لا تمنح موافقة أخلاقية أو شهادة."
-            : "New requests require consent to automatic screening. After privacy checks, MiniMax assesses eligible protocols across six domains in two passes. Only you can see the detailed findings. Advisory feedback grants no ethics approval or certificate."}
+            ? "تتطلب الطلبات الجديدة موافقة الباحث على الفحص التلقائي. بعد فحوص الخصوصية، يفحص النظام النصوص المؤهلة في ستة مجالات عبر مسارين. تبقى النتائج التفصيلية للمالك فقط. هذه المشورة لا تمنح موافقة أخلاقية أو شهادة."
+            : "New requests require consent to automatic screening. After privacy checks, the system assesses eligible protocols across six domains in two passes. Only you can see the detailed findings. Advisory feedback grants no ethics approval or certificate."}
         </CardDescription>
       </CardHeader>
       <CardContent>

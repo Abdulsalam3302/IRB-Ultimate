@@ -24,11 +24,12 @@ import { notifyOwner } from "./_core/notification";
 import { runApplicationStageReview } from "./services/applicationStageReview";
 import { mailAdminRouter } from "./email/adminRouter";
 import { chatApplicationTurn } from "./services/chatApplication.service";
-import { applicantScreeningView, getSubmissionScreeningStatus, wakeSubmissionScreeningWorker } from "./services/submissionScreening";
+import { formalScreeningQueue, applicantScreeningView, getSubmissionScreeningStatus, wakeSubmissionScreeningWorker } from "./services/submissionScreening";
 import { reassignExpiredReviews } from "./services/reviewSla";
 import { ownerStatistics } from "./services/ownerStatistics";
 import { advisoryEnabled, draftOnly as intakeIsRestricted } from "./services/intake";
 import { advisoryQueue, advisoryStatus, submitAdvisory, respondAdvisory } from "./services/advisory";
+import { committeeVote } from "../shared/committeeVote";
 import { screeningConsent } from "../shared/submissionConsent";
 import { formalSubmissionRevision } from "./services/submissionRevision";
 import { preparationStatus, registerPreparation } from "./services/preparation";
@@ -267,10 +268,14 @@ const applicationRouter = router({
       const applicant = await db.getUserById(app.applicantId);
       const authors = await db.getAuthorsByApplication(input.id);
       const screening = await getSubmissionScreeningStatus(input.id);
+      const signer = app.applicantId !== ctx.user.id && ["under_review", "pending_admin"].includes(app.status)
+        ? await db.getCommitteeMemberByUserId(ctx.user.id) : null;
+      const canRecord = signer && qualified(signer) && (signer.isSenior || ctx.user.role === "admin");
       // Only the owner can see cross-application AI findings. The owner's own
       // application always has the same progress-only view as any applicant.
       return { ...app, applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
         submissionRevision: app.applicantId === ctx.user.id ? await submissionRevision(app) : null,
+        ...(canRecord ? { decisionRoute: screening?.route ?? "blocked" as const } : {}),
         screening: app.applicantId !== ctx.user.id && isPlatformOwner(ctx.user) ? screening : applicantScreeningView(screening) };
     }),
 
@@ -748,6 +753,7 @@ const applicationRouter = router({
       if (app.applicantId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
       const preparation = await preparationStatus(app);
       return { ...getSubmissionReadiness(app), preparation, advisoryEnabled: advisoryEnabled(),
+        ...(canEditApplication(app) && !intakeIsRestricted() ? { signerAvailable: await db.availableSignerFor(app.applicantId) } : {}),
         submissionRevision: await submissionRevision(app),
         advisory: await advisoryStatus(app, preparation?.revision) };
     }),
@@ -1090,46 +1096,23 @@ const verifyRouter = router({
   verifyIrb: publicProcedure
     .input(z.object({ irbNumber: verificationInput }))
     .query(async ({ input }) => {
-      // SA-11: public verification returns only the minimum needed to confirm
-      // authenticity. Department, funding source, AI scores, applicant name,
-      // author list, and full duration are PII / business-sensitive and are
-      // NOT for unauthenticated callers — they're available to the applicant,
-      // admin, and assigned reviewers via authenticated endpoints.
-      // Do not expose signed storage URLs. Public downloads check current status again.
+      // An IRB number grants a decision lookup only. Registry publication
+      // and authenticated access to the protocol are separate permissions.
       const app = await db.getApplicationByIrbNumber(input.irbNumber);
       if (!app) return { found: false as const };
       if (!hasDecisionProvenance(app)) return { found: false as const };
 
+      const record = { found: true as const, irbNumber: app.irbNumber!, approvedAt: app.approvedAt! };
       if (app.status === "retracted") {
         return {
-          found: true as const,
+          ...record,
           retracted: true as const,
-          irbNumber: app.irbNumber,
-          researchTitle: app.researchTitle,
-          principalInvestigator: app.principalInvestigator,
-          piInstitution: app.piInstitution,
-          approvedAt: app.approvedAt,
-          retractedAt: app.retractedAt,
-          // Keep the withdrawal reason inside the authenticated record.
-          retractionReason: "Approval has been withdrawn. Contact the responsible committee for details.",
-          hasRetractionCertificate: Boolean(app.retractedAt && app.irbNumber),
+          retractedAt: app.retractedAt!,
+          hasRetractionCertificate: true,
         };
       }
-
       if (app.status !== "approved") return { found: false as const };
-
-      return {
-        found: true as const,
-        retracted: false as const,
-        irbNumber: app.irbNumber,
-        researchTitle: app.researchTitle,
-        researchType: app.researchType,
-        irbCategory: app.irbCategory,
-        principalInvestigator: app.principalInvestigator,
-        piInstitution: app.piInstitution,
-        approvedAt: app.approvedAt,
-        hasCertificate: Boolean(app.irbNumber),
-      };
+      return { ...record, retracted: false as const, hasCertificate: true };
     }),
 
   /** Resolve the current public decision without disclosing a private artifact. */
@@ -1274,9 +1257,9 @@ const reviewRouter = router({
 // ─── Admin Router ───────────────────────────────────────────────────────────
 
 async function storeDecisionCertificate(app: Awaited<ReturnType<typeof db.finalizeApplicationDecision>>) {
-  const applicant = await db.getUserById(app.applicantId);
   let certificateUrl: string | null = null;
   try {
+    const applicant = await db.getUserById(app.applicantId);
     const generated = await generateAndStoreCertificatePdf({ app, applicantName: applicant?.name ?? null, applicantEmail: applicant?.email ?? null });
     const attached = await db.attachDecisionCertificate(app, generated);
     if (attached) certificateUrl = generated;
@@ -1309,6 +1292,8 @@ const adminRouter = router({
     signatoryAuthorizationReference:z.string().min(1).max(200),
     minutesReference:z.string().min(5).max(200),
     independent:z.literal(true), signatoryVerified:z.literal(true),
+    committeeVote: committeeVote.optional(), approvalPacketVerified: z.literal(true).optional(),
+    escalationResolution: z.string().trim().min(20).max(2000).optional(),
     assessedCategory:z.enum(["full_board","expedited","exempt"]), confirm:z.string().max(64)
   }).strict().refine(record => db.validDecisionReferences(record), {
     message: "Check the institution and decision references. Use single-line text without control characters.",
@@ -1787,6 +1772,9 @@ const aiSwarmRouter = router({
   amOwner: protectedProcedure.query(({ ctx }) => ({
     isOwner: isPlatformOwner(ctx.user),
   })),
+
+  formalQueue: ownerProcedure.input(z.object({ before: z.number().int().positive().optional() }).strict())
+    .query(({ctx, input}) => formalScreeningQueue(ctx.user.id, input.before)),
 
   byApplication: ownerProcedure
     .input(z.object({ applicationId: z.number().int().positive() }))

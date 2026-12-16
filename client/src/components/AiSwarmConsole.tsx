@@ -241,13 +241,16 @@ function OwnerConsole({ ownerId }: { ownerId: number }) {
         <h2 className="text-xl font-semibold">{isAr ? "سرب الذكاء الاصطناعي" : "AI Swarm Review"}</h2>
         <Badge variant="outline"><Lock aria-hidden /> {isAr ? "للمالك فقط" : "Owner only"}</Badge>
       </div>
-      <AdvisoryQueue />
+      {operations.data?.scope.advisorySubmission && <AdvisoryQueue />}
       {operations.isError ? (
         <ReadError retry={operations.refetch} />
       ) : operations.isLoading ? (
         <p role="status">{isAr ? "جارٍ التحقق من حالة التقديم الرسمي…" : "Checking formal intake…"}</p>
       ) : operations.data?.scope.formalSubmission === true ? (
-        <FormalAudit ownerId={ownerId} />
+        <>
+          <AutomaticQueue />
+          <FormalAudit ownerId={ownerId} />
+        </>
       ) : (
         <p className="flex items-start gap-2 rounded-lg border p-4 text-sm text-muted-foreground">
           <Lock className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -258,6 +261,46 @@ function OwnerConsole({ ownerId }: { ownerId: number }) {
       )}
     </div>
   );
+}
+
+function AutomaticQueue() {
+  const ar = useT().lang === "ar";
+  const [pages, setPages] = useState<number[]>([]);
+  const queue = trpc.aiSwarm.formalQueue.useQuery({ before: pages.at(-1) }, {
+    retry: false, gcTime: 0, refetchInterval: query =>
+      query.state.data?.entries.some(row => row.route === "pending") ? 15_000 : 60_000,
+  });
+  const labels = {
+    standard: ar ? "بانتظار القرار البشري" : "Ready for human decision",
+    attention: ar ? "متابعة مطلوبة" : "Needs follow-up",
+    blocked: ar ? "تحقق من سجل الفحص" : "Check screening record",
+    pending: ar ? "قيد الفحص" : "Screening in progress",
+  };
+  const next = queue.data?.next;
+  return <Card>
+    <CardHeader>
+      <CardTitle>{ar ? "الفحص التلقائي للطلبات" : "Automatic submission screening"}</CardTitle>
+      <CardDescription>{ar
+        ? "تُفحص كل نسخة مقدّمة تلقائيًا. تتطلب الحالات المصعّدة توثيق معالجة الملاحظات. بعد تسجيل الموافقة المخوّلة، تُنشأ الشهادة تلقائيًا."
+        : "Each submitted version is screened automatically. Escalations require a documented response. The certificate is generated automatically when an authorized signer records approval."}</CardDescription>
+    </CardHeader>
+    <CardContent className="space-y-3">
+      {queue.isError ? <ReadError retry={queue.refetch} /> : queue.isLoading
+        ? <p role="status">{ar ? "جارٍ التحميل…" : "Loading…"}</p>
+        : !queue.data?.entries.length ? <p className="text-sm">{ar ? "لا توجد طلبات معلقة هنا." : "No pending submissions here."}</p>
+        : <ul className="divide-y">{queue.data.entries.map(row =>
+          <li key={row.id}>
+            <Link className="flex items-center justify-between gap-2 flex-wrap py-3 text-sm" href={`/application/${row.id}`}>
+              <span className="font-medium underline">{ar ? "طلب" : "Application"} <bdi>#{row.id} {row.version && `· v${row.version}`}</bdi></span>
+              <Badge variant={row.route === "blocked" || row.route === "attention" ? "destructive" : "outline"}>{labels[row.route]}</Badge>
+            </Link>
+          </li>)}</ul>}
+      <div className="flex gap-2">
+        {!!pages.length && <Button size="sm" variant="outline" onClick={() => setPages(pages.slice(0,-1))}>{ar ? "السابق" : "Previous"}</Button>}
+        {next && <Button size="sm" variant="outline" onClick={() => setPages([...pages,next])}>{ar ? "التالي" : "Next"}</Button>}
+      </div>
+    </CardContent>
+  </Card>;
 }
 
 function FormalAudit({ ownerId }: { ownerId: number }) {
@@ -340,8 +383,8 @@ function FormalAudit({ ownerId }: { ownerId: number }) {
           </CardTitle>
           <CardDescription>
             {isAr
-              ? "تُفحص الطلبات المقدمة رسميًا محليًا. عند توفر موافقة الباحث، تفحص خدمة MiniMax ستة مجالات عبر مسارين استشاريين. تظهر النتائج التفصيلية للمالك فقط. القرار النهائي للجنة المخولة."
-              : "Formal submissions receive local checks. With the applicant’s permission, MiniMax checks six domains in two passes. Only the owner can see detailed findings. The authorized committee makes the decision."}
+              ? "استخدم هذا الخيار فقط عند الحاجة إلى تدقيق ثانٍ. يبدأ الفحص الأول تلقائيًا."
+              : "Use this only for a second look. Initial screening starts automatically."}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

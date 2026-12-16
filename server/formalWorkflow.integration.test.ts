@@ -398,6 +398,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         decision,
         notes: "Synthetic committee rationale verified.",
         ...authority,
+        ...(decision === "approved" && { approvalPacketVerified: true as const }),
         minutesReference: "Synthetic private minutes",
         independent: true,
         assessedCategory: "expedited",
@@ -467,11 +468,16 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           standards: { privacy: { signal: "clear" } },
         },
       });
+      expect((await caller(owner).aiSwarm.formalQueue.query({})).entries)
+        .toContainEqual({id, version: 1, route:"standard"});
+      expect((await caller(signer).application.getById.query({id})).decisionRoute).toEqual("standard");
+      expect((await caller(applicant).application.getById.query({id})).decisionRoute).toBeUndefined();
       for (const user of [applicant, reviewer, signer, admin]) {
         expect(
           (await caller(user).application.getById.query({ id })).screening
         ).toEqual({ status: "completed", audience: "applicant" });
         const restricted = caller(user).aiSwarm;
+        await expect(restricted.formalQueue.query({})).rejects.toMatchObject(forbidden);
         await expect(
           restricted.byApplication.query({ applicationId: id })
         ).rejects.toMatchObject(forbidden);
@@ -535,6 +541,8 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       expect((await database.getAuditLogByApplication(id)).some(
         row => row.action === "admin_approved"
       )).toBe(false);
+      await expect(api.mutate({...proposed, approvalPacketVerified: undefined})).rejects.toMatchObject(precondition);
+      expect(await database.availableSignerFor(applicant.id)).toBe(true);
       const result = await decide(signer);
       expect(result).toMatchObject({
         success: true,
@@ -658,7 +666,17 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       await caller(reviewer).review.submitReview.mutate(
         vote(second.id, "rejected")
       );
-      const negative = await chair.admin.finalDecision.mutate(reject);
+      expect((await caller(owner).aiSwarm.formalQueue.query({})).entries)
+        .toContainEqual({id:flagged, version:1, route:"attention"});
+      expect((await chair.application.getById.query({id:flagged})).decisionRoute).toEqual("attention");
+      await expect(chair.admin.finalDecision.mutate(reject)).rejects.toMatchObject(precondition);
+      const escalationResolution = "Private escalation reviewed against the committee record.";
+      await expect(chair.admin.finalDecision.mutate({...reject, escalationResolution})).rejects.toMatchObject(precondition);
+      const committeeVote = {roster:7, attending:5, supporting:4, chairOrDelegatePresent:true, castingVoteForDecision:false} as const;
+      const negative = await chair.admin.finalDecision.mutate({...reject, escalationResolution, committeeVote});
+      const noticeLog = (await database.getAuditLogByApplication(flagged)).find(row => row.action === "admin_rejected");
+      expect(JSON.parse(noticeLog!.details!)).toMatchObject({screeningVersion:1, screeningRoute:"attention", escalationResolution, committeeVote});
+      expect(JSON.stringify(await caller(applicant).application.getById.query({id:flagged}))).not.toContain(escalationResolution);
       expect(negative).toMatchObject({
         success: true,
         irbNumber: null,

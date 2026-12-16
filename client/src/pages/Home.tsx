@@ -141,20 +141,23 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="border-y border-forest-900/10 bg-cream-50 dark:bg-background dark:border-border">
-        <div className="container py-10 grid sm:grid-cols-2 lg:grid-cols-4 gap-8">
+      <section className="container py-8" data-testid="service-highlights">
+        <dl className="grid grid-cols-1 rounded-2xl border border-forest-900/25 bg-card shadow-sm sm:grid-cols-2 lg:grid-cols-4 dark:border-forest-100/30">
           {[
-            [t("stats.target"), t("stats.targetDesc")],
-            [t("stats.ai"), t("stats.aiDesc")],
-            [t("stats.committee"), t("stats.committeeDesc")],
-            [t("stats.digital"), t("stats.digitalDesc")],
-          ].map(([title, subtitle]) => (
-            <div key={title}>
-              <div className="font-display text-3xl font-bold text-forest-900 dark:text-forest-100 num">{title}</div>
-              <div className="text-[12.5px] text-ink-soft dark:text-muted-foreground mt-1">{subtitle}</div>
+            { title: t("stats.target"), description: t("stats.targetDesc"), Icon: Clock3 },
+            { title: t("stats.ai"), description: t("stats.aiDesc"), Icon: Brain },
+            { title: t("stats.committee"), description: t("stats.committeeDesc"), Icon: Users },
+            { title: t("stats.digital"), description: t("stats.digitalDesc"), Icon: FileCheck },
+          ].map(({ title, description, Icon }, index) => (
+            <div key={title} className={`px-6 py-6 border-forest-900/15 dark:border-forest-100/20 ${index ? "border-t sm:border-t-0 lg:border-s" : ""} ${index > 1 ? "sm:border-t lg:border-t-0" : ""} ${index % 2 ? "sm:border-s" : ""}`}>
+              <dt className="flex items-center gap-2 font-display text-2xl font-bold text-forest-900 dark:text-forest-100">
+                <Icon className="size-5 shrink-0" aria-hidden="true" />
+                {title}
+              </dt>
+              <dd className="mt-1 text-sm text-ink-soft dark:text-muted-foreground">{description}</dd>
             </div>
           ))}
-        </div>
+        </dl>
       </section>
 
       {/* Vision, Mission, Aim — Apple-style cards */}

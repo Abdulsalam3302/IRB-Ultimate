@@ -1,3 +1,4 @@
+import { DraftProcessingNotice } from "@/components/PrivacyNoticeLink";
 import { canEditApplication } from "@shared/applicationWorkflow";
 import { STAGE1_FIELDS, getRequiredFieldIssue } from "@shared/applicationRequirements";
 import {
@@ -896,89 +897,6 @@ function Stage1Editor({ appId }: { appId: number }) {
                             rows={3}
                           />
                         </div>
-                        <div className="space-y-2">
-                          <Label>
-                            {isAr
-                              ? "مستندات تكميلية (اختياري)"
-                              : "Supplementary Documents (Optional)"}
-                          </Label>
-                          <p className="text-xs text-muted-foreground">
-                            {isAr
-                              ? "ارفع أي مستندات داعمة"
-                              : "Upload any supporting documents"}
-                          </p>
-                          {supplementaryFiles.length > 0 && (
-                            <div className="space-y-1">
-                              {supplementaryFiles.map((f: any, i: number) => (
-                                <div
-                                  key={i}
-                                  className="flex items-center gap-2 p-2 rounded bg-muted/50 text-sm"
-                                >
-                                  <CheckCircle className="h-3 w-3 text-emerald-600" />
-                                  <span className="truncate flex-1">
-                                    {f.name}
-                                  </span>
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    className="h-6 w-6 p-0"
-                                    onClick={() => {
-                                      setForm(prev => {
-                                        const current = safeParseSupplementary(
-                                          prev.supplementaryFilesJson
-                                        );
-                                        const updated = current.filter(
-                                          (_, idx) => idx !== i
-                                        );
-                                        return {
-                                          ...prev,
-                                          supplementaryFilesJson:
-                                            JSON.stringify(updated),
-                                        };
-                                      });
-                                    }}
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                  </Button>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                          <input
-                            type="file"
-                            multiple
-                            accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx"
-                            className="hidden"
-                            id="supplementary-upload"
-                            onChange={e => {
-                              const files = Array.from(e.target.files || []);
-                              e.target.value = "";
-                              void uploadFiles(files, "supplementaryFilesJson");
-                            }}
-                          />
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={uploading}
-                            onClick={() =>
-                              document
-                                .getElementById("supplementary-upload")
-                                ?.click()
-                            }
-                          >
-                            {uploading ? (
-                              <>
-                                <Loader2 className="h-3 w-3 me-1 animate-spin" />{" "}
-                                {isAr ? "جاري الرفع..." : "Uploading..."}
-                              </>
-                            ) : (
-                              <>
-                                <Plus className="h-3 w-3 me-1" />{" "}
-                                {isAr ? "إضافة ملفات" : "Add Files"}
-                              </>
-                            )}
-                          </Button>
-                        </div>
                       </div>
                     )}
 
@@ -1068,11 +986,92 @@ function Stage1Editor({ appId }: { appId: number }) {
                 </>
               )}
 
-            <p className="rounded-lg bg-muted/50 p-4 text-sm text-muted-foreground">
-              {isAr
-                ? "المراجعة الآلية اختيارية وتقدم ملاحظات استرشادية. أكمل المعلومات المطلوبة ثم انتقل إلى البروتوكول. يبقى القرار الأخلاقي للمراجعة البشرية المخولة."
-                : "AI review is optional and provides advisory feedback. Complete the required information and continue to the protocol. The ethics decision remains with authorized human review."}
-            </p>
+            <Separator />
+            <div className="space-y-2">
+              <Label>
+                {isAr
+                  ? "مرفقات ملف المراجعة"
+                  : "Review packet attachments"}
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                {isAr
+                  ? "أرفق المقترح والسير الذاتية المحدّثة والمؤرخة والموقّعة لجميع الباحثين، ومواد الاستقطاب ونماذج الموافقة الفارغة حسب الاقتضاء. لا ترفع سجلات المشاركين أو نماذج موافقة موقّعة منهم."
+                  : "Attach the proposal, current signed and dated investigator CVs, recruitment materials and blank consent forms as applicable. Do not upload participant records or signed participant consent forms."}
+              </p>
+              {supplementaryFiles.length > 0 && (
+                <div className="space-y-1">
+                  {supplementaryFiles.map((f: any, i: number) => (
+                    <div
+                      key={i}
+                      className="flex items-center gap-2 p-2 rounded bg-muted/50 text-sm"
+                    >
+                      <CheckCircle className="h-3 w-3 text-emerald-600" />
+                      <span className="truncate flex-1">
+                        {f.name}
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 w-6 p-0"
+                        onClick={() => {
+                          setForm(prev => {
+                            const current = safeParseSupplementary(
+                              prev.supplementaryFilesJson
+                            );
+                            const updated = current.filter(
+                              (_, idx) => idx !== i
+                            );
+                            return {
+                              ...prev,
+                              supplementaryFilesJson:
+                                JSON.stringify(updated),
+                            };
+                          });
+                        }}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <input
+                type="file"
+                multiple
+                accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx"
+                className="hidden"
+                id="supplementary-upload"
+                onChange={e => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = "";
+                  void uploadFiles(files, "supplementaryFilesJson");
+                }}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={uploading}
+                onClick={() =>
+                  document
+                    .getElementById("supplementary-upload")
+                    ?.click()
+                }
+              >
+                {uploading ? (
+                  <>
+                    <Loader2 className="h-3 w-3 me-1 animate-spin" />{" "}
+                    {isAr ? "جاري الرفع..." : "Uploading..."}
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-3 w-3 me-1" />{" "}
+                    {isAr ? "إضافة ملفات" : "Add Files"}
+                  </>
+                )}
+              </Button>
+            </div>
+
+            <DraftProcessingNotice />
             {showAiResult && aiResult && (
               <Stage2ReviewResult
                 idPrefix="stage1"
@@ -1150,7 +1149,7 @@ function Stage1Editor({ appId }: { appId: number }) {
                   ) : (
                     <>
                       <Brain className="h-4 w-4 me-2" />{" "}
-                      {isAr ? "حفظ ومراجعة AI" : "Save & AI Review"}
+                      {isAr ? "حفظ وفحص المسودة بالذكاء الاصطناعي" : "Save & check draft with AI"}
                     </>
                   )}
                 </Button>

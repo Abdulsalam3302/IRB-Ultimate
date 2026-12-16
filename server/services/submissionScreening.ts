@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gt, inArray, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lt, lte, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { applicationScreeningJobs, type ApplicationScreeningJob } from "../../drizzle/screeningSchema";
 import { applications, applicationVersions, auditLog, committeeMembers, reviewAssignments, notifications, users, type Application } from "../../drizzle/schema";
@@ -97,7 +97,7 @@ async function checkpoint(job: ApplicationScreeningJob, result: Record<string, u
       // A retry or lease recovery cannot duplicate this submission's in-app notices.
       await tx.insert(notifications).values({ userId: job.applicantId, applicationId: job.applicationId, type: "application_submitted",
         title: "Application received | تم استلام الطلب",
-        message: "Your submission is recorded. Automated screening supports the responsible human reviewers; it does not issue an ethics decision. تم تسجيل طلبك. يدعم الفحص الآلي المراجعين البشر المسؤولين ولا يصدر قراراً أخلاقياً." });
+        message: `#${job.applicationId} · ${job.createdAt.toISOString().slice(0, 10)} UTC · v${job.applicationVersion}. Receipt only. An authorized committee decision is required before research begins. إشعار استلام فقط. يلزم صدور قرار اللجنة المخوّلة قبل بدء البحث.` });
       const assigned = await tx.select({ userId: committeeMembers.userId }).from(reviewAssignments)
         .innerJoin(committeeMembers, eq(committeeMembers.id, reviewAssignments.committeeMemberId))
         .innerJoin(users, eq(users.id, committeeMembers.userId))
@@ -286,6 +286,11 @@ export async function getSubmissionScreeningStatus(applicationId: number) {
   if (!version) return null;
   const [job] = await db.select().from(applicationScreeningJobs).where(and(eq(applicationScreeningJobs.applicationId, applicationId), eq(applicationScreeningJobs.applicationVersion, version.version))).limit(1);
   if (!job) return null;
+  return decodeSubmissionScreening(job);
+}
+
+/** Only the current, consented version can reach the decision desk. */
+export function decodeSubmissionScreening(job: ApplicationScreeningJob) {
   let saved: Record<string, unknown> = {};
   try { const parsed = JSON.parse(job.resultJson || "{}"); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) saved = parsed; } catch { /* pending or unavailable result */ }
   const stage1 = sanitizeScreeningStageResult(1, saved.stage1), stage2 = sanitizeScreeningStageResult(2, saved.stage2);
@@ -295,12 +300,42 @@ export async function getSubmissionScreeningStatus(applicationId: number) {
   const outcome = finished ? stage1 && stage2 && saved.outcome === "ready_for_human_decision"
     ? screeningOutcome(stage1, stage2, swarm, attention) : "human_review_required" : undefined;
 
-  return { status: outcome ? (outcome === "ready_for_human_decision" ? "completed" as const : "escalated" as const) : job.status,
+  let consented = false;
+  try { consented = parseScreeningSnapshot(job).allowAiScreening === true; } catch { /* malformed snapshot */ }
+  const route = !consented || job.lastErrorCode === "submission_superseded" ? "blocked" as const
+    : job.status === "pending" || job.status === "running" ? "pending" as const
+    : !outcome ? "blocked" as const
+    : job.status === "completed" && outcome === "ready_for_human_decision" &&
+      saved.screeningReason === "completed" && Array.isArray(saved.attention) && saved.attention.length === 0
+      ? "standard" as const : "attention" as const;
+  return { route, version: job.applicationVersion, status: outcome ? (outcome === "ready_for_human_decision" ? "completed" as const : "escalated" as const) : job.status,
     ...(saved.screeningReason === "no_ai_permission" ? { localChecksOnly: true } : {}),
     outcome, stage1, stage2, ...(finished && saved.swarm ? { swarm } : {}),
     ...(attention.length ? { attention: attention.map(id => ({ id, titleEn: ATTENTION_CHECKS[id][0], titleAr: ATTENTION_CHECKS[id][1] })) } : {}),
     ...(typeof saved.completedAt === "string" && Number.isFinite(Date.parse(saved.completedAt)) ? { completedAt: saved.completedAt } : {}),
     ...(job.lastErrorCode ? { lastError: job.lastErrorCode === "notification_enqueue_unavailable" ? "Email notification could not be queued; the assessment remains available here." : "Automated processing could not be completed for this submission. Human review is required." } : {}),
+  };
+}
+
+/** Owner worklist. Use the latest immutable version, not the last successful
+ * assessment. No investigator identity, protocol text or job payload leaves here. */
+export async function formalScreeningQueue(ownerId: number, before?: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Screening queue unavailable");
+  const rows = await db.select({ id: applications.id, version: applicationVersions.version,
+    job: applicationScreeningJobs }).from(applications)
+    .leftJoin(applicationVersions, and(eq(applicationVersions.applicationId, applications.id),
+      eq(applicationVersions.version, sql<number>`(SELECT MAX(v.version) FROM application_versions v WHERE v.applicationId = ${applications.id})`)))
+    .leftJoin(applicationScreeningJobs, and(eq(applicationScreeningJobs.applicationId, applications.id),
+      eq(applicationScreeningJobs.applicantId, applications.applicantId),
+      eq(applicationScreeningJobs.applicationVersion, applicationVersions.version)))
+    .where(and(inArray(applications.status, ["pending_admin", "under_review"]),
+      sql`${applications.submittedAt} IS NOT NULL`, ne(applications.applicantId, ownerId),
+      before ? lt(applications.id, before) : undefined)).orderBy(desc(applications.id)).limit(16);
+  return {
+    entries: rows.slice(0, 15).map(({id, version, job}) => ({id, version,
+      route: job ? decodeSubmissionScreening(job).route : "blocked" as const})),
+    next: rows.length > 15 ? rows[14].id : null,
   };
 }
 

@@ -279,8 +279,8 @@ export const about = {
     entry(
       ["Preliminary screening", "الفحص الأولي"],
       [
-        "Our target is under 24 hours for eligible, complete applications. A missing document or a complex risk may require more time. This target applies only to preliminary assessment.",
-        "نستهدف إتمام الفحص الأولي للطلبات المكتملة والمستوفية للشروط في أقل من 24 ساعة. قد يطول الوقت عند نقص وثيقة أو وجود مخاطر معقّدة. يخصّ هذا الهدف التقييم الأولي وحده.",
+        "We aim to complete initial checks within 24 hours for complete applications. A missing document or a complex risk may require more time. This target applies only to preliminary assessment.",
+        "نستهدف إتمام الفحص الأولي للطلبات المكتملة خلال 24 ساعة. قد يطول الوقت عند نقص وثيقة أو وجود مخاطر معقّدة. يخصّ هذا الهدف التقييم الأولي وحده.",
       ]
     ),
     entry(
@@ -300,8 +300,8 @@ export const about = {
     entry(
       ["Receive a formal decision", "تسلّم القرار الرسمي"],
       [
-        "Only the responsible authorized body can issue a decision and specify its scope, conditions and validity. A submission receipt alone gives no permission to begin research.",
-        "تختص الجهة المخوّلة بإصدار القرار وتحديد نطاقه وشروطه ومدّة سريانه. لا يجيز إيصال تقديم الطلب وحده بدء البحث.",
+        "The committee decides whether to approve your study and sets any conditions. Once the authorized signatory records approval, the platform generates your certificate automatically. Check its scope and validity before starting.",
+        "تبتّ اللجنة في طلبك وتحدّد شروط الموافقة. بعد أن يُسجّل المفوّض بالتوقيع قرار الموافقة، تُنشئ المنصة الشهادة تلقائيًا. تحقّق من نطاقها ومدّة سريانها قبل بدء البحث.",
       ]
     ),
     entry(
@@ -318,19 +318,19 @@ export const about = {
       "الذكاء الاصطناعي والخبرة البشرية",
     ],
     [
-      "With consent, AI Swarm Review checks the submitted version automatically. MiniMax assessments examine consistency and participant safeguards across six domains. They can flag gaps in methodology, consent, confidentiality, risk or conflicts of interest. The platform owner sees detailed findings and can share specific feedback with the applicant.",
-      "بعد موافقتك، يبدأ الفحص الآلي للنسخة المقدّمة. يجري نموذج MiniMax تقييمات للاتساق وحماية المشاركين عبر ستة محاور. قد يكشف الفحص ثغرات في المنهجية أو الموافقة أو السرّية أو المخاطر أو تضارب المصالح. يطّلع مالك المنصة وحده على النتائج التفصيلية ويمكنه مشاركة ملاحظات محدّدة مع مقدّم الطلب.",
+      "When you submit, you authorize automatic AI screening of that version. The checks can flag inconsistent methods, unclear consent or missing privacy safeguards. A qualified reviewer assesses the evidence. The authorized committee makes the ethics decision.",
+      "عند التقديم، توافق على فحص تلك النسخة تلقائيًا بالذكاء الاصطناعي. قد يُنبّه الفحص إلى تناقض في المنهجية أو غموض في آلية الموافقة أو نقص في ضمانات الخصوصية. يقيّم المراجع المختص الأدلة، وتتخذ اللجنة المخوّلة القرار الأخلاقي.",
     ]
   ),
   privacy: [
-    "MiniMax may process protocol text outside Saudi Arabia. Screening excludes contact fields, attachments and chat history. Use non-confidential drafts and omit personal or participant data. You can save a draft before choosing to submit it for screening.",
-    "قد يعالج MiniMax نص البروتوكول خارج المملكة. يستبعد الفحص حقول التواصل والمرفقات وسجل المحادثة. استخدم مسودات غير سرّية واحذف البيانات الشخصية وبيانات المشاركين. يمكنك حفظ مسودة قبل اختيار تقديمها للفحص.",
+    "An external AI provider may process study details and protocol text outside Saudi Arabia. Submission screening excludes contact fields, attachments and chat history. If you use chat or writing assistance, the provider may process your messages or draft separately. Keep personal details and confidential information out of your text. You can save a draft without requesting screening.",
+    "قد يعالج مزوّد خارجي لخدمات الذكاء الاصطناعي تفاصيل الدراسة ونص البروتوكول خارج المملكة. يستبعد فحص الطلب حقول التواصل والمرفقات وسجل المحادثة. عند استخدام المحادثة أو المساعدة في الصياغة، قد يعالج المزوّد رسائلك أو مسودتك بشكل منفصل. لا تُدرج في النص بيانات شخصية أو معلومات سرّية. يمكنك حفظ مسودة دون طلب الفحص.",
   ],
   communication: entry(
     ["Communication and notifications", "التواصل والإشعارات"],
     [
-      "Your dashboard tracks the application and in-platform notifications tell you when feedback is available. Emails cover account creation, password resets, submission and decision updates. We plan to offer optional WhatsApp and email reminders for missing documents, revisions, deadlines and renewals, with consent and links back to the secure workspace.",
-      "تعرض لوحة التحكم حالة الطلب وتنبّهك إشعارات المنصة عند وصول الملاحظات. تصلك رسائل بالبريد الإلكتروني عند إنشاء الحساب وإعادة تعيين كلمة المرور وتقديم الطلب وصدور القرار. نخطط لتوفير تذكيرات اختيارية عبر واتساب والبريد الإلكتروني للنواقص والتعديلات والمواعيد والتجديدات بموافقتك، مع روابط تعيدك إلى مساحة العمل الآمنة.",
+      "Your dashboard shows your application status and alerts you when feedback is available. We email you about account creation, password resets, submissions and decisions. Sign in to check any conditions or requests for changes.",
+      "تعرض لوحة التحكم حالة طلبك وتنبّهك عند وصول الملاحظات. نرسل إليك بريدًا إلكترونيًا عند إنشاء حسابك أو إعادة تعيين كلمة المرور أو تقديم الطلب أو صدور القرار. سجّل الدخول للاطلاع على الشروط أو التعديلات المطلوبة.",
     ]
   ),
   standards: entry(
@@ -353,13 +353,13 @@ export const about = {
   international: entry(
     ["From Saudi Arabia to the world", "من السعودية إلى العالم"],
     [
-      "Our ambition is to build the largest digital research ethics platform to emerge from Saudi Arabia. We aim to connect Saudi and international review boards with universities, hospitals, research centres, clinical research organisations and scientific societies.",
-      "نطمح إلى بناء أكبر منصة رقمية لأخلاقيات البحث تنطلق من المملكة العربية السعودية، تربط لجان المراجعة المحلية والدولية بالجامعات والمستشفيات ومراكز الأبحاث ومنظمات البحوث السريرية والجمعيات العلمية.",
+      "A study that crosses borders must protect participants at every site. Universities, hospitals, research centres, scientific societies and ethics committees in Saudi Arabia and abroad can contact us about collaboration or training.",
+      "تتطلّب الدراسات العابرة للحدود حماية المشاركين في كل موقع بحثي. ندعو الجامعات والمستشفيات ومراكز الأبحاث والجمعيات العلمية ولجان الأخلاقيات في المملكة وخارجها إلى التواصل معنا لبحث فرص التعاون والتدريب.",
     ]
   ),
   network: [
-    "We invite clinicians, bioethicists, methodologists, biostatisticians, community representatives, independent advisers and specialists in law and data protection to contribute their expertise. International studies must account for each site’s rules, local oversight, institutional permissions and cross-border data protection.",
-    "ندعو الأطباء وخبراء الأخلاقيات الحيوية والمنهجية والإحصاء الحيوي وممثلي المجتمع والمستشارين المستقلين والمتخصصين في الأنظمة وحماية البيانات إلى الإسهام بخبراتهم. وتراعي الدراسات الدولية أنظمة كل موقع ورقابته المحلية وأذونات المؤسسة وضوابط نقل البيانات عبر الحدود.",
+    "We welcome the expertise of clinicians, bioethicists, statisticians, community representatives, legal advisers and data protection specialists. For multisite research, confirm local permissions, oversight and data transfer requirements with each institution.",
+    "نرحّب بإسهامات الأطباء وخبراء الأخلاقيات الحيوية والإحصاء وممثلي المجتمع والمستشارين القانونيين ومختصّي حماية البيانات. عند إجراء دراسة في عدّة مواقع، تحقّق مع كل مؤسسة من متطلّبات الأذونات والرقابة ونقل البيانات.",
   ],
   promise: [
     "To serve science responsibly. To protect humanity faithfully. To uphold integrity consistently. To contribute to our nation meaningfully.",

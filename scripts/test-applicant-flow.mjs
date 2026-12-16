@@ -97,6 +97,10 @@ const ready = {
 };
 const sourceFiles = [
   "client/src/pages/ChatApplication.tsx",
+  "client/src/components/AdvisorySubmission.tsx",
+  "client/src/components/PrivacyNoticeLink.tsx",
+  "client/src/pages/GuidelineDoc.tsx",
+  "shared/guidelineDocs.ts",
   "client/src/components/AIChatBox.tsx",
   "client/src/pages/Declaration.tsx",
   "shared/applicationRequirements.ts",
@@ -183,6 +187,20 @@ const server = await createServer({
     fs: { strict: true, allow: [root, output], deny: ["**/.env*", "**/.*"] },
   },
 });
+async function checkPrivacyDisclosure(lang, consent, mode) {
+  const { text, linked } = await consent.evaluate(input => {
+    const area = input.closest("section, form");
+    const notice = area?.querySelector('a[href="/resources/guideline/privacy-policy"]');
+    return {
+      text: input.labels[0]?.innerText ?? "",
+      linked: Boolean(notice?.getClientRects().length && notice.target === "_blank" && notice.relList.contains("noopener")),
+    };
+  });
+  check(lang + " " + mode + " consent explains external processing and links to privacy without leaving the draft",
+    linked && !/minimax/i.test(text) &&
+    text.includes(lang === "ar" ? "خارج السعودية" : "outside Saudi Arabia") &&
+    text.includes(lang === "ar" ? "هذه النسخة" : "this version"));
+}
 let browser;
 let base;
 async function fixture(lang, options = {}) {
@@ -275,6 +293,7 @@ async function fixture(lang, options = {}) {
               ?.json || {};
           let data;
           if (name === "auth.me") data = state.viewer ?? user;
+          else if (name === "analytics.ingest" && args.path === "/resources/guideline/privacy-policy") data = { ok: true };
           else if (name === "chatApplication.history") {
             data = {
               messages: [{ role: "user", content: "Synthetic first turn" }, { role: "assistant", content: "Describe your protocol" }],
@@ -452,8 +471,21 @@ try {
       const submit = page.locator("#advisory-submit");
       const consent = page.locator("#advisory-ai-consent");
       await submit.waitFor();
+      await checkPrivacyDisclosure(lang, consent, "advisory");
       check(`${lang} external AI consent is explicit and required on each advisory submission`,
         !await consent.isChecked() && await consent.evaluate(x => x.required) && await submit.isDisabled());
+      const [notice] = await Promise.all([
+        page.waitForEvent("popup"),
+        page.locator('form[aria-labelledby="advisory-heading"] a[href="/resources/guideline/privacy-policy"]').click(),
+      ]);
+      await notice.getByRole("heading", { name: lang === "ar" ? "سياسة الخصوصية" : "Privacy Policy", exact: true }).waitFor();
+      check(lang + " privacy notice explains transfers and provides a contact route",
+        await notice.getByText(lang === "ar" ? /خارج السعودية/ : /outside Saudi Arabia/).count() > 0 &&
+        await notice.locator('a[href="mailto:committee@irb-sa.org"]').first().isVisible() &&
+        await notice.locator('a[href="/support"]').first().isVisible());
+      await notice.close();
+      check(lang + " reading privacy details preserves draft and leaves consent unchecked",
+        !await consent.isChecked() && !state.submissions && !state.advisories);
       await page.locator("#advisory-acknowledge").check();
       check(`${lang} non-confidential acknowledgement cannot enable external review`,await submit.isDisabled());
       await page.locator("#preparation-acknowledge").check();
@@ -553,7 +585,7 @@ try {
     {
       const f = await fixture(lang);
       const { page, state } = f;
-      state.app.researchType = "clinical_trial";
+      state.app.researchType = isAr ? "clinical_trial" : "observational";
       await f.navigate("/apply/42/stage1");
       await page.locator("#supplementary-upload").setInputFiles(["a", "b"].map(label =>
         ({name: `${label}.txt`, mimeType: "text/plain", buffer: Buffer.from("Synthetic file") })));
@@ -761,8 +793,8 @@ try {
       await page
         .getByRole("button", {
           name: isAr
-            ? "مراجعة بالذكاء الاصطناعي (اختيارية)"
-            : "AI review (optional)",
+            ? "فحص المسودة بالذكاء الاصطناعي (اختياري)"
+            : "Check draft with AI (optional)",
           exact: true,
         })
         .evaluate(button => {
@@ -796,6 +828,7 @@ try {
       });
       await final.waitFor();
       const consent = page.locator("#formal-ai-consent");
+      await checkPrivacyDisclosure(lang, consent, "formal");
       check(
         `${lang} submission requires explicit review consent`,
         (await consent.isVisible()) && !(await consent.isChecked()) && await final.isDisabled()
@@ -920,7 +953,7 @@ try {
         `${lang} submitted screening runs in background without resubmission`,
         (await page
           .getByText(
-            isAr ? "بانتظار الفحص الاسترشادي" : "Advisory screening queued",
+            isAr ? "بانتظار الفحص الآلي" : "Automatic screening queued",
             { exact: true }
           )
           .count()) === 1 && state.submissions === 0
@@ -1026,6 +1059,14 @@ try {
       await page.waitForFunction(() =>
         Boolean(window.__irbFixtureTools.irb_read_stage2_draft)
       );
+      const agentInfo = await page.evaluate(async () => ({
+        guidance: await window.__irbFixtureTools.irb_platform_guidance.execute({}),
+        submit: window.__irbFixtureTools.irb_submit_application.description,
+      }));
+      check(lang + " WebMCP guidance protects explicit consent and omits internal plans",
+        agentInfo.guidance.pages.privacy === "/resources/guideline/privacy-policy" &&
+        /outside Saudi Arabia/.test(agentInfo.submit) && /Never infer consent/.test(agentInfo.submit) &&
+        !/minimax|roadmap|2027/i.test(JSON.stringify(agentInfo)));
       await page
         .locator("#methodology")
         .fill("Latest human draft for agent read");

@@ -19,7 +19,6 @@ p { margin: 5px 0; overflow-wrap: anywhere; }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 th, td { border-bottom: 1px solid #dbe4df; padding: 4px; vertical-align: top; text-align: start; overflow-wrap: anywhere; }
 th { width: 31%; color: #57655f; font-weight: normal; }
-.title { font-size: 16px; font-weight: bold; white-space: pre-wrap; overflow-wrap: anywhere; }
 .notice { border: 1px solid #dbe4df; border-left: 4px solid {{STATUS_COLOR}}; padding: 8px 12px; margin: 12px 0; }
 .reason { white-space: pre-wrap; }
 .verification { display: flex; align-items: center; gap: 14px; border-top: 1px solid #dbe4df; margin-top: 12px; padding-top: 10px; }
@@ -34,23 +33,19 @@ h2, header { break-after: avoid; }
 </style>
 </head>
 <body><article class="document">
-<header><div><div class="eyebrow">{{PLATFORM_NAME}}</div><h1>{{DOCUMENT_TITLE}}</h1><p class="muted">Committee decision record</p></div><div class="ar" lang="ar"><strong>سجل قرار أخلاقيات البحث</strong><p>قرار اللجنة المختصة</p></div></header>
+<header><div><div class="eyebrow">{{PLATFORM_NAME}}</div><h1>{{DOCUMENT_TITLE}}</h1><p class="muted">Extract from the committee decision record</p></div><div class="ar" lang="ar"><strong>مستخرج من سجل قرار أخلاقيات البحث</strong><p>قرار اللجنة المختصة</p></div></header>
 <div class="status">{{STATUS_LABEL}}</div>
-<section><h2>Research protocol · بروتوكول البحث</h2><p class="title" dir="auto">{{RESEARCH_TITLE}}</p>
+<section><h2>Decision details · بيانات القرار</h2>
 <table>
 <tr><th>IRB number / record</th><td>{{IRB_NUMBER}}</td></tr>
-<tr><th>Principal investigator</th><td dir="auto">{{PRINCIPAL_INVESTIGATOR}}</td></tr>
-<tr><th>Institution</th><td dir="auto">{{INSTITUTION}}</td></tr>
 {{INTERNAL_ROWS}}
-<tr><th>Study type</th><td>{{RESEARCH_TYPE}}</td></tr>
-<tr><th>Review category</th><td>{{REVIEW_CATEGORY}}</td></tr>
 <tr><th>Recorded approval date</th><td>{{APPROVAL_DATE}}</td></tr>
 <tr><th>{{DECISION_LABEL}}</th><td>{{DECISION_DATE}}</td></tr>
-<tr><th>Current standing</th><td>{{STANDING}}</td></tr>
+<tr><th>Recorded status</th><td>{{STANDING}}</td></tr>
 </table></section>
-<div class="notice"><p>{{DECISION_NOTICE}}</p><p class="ar" lang="ar">{{DECISION_NOTICE_AR}}</p>{{REASON}}<p class="muted">{{VALIDITY_NOTICE}}</p></div>
+<div class="notice"><p>{{DECISION_NOTICE}}</p><p class="ar" lang="ar">{{DECISION_NOTICE_AR}}</p>{{REASON}}<p class="muted">{{VALIDITY_NOTICE}}</p><p>{{PACKET_NOTICE}}</p><p class="ar" lang="ar">{{PACKET_NOTICE_AR}}</p></div>
 <div class="closing">
 <div class="verification"><div class="qr">{{QR_SVG}}</div><div><strong>{{VERIFY_LABEL}}</strong><p><a href="{{VERIFY_URL}}">{{VERIFY_URL}}</a></p><p class="muted">{{VERIFY_NOTE}}</p></div></div>
-<footer><p>Generated at {{GENERATED_AT}} UTC. This is a platform record, not a handwritten or cryptographic signature. The authorized decision and its audit history are retained in the institutional record.</p><p>AI analyses support preparation and triage. They do not establish consent, legal compliance, regulatory endorsement, or a human committee quorum.</p></footer>
+<footer><p>Generated at {{GENERATED_AT}} UTC. This platform extract carries no handwritten or cryptographic signature.</p><p>AI analyses support preparation and triage. They do not establish consent, legal compliance, regulatory endorsement, or a human committee quorum.</p></footer>
 <p class="ar muted" lang="ar">هذه نسخة من القرار المسجل في المنصة. لا تمثل اعتماداً حكومياً أو ترخيصاً عاماً.</p></div>
 </article></body></html>

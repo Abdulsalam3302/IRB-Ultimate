@@ -291,6 +291,7 @@
   font-size: 0.93rem;
 }
 .ip-founder img {
+  filter: grayscale(100%);
   width: 100%;
   max-width: 27rem;
   height: auto;

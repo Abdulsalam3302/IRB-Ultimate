@@ -11,17 +11,19 @@ import { trpc } from "@/lib/trpc";
 import { useState, useEffect, useRef } from "react";
 import {
   Search, CheckCircle, XCircle, Download,
-  Loader2, Calendar, Building, User, FileText, Award, Ban, AlertTriangle
+  Loader2, Calendar, Award, Ban
 } from "lucide-react";
 import { checkedCertificatePath, verificationNumber } from "@shared/verification";
-import { RESEARCH_TYPE_LABELS } from "@shared/types";
-import type { ResearchType } from "@shared/types";
 import { SiteFooter } from "@/components/design/SiteFooter";
 
 export default function VerifyIRB() {
   const { t, lang } = useT();
   const [location] = useLocation();
   const isAr = lang === "ar";
+  // Printed extracts use UTC. Show the same Gregorian dates in both languages.
+  const formatDate = (date: Date) => new Date(date).toLocaleDateString(isAr ? "ar-SA" : "en-US", {
+    calendar: "gregory", timeZone: "UTC", year: "numeric", month: "long", day: "numeric",
+  });
   const [searchValue, setSearchValue] = useState("");
   const [submittedValue, setSubmittedValue] = useState<string | null>(null);
   const searchTriggered = submittedValue !== null;
@@ -138,47 +140,21 @@ export default function VerifyIRB() {
                 </CardHeader>
                 <CardContent className="pt-6 space-y-5">
                   <div className="flex items-center justify-center">
-                    <Badge variant="outline" className="text-lg font-mono px-4 py-2 border-red-400 text-red-700 line-through">
+                    <Badge variant="outline" dir="ltr" className="max-w-full whitespace-normal break-all text-lg font-mono px-4 py-2 border-red-400 text-red-700">
                       {result.irbNumber}
                     </Badge>
                   </div>
 
-                  <div className="p-4 rounded-lg bg-red-50 border border-red-200 space-y-3">
-                    <div className="flex items-center gap-2">
-                      <AlertTriangle className="h-5 w-5 text-red-600" />
-                      <span className="font-semibold text-red-700">{t("retract.reason")}</span>
-                    </div>
-                    <p className="text-sm text-red-800">{result.retractionReason}</p>
-                    <div className="flex items-center gap-2 text-xs text-red-600">
-                      <Calendar className="h-3 w-3" />
-                      <span>{t("retract.date")}: {result.retractedAt ? new Date(result.retractedAt).toLocaleDateString(isAr ? "ar-SA" : "en-US", { year: "numeric", month: "long", day: "numeric" }) : "N/A"}</span>
-                    </div>
-                  </div>
-
-                  <Separator />
-
-                  <div className="space-y-3">
+                  <dl className="grid gap-4 text-center sm:grid-cols-2">
                     <div>
-                      <span className="text-xs text-muted-foreground uppercase tracking-wide font-medium">{t("form.researchTitle")}</span>
-                      <p className="font-semibold">{result.researchTitle}</p>
+                      <dt className="text-sm text-muted-foreground">{t("verify.approvedDate")}</dt>
+                      <dd className="font-medium">{formatDate(result.approvedAt)}</dd>
                     </div>
-                    <div className="grid sm:grid-cols-2 gap-4">
-                      <div>
-                        <span className="text-xs text-muted-foreground uppercase tracking-wide font-medium">{t("form.pi")}</span>
-                        <p className="text-sm font-medium">{result.principalInvestigator}</p>
-                      </div>
-                      <div>
-                        <span className="text-xs text-muted-foreground uppercase tracking-wide font-medium">{t("form.institution")}</span>
-                        <p className="text-sm font-medium">{result.piInstitution}</p>
-                      </div>
+                    <div>
+                      <dt className="text-sm text-muted-foreground">{t("retract.date")}</dt>
+                      <dd className="font-medium text-red-700">{formatDate(result.retractedAt)}</dd>
                     </div>
-                    {result.approvedAt && (
-                      <div>
-                        <span className="text-xs text-muted-foreground uppercase tracking-wide font-medium">{t("verify.approvedDate")} (Original)</span>
-                        <p className="text-sm font-medium">{new Date(result.approvedAt).toLocaleDateString(isAr ? "ar-SA" : "en-US", { year: "numeric", month: "long", day: "numeric" })}</p>
-                      </div>
-                    )}
-                  </div>
+                  </dl>
 
                   {result.hasRetractionCertificate && (
                     <>
@@ -188,7 +164,7 @@ export default function VerifyIRB() {
                           size="lg"
                           variant="destructive"
                           disabled={certDownload.isPending}
-                          onClick={() => download(result.irbNumber!, "retraction")}
+                          onClick={() => download(result.irbNumber, "retraction")}
                         >
                           {certDownload.isPending ? (
                             <Loader2 className="h-5 w-5 me-2 animate-spin" />
@@ -220,62 +196,20 @@ export default function VerifyIRB() {
                 </CardHeader>
                 <CardContent className="pt-6 space-y-5">
                   <div className="flex items-center justify-center">
-                    <Badge variant="outline" className="text-lg font-mono px-4 py-2 border-primary text-primary">
+                    <Badge variant="outline" dir="ltr" className="max-w-full whitespace-normal break-all text-lg font-mono px-4 py-2 border-primary text-primary">
                       {result.irbNumber}
                     </Badge>
                   </div>
 
                   <Separator />
 
-                  <div className="space-y-4">
-                    <div>
-                      <div className="flex items-center gap-2 mb-1">
-                        <FileText className="h-4 w-4 text-muted-foreground" />
-                        <span className="text-xs text-muted-foreground uppercase tracking-wide font-medium">{t("form.researchTitle")}</span>
-                      </div>
-                      <p className="font-semibold">{result.researchTitle}</p>
-                    </div>
-
-                    <div className="grid sm:grid-cols-2 gap-4">
-                      <div>
-                        <div className="flex items-center gap-2 mb-1">
-                          <User className="h-4 w-4 text-muted-foreground" />
-                          <span className="text-xs text-muted-foreground uppercase tracking-wide font-medium">{t("form.pi")}</span>
-                        </div>
-                        <p className="text-sm font-medium">{result.principalInvestigator}</p>
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2 mb-1">
-                          <Building className="h-4 w-4 text-muted-foreground" />
-                          <span className="text-xs text-muted-foreground uppercase tracking-wide font-medium">{t("form.institution")}</span>
-                        </div>
-                        <p className="text-sm font-medium">{result.piInstitution}</p>
-                      </div>
-                    </div>
-
-                    {/* SA-11: department, AI scores, and author roster are no
-                        longer returned over the public verify endpoint —
-                        institution-level facts only on the unauthenticated
-                        path. Authenticated viewers (applicant, admin,
-                        assigned reviewers) see the full record via the
-                        dashboard. */}
-                    <div>
-                      <span className="text-xs text-muted-foreground uppercase tracking-wide font-medium">{t("form.researchType")}</span>
-                      <p className="text-sm font-medium">{RESEARCH_TYPE_LABELS[result.researchType as ResearchType] || result.researchType}</p>
-                    </div>
-
-                    <Separator />
-
-                    <div>
-                      <div className="flex items-center gap-2 mb-1">
-                        <Calendar className="h-4 w-4 text-muted-foreground" />
-                        <span className="text-xs text-muted-foreground uppercase tracking-wide font-medium">{t("verify.approvedDate")}</span>
-                      </div>
-                      <p className="text-sm font-medium text-primary">
-                        {result.approvedAt ? new Date(result.approvedAt).toLocaleDateString(isAr ? "ar-SA" : "en-US", { year: "numeric", month: "long", day: "numeric" }) : "N/A"}
-                      </p>
-                    </div>
-                  </div>
+                  <dl className="text-center">
+                    <dt className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+                      <Calendar aria-hidden="true" className="h-4 w-4" />
+                      {t("verify.approvedDate")}
+                    </dt>
+                    <dd className="font-medium">{formatDate(result.approvedAt)}</dd>
+                  </dl>
 
                   {result.hasCertificate && (
                     <>
@@ -284,7 +218,7 @@ export default function VerifyIRB() {
                         <Button
                           size="lg"
                           disabled={certDownload.isPending}
-                          onClick={() => download(result.irbNumber!, "certificate")}
+                          onClick={() => download(result.irbNumber, "certificate")}
                         >
                           {certDownload.isPending ? (
                             <Loader2 className="h-5 w-5 me-2 animate-spin" />

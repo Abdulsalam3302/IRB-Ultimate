@@ -172,14 +172,13 @@ export function registerIrbAgentRoutes(app: Express) {
     res.json({
       ...IRB_REQUIREMENTS,
       ...operationalScope(),
+      privacyNotice: "/resources/guideline/privacy-policy",
       ...(draftOnly() ? {
         launchStatus: advisoryEnabled()
-          ? "Non-confidential advisory submissions are open in the browser. The applicant must confirm the version and explicitly authorize automatic MiniMax review. A private draft receipt is available without screening. No formal ethics review or authorization."
+          ? "Non-confidential advisory submissions are open in the browser. The applicant must confirm the version and explicitly authorize automatic external AI screening, potentially outside Saudi Arabia. A private draft receipt is available without screening. No formal ethics review or authorization."
           : preparationEnabled()
           ? "Non-confidential drafts only. Confirm the private receipt on the website. No review, priority or ethics authorization."
           : "Draft editing only. Formal intake is closed.",
-        requiredDocuments: [],
-        conditionalDocuments: {survey_questionnaire: "questionnaire"},
         submissionSteps: ["stage1_classification", "stage2_protocol", "check_draft",
           ...(preparationEnabled() ? ["optional_private_receipt_in_browser"] : []),
           ...(advisoryEnabled() ? ["applicant_confirmed_advisory_request_in_browser"] : [])],
@@ -276,7 +275,7 @@ export function registerIrbAgentRoutes(app: Express) {
     try {
       const permission = screeningConsent.safeParse(req.body ?? {});
       if (!permission.success) {
-        res.status(400).json({ error: "Provide the current revision and explicit MiniMax screening consent." });
+        res.status(400).json({ error: "Provide the current revision and explicit consent for external AI screening of that version." });
         return;
       }
       const result = await auth.caller.application.submit({ id, ...permission.data });
@@ -347,14 +346,14 @@ const toolDefinitions = [
   {
     name: "irb_submit_application",
     description:
-      "Use submissionRevision from irb_get_application for the exact saved version the applicant reviewed. Obtain explicit permission from the applicant for formal submission and automatic MiniMax review of its non-confidential protocol text, including follow-up. Processing may occur outside Saudi Arabia. Exclude identifiers and attachments. Never infer consent.",
+      "Use submissionRevision from irb_get_application for the exact saved version the applicant reviewed. Obtain explicit permission from the applicant for formal submission and automatic external AI screening of its non-confidential protocol text, including follow-up. Processing may occur outside Saudi Arabia. Exclude identifiers and attachments. Share /resources/guideline/privacy-policy. Never infer consent.",
     schema: applicationArguments.extend(screeningConsent.shape),
     readOnly: false,
   },
   {
     name: "irb_chat_send",
     description:
-      "Send an application chat turn that may update editable draft fields. Model output is advisory; no approval authority.",
+      "Send an application chat turn that may update editable draft fields. An external AI provider may process messages and draft details outside Saudi Arabia. Exclude personal and confidential data. The assistant cannot grant approval.",
     schema: chatArguments,
     readOnly: false,
   },

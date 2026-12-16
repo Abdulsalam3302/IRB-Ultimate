@@ -78,6 +78,8 @@ describe("MCP request validation and private file authorization", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.stubEnv("STAFF_MFA_REQUIRED", "true");
+    vi.stubEnv("IRB_INTAKE_MODE", "open");
+    vi.stubEnv("IRB_SYNTHETIC_PILOT", "false");
     mocks.createContext.mockResolvedValue({ user: { id: 7, role: "user" } });
     mocks.createApplication.mockResolvedValue({ id: 42 });
     mocks.listApplications.mockResolvedValue([]);
@@ -90,12 +92,33 @@ describe("MCP request validation and private file authorization", () => {
     );
   });
 
+  it("publishes the saved-version consent and conditional attachment requirements", async () => {
+    const meta = await (await fetch(base + "/api/irb/meta/requirements")).json();
+    expect(meta).toMatchObject({
+      intake: "open",
+      formalSubmission: true,
+      requiredDocuments: [],
+      conditionalDocuments: { survey_questionnaire: "questionnaire" },
+      conditionalFields: { retrospective: "retrospectiveDataSource" },
+      optionalDraftSteps: ["stage1_ai_review", "stage2_ai_review"],
+      privacyNotice: "/resources/guideline/privacy-policy",
+    });
+    expect(meta.submissionSteps).toEqual([
+      "declaration", "stage1_classification", "stage2_protocol", "check_draft",
+      "confirm_saved_revision_and_ai_screening_consent", "final_submit_to_committee",
+    ]);
+    expect(meta.aiRole).toMatch(/explicit consent.*automatic external AI screening.*outside Saudi Arabia/);
+  });
+
   it("advertises preparation honestly and keeps formal MCP calls closed", async () => {
     vi.stubEnv("IRB_INTAKE_MODE", "preparation");
     try {
       const meta = await (await fetch(base + "/api/irb/meta/requirements")).json();
       expect(meta).toMatchObject({ intake: "preparation", formalSubmission: false, certificateIssuance: false });
       expect(meta.submissionSteps).not.toContain("final_submit_to_committee");
+      expect(meta.privacyNotice).toBe("/resources/guideline/privacy-policy");
+      expect(meta.launchStatus).toMatch(/explicitly authorize.*outside Saudi Arabia/);
+      expect(JSON.stringify(meta)).not.toMatch(/MiniMax|roadmap|2027/i);
       const list = await (await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" })).json();
       expect(list.result.tools.map((t: { name: string })=>t.name)).not.toContain("irb_submit_application");
       const result = await (await rpc({jsonrpc:"2.0", id:2, method:"tools/call", params:{name:"irb_submit_application", arguments:{applicationId:42}}})).json();
@@ -327,6 +350,12 @@ describe("MCP request validation and private file authorization", () => {
     const chat = result.tools.find(
       (tool: { name: string }) => tool.name === "irb_chat_send"
     );
+    expect(chat.description).toContain("outside Saudi Arabia");
+    const submit = result.tools.find(
+      (tool: { name: string }) => tool.name === "irb_submit_application"
+    );
+    expect(submit.description).toMatch(/explicit permission.*outside Saudi Arabia.*Never infer consent/);
+    expect(JSON.stringify(result.tools)).not.toMatch(/MiniMax|roadmap|2027/i);
     expect(chat.inputSchema.properties.messages).toMatchObject({
       maxItems: 16,
       minItems: 1,

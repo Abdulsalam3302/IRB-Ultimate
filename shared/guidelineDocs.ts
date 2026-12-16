@@ -39,12 +39,12 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleAr: "الخطوة 1 — استعد قبل البدء",
         bodyEn: [
           "Have your research question, study design, target population, sample size justification, consent approach and data protection plan ready.",
-          "Complete research ethics (bioethics) training accepted by your institution and keep the certificate for the declaration step.",
+          "Complete research ethics training accepted by your institution and retain the certificate as evidence.",
           "Confirm who the principal investigator is, their institution and department, the funding source and the expected duration.",
         ],
         bodyAr: [
           "جهّز سؤال البحث وتصميم الدراسة والفئة المستهدفة ومبررات حجم العينة وطريقة الحصول على الموافقة وخطة حماية البيانات.",
-          "أكمل تدريباً في أخلاقيات البحث تقبله مؤسستك واحتفظ بالشهادة لخطوة الإقرارات.",
+          "أكمل تدريباً في أخلاقيات البحث تقبله مؤسستك واحتفظ بالشهادة لإثبات إتمامه.",
           "حدّد الباحث الرئيس ومؤسسته وقسمه ومصدر التمويل والمدة المتوقعة.",
         ],
       },
@@ -53,11 +53,11 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleAr: "الخطوة 2 — الإقرارات وتصنيف الدراسة",
         bodyEn: [
           "Confirm the accuracy, training, consent and policy declarations.",
-          "Choose the study type (for example observational, retrospective, survey, clinical trial) and the review category you are requesting. The committee confirms the final category.",
+          "Choose the study type and review the preliminary category shown. The responsible committee determines the final review pathway.",
         ],
         bodyAr: [
           "أكّد إقرارات صحة المعلومات والتدريب والموافقة والسياسة.",
-          "اختر نوع الدراسة (مثل رصدية أو بأثر رجعي أو استبانة أو تجربة سريرية) وفئة المراجعة المطلوبة، وتؤكد اللجنة الفئة النهائية.",
+          "اختر نوع الدراسة وراجع الفئة الأولية المعروضة. تحدد اللجنة المختصة مسار المراجعة النهائي.",
         ],
       },
       {
@@ -77,23 +77,23 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleAr: "الخطوة 4 — تحقّق من الجودة ثم قدّم",
         bodyEn: [
           "Before submitting, the platform shows which required items are missing and gives instant quality tips on the points committees most often return applications for: a clear primary objective, a justified sample size, complete consent, safeguards for vulnerable groups, a PDPL-aligned data protection plan and risks with mitigation.",
-          "Submit through the channel designated by your institution. A draft or receipt alone does not initiate committee review.",
+          "Use the channel your institution designates. To submit here, review the saved version and consent to automatic AI screening of its protocol text. An external provider may process it outside Saudi Arabia. You can save a draft without submitting.",
         ],
         bodyAr: [
           "قبل التقديم تعرض المنصة العناصر المطلوبة الناقصة، وتقدّم نصائح جودة فورية في أكثر النقاط التي تعيد اللجان الطلبات بسببها: هدف رئيس واضح، وحجم عينة مبرر، وموافقة مكتملة، وضمانات للفئات المستضعفة، وخطة حماية بيانات متوافقة مع نظام حماية البيانات الشخصية، ومخاطر مع إجراءات تخفيفها.",
-          "قدّم طلبك عبر القناة التي تحددها مؤسستك. لا تبدأ مراجعة اللجنة بمجرد إعداد المسودة أو الحصول على إيصال.",
+          "استخدم القناة التي تحددها مؤسستك. للتقديم هنا، راجع النسخة المحفوظة ووافق على فحص نص بروتوكولها آلياً بالذكاء الاصطناعي. قد يعالج مزوّد خارجي النص خارج السعودية. يمكنك حفظ المسودة دون تقديمها.",
         ],
       },
       {
         titleEn: "Step 5 — Review and decision",
         titleAr: "الخطوة 5 — المراجعة والقرار",
         bodyEn: [
-          "After formal submission, the responsible committee assesses the application and may request changes or additional information.",
-          "Wait for its documented decision before starting research. If the committee uses this platform to issue a record, use the Verify page to check its current status.",
+          "Automatic checks start on submission. A formal application may wait for an appointed reviewer. The responsible committee may request changes or additional information. A draft, receipt or automated check cannot authorize research.",
+          "Wait for documented committee approval and required site permissions before starting research. Where issuance is enabled, the approval certificate is generated automatically after the committee’s authorized signatory records approval. Check its current status on the Verify page.",
         ],
         bodyAr: [
-          "بعد التقديم الرسمي تقيّم اللجنة المختصة الطلب وقد تطلب تعديلات أو معلومات إضافية.",
-          "انتظر القرار الموثّق قبل بدء البحث. إذا أصدرت اللجنة سجلاً عبر هذه المنصة، فاستخدم صفحة التحقق لمعرفة حالته الحالية.",
+          "تبدأ الفحوص الآلية عند التقديم. قد ينتظر الطلب الرسمي تعيين مراجع. وقد تطلب اللجنة المختصة تعديلات أو معلومات إضافية. لا تمنح المسودة أو الإيصال أو الفحوص الآلية إذناً بإجراء البحث.",
+          "انتظر موافقة اللجنة الموثّقة وأذونات مواقع الدراسة المطلوبة قبل بدء البحث. عند تفعيل إصدار الشهادات، تُنشأ شهادة الموافقة تلقائياً بعد أن يوثّق المفوّض بالتوقيع عن اللجنة قرار الموافقة. راجع حالتها الحالية في صفحة التحقق.",
         ],
       },
     ],
@@ -127,13 +127,13 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         bodyEn: [
           "Concrete inclusion and exclusion criteria (age range, condition, setting, time window).",
           "A consent process covering voluntary participation, the right to withdraw without penalty, risks, confidentiality, who obtains consent and a contact for questions — in Arabic and English where participants need it.",
-          "For retrospective record reviews, a consent waiver request that explains why consent is impracticable, why risk is minimal and how identities are protected. The committee decides whether to grant it.",
+          "For retrospective research, explain how records could be linked to individuals and whether any individual results are public. If you seek a consent waiver, explain the legal basis and wait for the local committee’s written determination.",
           "Extra safeguards for children (guardian consent and child assent), students and employees (protection from pressure), and other vulnerable groups.",
         ],
         bodyAr: [
           "معايير إدراج واستبعاد محددة (الفئة العمرية، الحالة، المكان، الفترة الزمنية).",
           "عملية موافقة تغطي طوعية المشاركة وحق الانسحاب دون عقوبة والمخاطر والسرية ومن يحصل على الموافقة وجهة التواصل، بالعربية والإنجليزية حسب حاجة المشاركين.",
-          "في مراجعة السجلات بأثر رجعي: طلب إعفاء من الموافقة يوضح سبب تعذرها وأن المخاطر في حدها الأدنى وكيف تُحمى الهويات، والقرار للجنة.",
+          "للبحوث بأثر رجعي، وضّح إمكانية ربط السجلات بالأفراد وما إذا كانت النتائج الفردية متاحة للعموم. إذا طلبت الإعفاء من الموافقة، فوضّح السند النظامي وانتظر قرار اللجنة المحلية المكتوب.",
           "ضمانات إضافية للأطفال (موافقة ولي الأمر وموافقة الطفل)، والطلاب والموظفين (الحماية من الضغط)، وغيرهم من الفئات المستضعفة.",
         ],
       },
@@ -168,26 +168,26 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleEn: "The short version",
         titleAr: "باختصار",
         bodyEn: [
-          "The level of review follows risk. Minimal-risk studies may qualify for exempt or expedited review; research involving more than minimal risk, interventions or vulnerable participants usually needs review by the full committee.",
-          "You may request a category, but only the committee can confirm it. Requesting a lighter category never authorizes a study to begin.",
+          "A local committee considers the design, risks, participants and use of identifiable information. A minimal-risk study may qualify for expedited review. Never assume your own study is exempt.",
+          "Only the committee can confirm which pathway applies. A category shown in the application cannot authorize research.",
         ],
         bodyAr: [
-          "يتبع مستوى المراجعة درجة المخاطر. قد تؤهل الدراسات ذات الحد الأدنى من المخاطر للمراجعة المعفاة أو المسرّعة، بينما تحتاج البحوث التي تتجاوز الحد الأدنى من المخاطر أو تتضمن تدخلات أو فئات مستضعفة عادة إلى مراجعة اللجنة الكاملة.",
-          "يمكنك طلب فئة معينة، لكن اللجنة وحدها تؤكدها، وطلب فئة أخف لا يجيز بدء الدراسة.",
+          "تنظر اللجنة المحلية في تصميم الدراسة ومخاطرها والمشاركين فيها واستخدام البيانات التي تكشف الهوية. قد تتأهل الدراسة ذات المخاطر الدنيا للتقييم المعجّل. لا تفترض إعفاء دراستك من تلقاء نفسك.",
+          "اللجنة وحدها تحدد المسار المنطبق. لا تتيح الفئة المعروضة في الطلب بدء البحث.",
         ],
       },
       {
         titleEn: "Common examples",
         titleAr: "أمثلة شائعة",
         bodyEn: [
-          "Often exempt or expedited: anonymous surveys of adults on non-sensitive topics; retrospective reviews of de-identified records; analysis of publicly available data.",
-          "Often expedited: minimal-risk prospective studies such as routine blood draws in healthy adults or non-invasive measurements.",
-          "Usually full board: clinical trials of drugs or devices; studies with children, prisoners or people who cannot consent; sensitive topics where disclosure could cause harm; genetic research with identifiable samples.",
+          "Ask the local committee about anonymous surveys, existing records or public data. Explain whether anyone can link the information to a participant.",
+          "The Saudi framework permits expedited assessment for qualifying studies, including some non-invasive measurements. A study adding a new drug, new device or invasive procedure cannot use this pathway.",
+          "The chair or designated committee members may approve an eligible study through expedited review. They must refer a proposed rejection to the local committee. An automated check cannot make either decision.",
         ],
         bodyAr: [
-          "غالباً معفاة أو مسرّعة: الاستبانات المجهولة للبالغين في موضوعات غير حساسة، ومراجعة السجلات منزوعة الهوية بأثر رجعي، وتحليل البيانات المتاحة للعموم.",
-          "غالباً مسرّعة: الدراسات المستقبلية ذات الحد الأدنى من المخاطر مثل سحب الدم الروتيني من بالغين أصحاء أو القياسات غير الجراحية.",
-          "عادة مراجعة كاملة: التجارب السريرية للأدوية أو الأجهزة، والدراسات على الأطفال أو السجناء أو من لا يستطيعون الموافقة، والموضوعات الحساسة التي قد يضر كشفها، والبحوث الجينية على عينات قابلة للتعريف.",
+          "استشر اللجنة المحلية بشأن الاستبانات المجهولة والسجلات الموجودة والبيانات المتاحة للعموم. وضّح مدى إمكانية ربط المعلومات بمشارك بعينه.",
+          "تجيز اللائحة السعودية التقييم المعجّل للدراسات المستوفية للشروط، ومنها بعض القياسات غير الباضعة. لا يسري هذا المسار على دراسة تتضمن إضافة دواء جديد أو جهاز جديد أو إجراء باضع أو تداخلي.",
+          "يجوز لرئيس اللجنة أو من يختاره من أعضائها الموافقة على دراسة مؤهلة بالتقييم المعجّل. ويجب إحالة أي مقترح بالرفض إلى اللجنة المحلية للبت فيه. لا يملك الفحص الآلي صلاحية إصدار أي من القرارين.",
         ],
       },
       {
@@ -241,12 +241,12 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleEn: "Informed Consent",
         titleAr: "الموافقة المستنيرة",
         bodyEn: [
-          "Consent must be documented unless a waiver is ethically justified and IRB-approved.",
+          "Obtain and document informed consent unless a lawful exception is approved by the local committee. Permission to omit written documentation does not by itself waive consent.",
           "Information must be presented in language understandable to participants, including purpose, procedures, risks, benefits, alternatives, confidentiality, and right to withdraw without penalty.",
           "Vulnerable populations require additional safeguards, including assent procedures for minors and proxy consent where appropriate.",
         ],
         bodyAr: [
-          "يجب توثيق الموافقة ما لم يُبرر إعفاء أخلاقي ووافقت عليه IRB.",
+          "احصل على الموافقة بعد التبصير ووثّقها ما لم تُقرّ اللجنة المحلية استثناءً يجيزه النظام. الإعفاء من التوثيق وحده لا يُسقط شرط الحصول على الموافقة.",
           "يجب تقديم المعلومات بلغة مفهومة للمشاركين، بما في ذلك الغرض والإجراءات والمخاطر والفوائد والبدائل والسرية وحق الانسحاب دون عقوبة.",
           "تتطلب الفئات الأكثر عرضة للخطر ضمانات إضافية، بما في ذلك إجراءات موافقة القاصرين والموافقة بالإنابة حيثما يقتضي الأمر.",
         ],
@@ -422,12 +422,12 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         bodyEn: [
           "Researchers must comply with Saudi Arabia's Personal Data Protection Law (PDPL) and institutional data governance policies.",
           "Personal data includes any information that identifies or can identify a natural person, directly or indirectly.",
-          "Processing requires a lawful basis such as consent, public interest research with safeguards, or legal obligation.",
+          "Document the legal basis for each use. Before processing research data without consent, check the conditions in PDPL Article 27 and its implementing rules with your institution. Assess any transfer outside Saudi Arabia separately.",
         ],
         bodyAr: [
           "يجب على الباحثين الامتثال لنظام حماية البيانات الشخصية السعودي (PDPL) وسياسات حوكمة البيانات المؤسسية.",
           "تشمل البيانات الشخصية أي معلومات تحدد أو يمكن أن تحدد شخصاً طبيعياً، بشكل مباشر أو غير مباشر.",
-          "يتطلب المعالجة أساساً قانونياً مثل الموافقة، أو البحث ذي المصلحة العامة مع ضمانات، أو التزام قانوني.",
+          "وثّق المسوّغ النظامي لكل استخدام. قبل معالجة بيانات البحث دون موافقة، تحقّق مع مؤسستك من شروط المادة السابعة والعشرين من نظام حماية البيانات الشخصية ولائحته التنفيذية. قيّم أي نقل للبيانات خارج السعودية بصورة مستقلة.",
         ],
       },
       {
@@ -468,47 +468,65 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
     descAr: "كيف تجمع منصة IRB السعودية معلوماتك الشخصية وتستخدمها وتحميها.",
     sections: [
       {
-        titleEn: "Information We Collect",
-        titleAr: "المعلومات التي نجمعها",
+        titleEn: "What we collect and why",
+        titleAr: "ما نجمعه من بيانات وأسباب جمعها",
         bodyEn: [
-          "Account information: name, email, institutional affiliation, and authentication identifiers.",
-          "Application data: research protocols, investigator details, uploaded documents, and review history.",
-          "Usage data: audit logs, support tickets, and system interactions for security and service improvement.",
+          "IRB Saudi Arabia uses your name, email address, affiliation and sign-in identifiers to manage your account. A mobile number is optional. Authorized appointment staff can search by name, email or full mobile number.",
+          "We use investigator details, draft and submitted protocols, chat messages, attachments and declarations to prepare and process your application. Review records, decisions and appeals support follow-up and verification. Support requests and activity logs help resolve issues and investigate misuse.",
+          "Use the designated fields for investigator details. Do not enter participant data, medical records, confidential material or credentials in study text, chat or attachments. Check your institution’s sharing rules before uploading anything.",
         ],
         bodyAr: [
-          "معلومات الحساب: الاسم والبريد الإلكتروني والانتماء المؤسسي ومعرّفات المصادقة.",
-          "بيانات الطلب: بروتوكولات البحث وتفاصيل الباحثين والوثائق المرفوعة وسجل المراجعة.",
-          "بيانات الاستخدام: سجلات التدقيق وتذاكر الدعم وتفاعلات النظام للأمن وتحسين الخدمة.",
+          "تستخدم منصة IRB السعودية اسمك وبريدك الإلكتروني وجهة عملك ومعرّفات تسجيل الدخول لإدارة حسابك. إضافة رقم الجوال اختيارية. يمكن للمخوّلين بالتعيين البحث بالاسم أو البريد الإلكتروني أو رقم الجوال الكامل.",
+          "نستخدم بيانات الباحثين ومسودات البروتوكولات والنسخ المقدّمة ورسائل المحادثة والمرفقات والإقرارات لإعداد طلبك ومعالجته. تتيح سجلات المراجعة والقرارات والتظلمات المتابعة والتحقق. وتساعد طلبات الدعم وسجلات النشاط في حل المشكلات والتحقيق في إساءة الاستخدام.",
+          "استخدم الحقول المخصصة لبيانات الباحثين. لا تُدخل بيانات المشاركين أو السجلات الطبية أو المواد السرية أو بيانات الدخول في نص الدراسة أو المحادثة أو المرفقات. تحقّق من ضوابط المشاركة لدى مؤسستك قبل رفع أي ملف.",
         ],
       },
       {
-        titleEn: "How We Use Information",
-        titleAr: "كيف نستخدم المعلومات",
+        titleEn: "AI assistance and processing outside Saudi Arabia",
+        titleAr: "المساعدة بالذكاء الاصطناعي والمعالجة خارج السعودية",
         bodyEn: [
-          "To prepare applications, keep activity records and screen submitted versions. Advisory submission requires permission for MiniMax to process the protocol text, potentially outside Saudi Arabia. You can keep a private draft without screening.",
-          "Where formally authorized, to support committee review and the issuance and verification of decision records.",
-          "AI assistance sends relevant request content to the model provider configured by the operator. Protocol text and chat may contain confidential information; use de-identified examples and review what you share.",
+          "Drafting assistance is optional. If you use chat, writing assistance or a draft check, an external AI provider may receive your messages and relevant draft content. You can complete the manual form and save your draft without requesting these services.",
+          "Formal submissions and requests for advisory feedback require your explicit permission to automatically screen the exact version you confirm. After privacy checks, MiniMax, an external AI service provider, may process the study title, design, funding, duration and protocol text outside Saudi Arabia. This screening excludes contact fields, attachments and chat. Keep identifiers out of free text.",
+          "Only the platform owner can view the detailed automated screening results. AI can miss issues. It cannot grant or refuse ethics approval. If your institution restricts external processing, keep the draft unsubmitted and ask your institution for an alternative route.",
+        ],
+        bodyAr: [
+          "المساعدة في إعداد المسودة اختيارية. إذا استخدمت المحادثة أو المساعدة في الكتابة أو فحص المسودة، فقد يتلقى مزوّد ذكاء اصطناعي خارجي رسائلك والمحتوى ذا الصلة من المسودة. يمكنك تعبئة النموذج يدوياً وحفظ المسودة دون طلب هذه الخدمات.",
+          "يتطلب التقديم الرسمي وطلب الملاحظات الاستشارية موافقتك الصريحة على الفحص الآلي للنسخة التي تؤكدها تحديداً. بعد فحوص الخصوصية، قد يعالج مزوّد خدمة الذكاء الاصطناعي الخارجي MiniMax عنوان الدراسة وتصميمها وتمويلها ومدتها ونص البروتوكول خارج السعودية. يستثني هذا الفحص حقول التواصل والمرفقات والمحادثة. تجنّب إدخال المعرّفات الشخصية في النص الحر.",
+          "يطّلع مالك المنصة وحده على نتائج الفحص الآلي التفصيلية. قد يُغفل الذكاء الاصطناعي مشكلات، ولا يملك صلاحية منح الموافقة الأخلاقية أو رفضها. إذا كانت مؤسستك تقيّد المعالجة الخارجية، فاحتفظ بالمسودة دون تقديمها واستفسر منها عن مسار بديل.",
+        ],
+      },
+      {
+        titleEn: "Access and public verification",
+        titleAr: "الوصول والتحقق العام",
+        bodyEn: [
+          "Authorized platform staff and assigned reviewers use application information for support, review and follow-up. Service providers may process information to host the platform, store files, deliver email and provide AI assistance.",
+          "Anyone with an approval reference can verify its status and recorded dates, including any withdrawal. The separate public registry, if enabled, can list the approval reference, study title, principal investigator’s name, institution, study type, review category and approval date for approved studies.",
+        ],
+        bodyAr: [
+          "يستخدم موظفو المنصة المخوّلون والمراجعون المكلّفون بيانات الطلب لتقديم الدعم والمراجعة والمتابعة. قد يعالج مزوّدو الخدمات معلومات لاستضافة المنصة وتخزين الملفات وإيصال البريد الإلكتروني وتقديم المساعدة بالذكاء الاصطناعي.",
+          "يستطيع من لديه رقم الموافقة التحقق من حالتها وتواريخها المسجّلة، بما في ذلك أي سحب للموافقة. وقد يعرض السجل العام المنفصل، عند تفعيله، رقم الموافقة وعنوان الدراسة واسم الباحث الرئيس ومؤسسته ونوع الدراسة وفئة المراجعة وتاريخ الموافقة للدراسات المعتمدة.",
+        ],
+      },
+      {
+        titleEn: "Public page statistics",
+        titleAr: "إحصاءات الصفحات العامة",
+        bodyEn: [
           "We measure visits to selected public pages using a temporary random page-session ID, the page path, device category and country when available. We skip application and verification pages, exclude query strings, and respect Do Not Track and Global Privacy Control. These counts use no tracking cookies or third-party analytics scripts.",
         ],
         bodyAr: [
-          "لإعداد الطلبات وحفظ سجلات النشاط وفحص النسخ المقدمة. يتطلب الإرسال للاستشارة الموافقة على معالجة MiniMax لنص البروتوكول، وقد تتم المعالجة خارج السعودية. يمكن حفظ مسودة خاصة دون فحص.",
-          "عند توفّر التفويض الرسمي، لدعم مراجعة اللجنة وإصدار سجلات القرارات والتحقق منها.",
-          "ترسل المساعدة بالذكاء الاصطناعي المحتوى اللازم للطلب إلى مزود النموذج الذي يضبطه المشغل. قد تتضمن نصوص البروتوكول والمحادثة معلومات سرية؛ استخدم أمثلة منزوعة الهوية وراجع ما تشاركه.",
           "نقيس زيارات صفحات عامة محددة بمعرّف جلسة عشوائي مؤقت ومسار الصفحة وفئة الجهاز والدولة إن توفرت. نستثني صفحات الطلبات والتحقق ومعاملات الروابط، ونحترم إشارات عدم التتبع والتحكم العالمي في الخصوصية. لا نستخدم ملفات تعريف ارتباط للتتبع أو برامج تحليلات خارجية لهذا القياس.",
         ],
       },
       {
-        titleEn: "Your Rights",
-        titleAr: "حقوقك",
+        titleEn: "Your rights, retention and contact",
+        titleAr: "حقوقك والاحتفاظ بالبيانات والتواصل",
         bodyEn: [
-          "Under PDPL, you may request access, correction, or deletion of personal data subject to legal and research retention requirements.",
-          "Use the Support page for privacy requests. Account deletion may preserve decision and audit records where retention is required. Do not assume that deleting an account removes every historical research record.",
-          "Before accepting sensitive production data, the operator must publish the legal controller identity and contact details, processing purposes and lawful bases, provider/subprocessor list and locations, transfer safeguards, and the approved retention schedule. These operational facts cannot be established by this software alone.",
+          "To ask how your data is used, request access or a copy, correct or complete your data, request destruction or withdraw consent for future processing, use Support or email committee@irb-sa.org. Identify your request without including study details or participant information.",
+          "Requests are subject to applicable legal obligations. Withdrawing consent does not undo earlier processing. Decision and audit records may need to be retained after account deletion. Before sharing restricted information, ask for the applicable retention period, recipients, processing locations and transfer safeguards.",
         ],
         bodyAr: [
-          "بموجب PDPL، يمكنك طلب الوصول أو التصحيح أو الحذف للبيانات الشخصية وفق متطلبات الاحتفاظ القانونية والبحثية.",
-          "استخدم صفحة الدعم لطلبات الخصوصية. قد تُحفظ سجلات القرارات والتدقيق بعد حذف الحساب إذا وجب الاحتفاظ بها. لا تفترض أن حذف الحساب يمحو جميع السجلات البحثية السابقة.",
-          "قبل استقبال البيانات الحساسة في التشغيل الفعلي، يجب على المشغل نشر هوية جهة التحكم القانونية وبيانات التواصل وأغراض المعالجة ومسوغاتها وقائمة المزودين ومواقعهم وضمانات النقل وجدول الاحتفاظ المعتمد. لا يمكن إثبات هذه الحقائق التشغيلية من البرنامج وحده.",
+          "للاستفسار عن استخدام بياناتك أو طلب الوصول إليها أو الحصول على نسخة منها أو تصحيحها أو استكمالها أو طلب إتلافها أو العدول عن موافقتك على المعالجة اللاحقة، استخدم صفحة الدعم أو راسلنا على committee@irb-sa.org. حدّد طلبك دون ذكر تفاصيل الدراسة أو بيانات المشاركين.",
+          "تخضع الطلبات للالتزامات النظامية المنطبقة. لا يلغي العدول عن الموافقة المعالجة السابقة، وقد يلزم الاحتفاظ بسجلات القرارات والتدقيق بعد حذف الحساب. استفسر عن مدة الاحتفاظ والجهات المتلقية ومواقع المعالجة وضمانات النقل قبل مشاركة أي معلومات مقيّدة.",
         ],
       },
     ],

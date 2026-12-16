@@ -6,14 +6,14 @@
 export const PLATFORM = {
   nameEn: "IRB Saudi Arabia",
   nameAr: "IRB — المملكة العربية السعودية",
-  nbceUrl: "https://www.ncbe.kacst.edu.sa",
+  nbceUrl: "https://ncbe.kacst.gov.sa/",
   ahssUrl: "https://ahss-sa.org",
 } as const;
 
 /** Scope statement must not imply government affiliation or accreditation. */
 export const PLATFORM_DISCLAIMER = {
-  en: "Independent digital research ethics workflow platform for Saudi Arabia. AI assists preparation and assessment; authorized human reviewers retain decision authority. Institutional and jurisdictional requirements apply. International expansion is planned from 2027, subject to local requirements.",
-  ar: "منصة رقمية مستقلة لإدارة إجراءات أخلاقيات البحث في السعودية. يساعد الذكاء الاصطناعي في الإعداد والتقييم، وتبقى صلاحية القرار لدى المراجعين البشريين المخولين. تنطبق متطلبات المؤسسة والدولة المعنية. يُخطط للتوسع الدولي ابتداءً من 2027 وفق المتطلبات المحلية.",
+  en: "AI helps prepare and screen applications. The authorized ethics committee makes the decision. Each study must meet the requirements of its institution and each research site.",
+  ar: "يساعد الذكاء الاصطناعي في إعداد الطلبات وفحصها، وتتخذ لجنة الأخلاقيات المخوّلة القرار. يجب أن تستوفي الدراسة متطلبات المؤسسة وكل موقع من مواقع البحث.",
 } as const;
 
 export const BRAND = {

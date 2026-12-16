@@ -1,3 +1,4 @@
+import { PrivacyNoticeLink } from "@/components/PrivacyNoticeLink";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { AIChatBox, type Message } from "@/components/AIChatBox";
 import { Navbar } from "@/components/Navbar";
@@ -359,7 +360,10 @@ export default function ChatApplication() {
         )}
 
         <p className="mb-4 rounded-lg border bg-muted/30 p-3 text-sm">
-          {isAr ? "استخدم معلومات البروتوكول فقط. لا تُدخل أسماء المرضى أو أرقام هوياتهم أو سجلاتهم الطبية أو كلمات المرور أو مفاتيح API. قد تُعالج الرسائل لدى مزود الذكاء الاصطناعي المضبوط للمنصة. راجع الحقول التي يعدلها المساعد قبل التقديم؛ لا يصدر المساعد موافقة أخلاقية." : "Use protocol-level information only. Do not enter patient names, identifiers, medical records, passwords, or API keys. Messages may be processed by the platform’s configured AI provider. Review fields changed by the assistant before submission; the assistant does not issue ethics approval."}
+          {isAr
+            ? "قد يعالج مزوّد ذكاء اصطناعي خارجي رسائلك ومعلومات من مسودتك خارج السعودية. استخدم معلومات غير سرية عن البروتوكول فقط. لا تُدخل بيانات شخصية أو سجلات طبية أو كلمات مرور أو مفاتيح API. راجع أي تعديلات يجريها المساعد قبل التقديم. يمكنك استخدام النموذج اليدوي بدلاً من المحادثة."
+            : "An external AI provider may process your messages and draft details outside Saudi Arabia. Use only non-confidential protocol information. Leave out personal data, medical records, passwords and API keys. Review any edits the assistant makes before submitting. You can use the manual form instead."}{" "}
+          <PrivacyNoticeLink />
         </p>
         {history.isError && <div role="alert" className="mb-4 rounded-lg border p-3"><p>{isAr ? "تعذر تحميل سجل الطلب. أعد المحاولة قبل إرسال معلومات جديدة." : "The application history could not be loaded. Retry before sending more information."}</p><Button variant="outline" onClick={() => history.refetch()}>{isAr ? "إعادة التحميل" : "Reload history"}</Button></div>}
         <AIChatBox

@@ -1,3 +1,4 @@
+import { DraftProcessingNotice } from "@/components/PrivacyNoticeLink";
 import { canEditApplication } from "@shared/applicationWorkflow";
 import { getRequiredFieldIssue } from "@shared/applicationRequirements";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -716,6 +717,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                 </div>
               </fieldset>
             ))}
+            <DraftProcessingNotice />
             <div className="flex flex-wrap gap-3">
               <Button
                 type="submit"
@@ -744,8 +746,8 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                     ? "جارٍ طلب المراجعة…"
                     : "Requesting review…"
                   : isAr
-                    ? "مراجعة بالذكاء الاصطناعي (اختيارية)"
-                    : "AI review (optional)"}
+                    ? "فحص المسودة بالذكاء الاصطناعي (اختياري)"
+                    : "Check draft with AI (optional)"}
               </Button>
             </div>
           </form>

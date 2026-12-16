@@ -1,3 +1,4 @@
+import { PrivacyNoticeLink } from "@/components/PrivacyNoticeLink";
 import { useCallback, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { TRPCClientError } from "@trpc/client";
@@ -7,7 +8,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { trpc } from "@/lib/trpc";
-import { useLocation, useParams } from "wouter";
+import { Link, useLocation, useParams } from "wouter";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
 import { Navbar } from "@/components/Navbar";
@@ -625,8 +626,8 @@ export default function SubmitApplication() {
                     </ul>
                     <p className="mt-3 text-sm text-muted-foreground">
                       {isAr
-                        ? "ملاحظات الذكاء الاصطناعي استرشادية. لا تُعدّ درجة النجاح شرطاً للتقديم، ولا تُعدّ نتيجة الذكاء الاصطناعي موافقة أخلاقية."
-                        : "AI feedback is advisory. A passing score is not required to submit, and an AI result is not ethics approval."}
+                        ? "يمكنك التقديم دون درجة للمسودة. يبدأ الفحص الآلي عند التقديم، وتتطلب الموافقة الأخلاقية قراراً بشرياً مخوّلاً."
+                        : "You can submit without a draft score. Automatic screening starts at submission. Only an authorized human decision can grant ethics approval."}
                     </p>
                   </details>
                   {isPreparation ? (
@@ -671,6 +672,20 @@ export default function SubmitApplication() {
                     </section>
                   ) : (
                     <section className="space-y-3 text-sm">
+                      <aside className="space-y-2 rounded-xl border p-4">
+                        <h2 className="font-semibold text-base">{isAr ? "ملف المراجعة" : "Review packet"}</h2>
+                        <p>{isAr
+                          ? "تأكد من تزويد اللجنة بمقترح البحث وسير ذاتية حديثة مؤرخة وموقّعة لجميع الباحثين وإثبات التدريب الساري، ومواد الاستقطاب ونماذج الموافقة الفارغة حسب الاقتضاء. لا يفحص النظام الآلي محتوى المرفقات."
+                          : "Supply the committee with the proposal, current signed and dated CVs for all investigators, valid training evidence and, where applicable, recruitment materials and blank consent forms. Automated screening does not assess attachment contents."}</p>
+                        <div className="flex flex-wrap gap-x-4 gap-y-2">
+                          <Link className="underline" href={`/apply/${appId}/declaration`}>{isAr ? "إثبات التدريب" : "Training evidence"}</Link>
+                          <Link className="underline" href={`/apply/${appId}/stage1`}>{isAr ? "مراجعة المرفقات" : "Review attachments"}</Link>
+                        </div>
+                      </aside>
+                      {readiness.signerAvailable === false && <p role="status" className="rounded-lg border p-3 font-medium">
+                        {isAr ? "لا يوجد حاليًا موقّع مخوّل متاح لهذا الطلب على المنصة. يمكنك حفظ المسودة أو التقديم للانتظار. لا يمكن إصدار قرار حتى يتاح موقّع مخوّل."
+                          : "No appointed signer is currently available for this application on the platform. You can keep your draft or submit to the waiting queue. A decision must wait for an authorized signer."}
+                      </p>}
                       <h2 className="font-semibold text-base">
                         {isAr ? "بعد التقديم" : "After submission"}
                       </h2>
@@ -681,8 +696,8 @@ export default function SubmitApplication() {
                       </p>
                       <p>
                         {isAr
-                          ? "يشمل كل طلب فحوصًا محلية تلقائية. تتخذ اللجنة المخولة القرار، ولا يجيز التقديم بدء البحث."
-                          : "Every submission receives automatic local checks. The authorized committee makes the decision. Submission does not authorize research to begin."}
+                          ? "تبدأ الفحوص الآلية عند التقديم. انتظر الموافقة الموثقة من اللجنة المختصة وأي أذونات لازمة من مواقع الدراسة قبل بدء البحث."
+                          : "Automatic checks start when you submit. Wait for the authorized committee’s documented approval and any required site permissions before starting research."}
                       </p>
                       {readiness.canSubmit && !aiConsentKey && !busy && (
                         <p role="alert">
@@ -691,6 +706,12 @@ export default function SubmitApplication() {
                             : "The saved version changed. Refresh and review it before submitting."}
                         </p>
                       )}
+                      <p>
+                        {isAr
+                          ? "عند إصدار الموافقة، يمكن لمن لديه رقمها التحقق من الحالة والتواريخ المسجّلة. راجع إشعار الخصوصية لمعرفة ما قد يظهر في السجل العام إذا فُعّل."
+                          : "If approved, anyone with the approval number can check the status and recorded dates. See what the separate public registry may show if enabled."}{" "}
+                        <PrivacyNoticeLink />
+                      </p>
                       <label className="flex items-start gap-3 rounded-lg border p-4 cursor-pointer">
                         <input
                           id="formal-ai-consent"
@@ -710,8 +731,8 @@ export default function SubmitApplication() {
                         />
                         <span>
                           {isAr
-                            ? "أوافق على مراجعة MiniMax التلقائية لنص بروتوكول هذه النسخة ومتابعتها عند الحاجة. قد تتم المعالجة خارج السعودية. أؤكد خلو النص من البيانات السرية ومعرّفات المشاركين. تُستبعد المرفقات وحقول التواصل والمحادثة. يطّلع مالك المنصة وحده على النتائج التفصيلية. يمكنني حفظ مسودتي دون تقديمها."
-                            : "I authorize automatic MiniMax screening and follow-up checks of this version’s protocol text. Processing may occur outside Saudi Arabia. I confirm the text contains no confidential information or participant identifiers. Contact fields, attachments and chat are excluded. Only the platform owner sees the detailed findings. I can keep my saved draft without submitting."}
+                            ? "أوافق على أن يفحص مزوّد خارجي نص بروتوكول هذه النسخة تلقائياً بالذكاء الاصطناعي وأن يجري فحوص متابعة عند الحاجة. قد تتم المعالجة خارج السعودية. أؤكد خلو النص من البيانات السرية ومعرّفات المشاركين. تُستبعد المرفقات وحقول التواصل والمحادثة. يطّلع مالك المنصة وحده على النتائج التفصيلية. يمكنني حفظ مسودتي دون تقديمها."
+                            : "I authorize an external AI provider to screen this version’s protocol text automatically and perform follow-up checks. Processing may occur outside Saudi Arabia. I confirm the text contains no confidential information or participant identifiers. Contact fields, attachments and chat are excluded. Only the platform owner sees the detailed findings. I can keep my saved draft without submitting."}
                         </span>
                       </label>
                       <p className="text-muted-foreground">

@@ -1,3 +1,4 @@
+import { PrivacyNoticeLink } from "@/components/PrivacyNoticeLink";
 import { Navbar } from "@/components/Navbar";
 import { useT } from "@/contexts/LanguageContext";
 import { SiteFooter } from "@/components/design/SiteFooter";
@@ -5,7 +6,7 @@ import { SiteFooter } from "@/components/design/SiteFooter";
 const sectionsEn = [
   {
     "title": "1. Purpose and scope",
-    "text": "IRB Saudi Arabia is independent software for preparing and managing research ethics applications, initially focused on Saudi Arabia. It does not assert government affiliation or NCBE accreditation. A platform account does not confer authority to conduct research. International expansion is planned from 2027, subject to requirements and operational readiness in each jurisdiction."
+    "text": "IRB Saudi Arabia is an independent platform for preparing and managing research ethics applications. Use of this platform does not establish government affiliation, NCBE accreditation or permission to conduct research. Check the responsible committee, submission route and site requirements with your institution."
   },
   {
     "title": "2. Researcher responsibilities",
@@ -13,37 +14,37 @@ const sectionsEn = [
   },
   {
     "title": "3. AI assistance and human decisions",
-    "text": "AI identifies potential gaps, drafts text, and supports assessment. It can be incomplete or wrong. Researchers must review every suggested change. Model analyses, simulated panels, and numerical scores do not constitute human committee votes or ethics approval. Authorized, qualified human reviewers retain responsibility for ethics decisions."
+    "text": "AI assistance with drafting is optional. Review each suggestion against your protocol. To submit, confirm the saved version and consent to automatic screening of its protocol text. Automated checks can miss issues or raise false concerns. The responsible committee makes ethics decisions through qualified human review under the applicable procedure."
   },
   {
     "title": "4. Review process and timing",
-    "text": "Complete the declaration, research information, methodology, ethics safeguards, and supporting documents before submission. Review may require corrections, further evidence, or escalation. The responsible committee determines the applicable pathway and conditions. Review time depends on completeness, risk and reviewer availability. The platform accepts one appeal per documented rejection. An independent reviewer may uphold the decision or reopen the case. Follow your institution’s separate appeal deadlines."
+    "text": "Complete the declarations, study details, safeguards and supporting documents before submitting. A formal application may wait for reviewer assignment. The initial check target applies only to complete applications. The committee determines the review pathway and may request changes or evidence. Decision times vary with risk and reviewer availability. This platform accepts one appeal per documented rejection. You can also challenge a rejection or conditional approval with the local committee and, where applicable, refer an unresolved complaint to the NCBE Monitoring Office. Check the official process and deadlines with your institution."
   },
   {
     "title": "5. Reviewer appointment and conflicts",
-    "text": "Committee participation requires a documented human appointment and verified qualifications. An administrator account or AI persona is not sufficient. Reviewers must assess conflicts of interest and maintain confidentiality. A researcher must not decide their own application. Ethical decision authority and software administration are separate responsibilities."
+    "text": "Committee participation requires documented appointment and verified qualifications. Administrative access alone grants no decision authority. Reviewers must assess conflicts of interest and maintain confidentiality. A researcher must never decide their own application."
   },
   {
     "title": "6. Documents, certificates, and verification",
-    "text": "Generated templates are drafts for review and do not carry an authorized ethics decision or a reviewer’s signature. Issued decision records must be checked for current status, conditions, dates, and any withdrawal. Verification confirms a platform record; it does not establish institutional or international acceptance. Follow the dates and scope recorded in the actual decision."
+    "text": "Templates are drafts. An approval certificate can be generated automatically only after the committee’s authorized signatory records approval. Check the dates, conditions, scope and current status before relying on a decision. Anyone with the approval number can verify the record, including any withdrawal. Each institution decides whether it accepts the record."
   },
   {
     "title": "7. Confidentiality and data minimization",
-    "text": "Mobile numbers are optional. Authorized appointment staff can search the directory by name, email or exact mobile number. Use protocol-level information and de-identified examples. Do not place patient names, national identifiers, medical records, passwords, or API keys in chat or document generation. Only upload information you are authorized to share. AI requests may be processed by the configured model provider; consult the privacy notice and your institution before sharing restricted information."
+    "text": "Mobile numbers are optional. Authorized appointment staff can search by name, email or exact mobile number. Enter investigator details only in the designated fields. Keep participant data, medical records, confidential information, passwords and API keys out of protocols, chat and uploads. Share only documents you are authorized to provide. An external AI provider may process submitted text outside Saudi Arabia."
   },
   {
     "title": "8. Acceptable use and service limits",
-    "text": "Do not attempt unauthorized access, data extraction, impersonation, prompt manipulation to bypass controls, or bulk generation that exceeds service limits. Quotas and temporary restrictions protect users and service availability. Do not automatically replay a submission or generation after an uncertain response; check its state first. Security and audit records may be retained to investigate misuse."
+    "text": "Do not attempt unauthorized access, data extraction, impersonation, prompt manipulation to bypass controls, or bulk generation that exceeds service limits. Quotas and temporary restrictions protect users and service availability. Do not automatically replay a submission or generation after an uncertain response. Check its state first. Security and audit records may be retained to investigate misuse."
   },
   {
     "title": "9. Amendments, withdrawals, and support",
-    "text": "Follow the responsible committee’s requirements for protocol amendments, adverse event reporting, continuing review, and closure. Account deletion does not automatically erase decision and audit records that must be retained. Use the support area for application questions and privacy requests; avoid sharing sensitive study details in public or social messages."
+    "text": "Follow the responsible committee’s requirements for protocol amendments, adverse event reporting, continuing review, and closure. Account deletion does not automatically erase decision and audit records that must be retained. Use the support area for application questions and privacy requests. Avoid sharing sensitive study details in public or social messages."
   }
 ];
 const sectionsAr = [
   {
     "title": "1. الغرض والنطاق",
-    "text": "منصة IRB السعودية برنامج مستقل لإعداد طلبات أخلاقيات البحث وإدارتها، ويركز في البداية على السعودية. لا تدّعي المنصة التبعية لجهة حكومية أو الاعتماد من اللجنة الوطنية للأخلاقيات الحيوية. ولا يمنح حساب المنصة صلاحية إجراء البحث. يُخطط للتوسع الدولي ابتداءً من 2027 وفق متطلبات كل دولة وجاهزيتها التشغيلية."
+    "text": "منصة IRB السعودية مستقلة لإعداد طلبات أخلاقيات البحث وإدارتها. لا يعني استخدام المنصة التبعية لجهة حكومية أو الحصول على اعتماد اللجنة الوطنية للأخلاقيات الحيوية أو الإذن بإجراء البحث. تحقّق من اللجنة المختصة وطريقة التقديم ومتطلبات مواقع الدراسة لدى مؤسستك."
   },
   {
     "title": "2. مسؤوليات الباحث",
@@ -51,27 +52,27 @@ const sectionsAr = [
   },
   {
     "title": "3. المساعدة بالذكاء الاصطناعي والقرارات البشرية",
-    "text": "يساعد الذكاء الاصطناعي على اكتشاف النواقص وصياغة النصوص ودعم التقييم، وقد تكون نتائجه ناقصة أو خاطئة. يجب على الباحث مراجعة كل تعديل مقترح. لا تُعد تحليلات النماذج أو اللجان المحاكاة أو الدرجات العددية أصواتاً للجنة بشرية أو موافقة أخلاقية. وتبقى مسؤولية القرار لدى المراجعين البشريين المؤهلين والمخولين."
+    "text": "الاستعانة بالذكاء الاصطناعي في صياغة المسودة اختيارية. طابِق كل اقتراح مع بروتوكولك. للتقديم، أكّد النسخة المحفوظة ووافق على الفحص الآلي لنص بروتوكولها. قد يُغفل الفحص مشكلات أو يثير ملاحظات غير دقيقة. تتخذ اللجنة المختصة القرارات الأخلاقية من خلال مراجعة بشرية مؤهلة وفق الإجراء المعتمد."
   },
   {
     "title": "4. إجراءات المراجعة ومدتها",
-    "text": "تقبل المنصة تظلماً واحداً لكل رفض موثّق. يمكن للمراجع المستقل تأييد القرار أو إعادة فتح الطلب. والتزم كذلك بمهل التظلم الرسمية لدى جهتك. أكمل الإقرار ومعلومات البحث والمنهجية والضمانات الأخلاقية والمستندات الداعمة قبل التقديم. قد تتطلب المراجعة تصحيحات أو أدلة إضافية أو إحالة للمختصين. وتحدد اللجنة المختصة المسار والشروط المنطبقة. تعتمد المدة على اكتمال الطلب ومخاطره وتوفر المراجعين، ولا تُضمن نتيجة الموافقة أو مدة محددة."
+    "text": "أكمل الإقرارات وتفاصيل الدراسة وتدابير الحماية والمستندات الداعمة قبل التقديم. قد ينتظر الطلب الرسمي تعيين مراجع. تنطبق المدة المستهدفة للفحص الأولي على الطلبات المكتملة فقط. تحدد اللجنة مسار المراجعة وقد تطلب تعديلات أو أدلة إضافية. تختلف مدة اتخاذ القرار بحسب المخاطر وتوفّر المراجعين. تقبل المنصة تظلّماً واحداً لكل رفض موثّق. يمكنك أيضاً التظلّم من الرفض أو الموافقة المشروطة أمام اللجنة المحلية، واللجوء إلى مكتب المراقبة عند تعذّر تسوية الشكوى وفق الإجراءات المنطبقة. تحقّق من الإجراءات والمهل الرسمية لدى مؤسستك."
   },
   {
     "title": "5. تعيين المراجعين وتعارض المصالح",
-    "text": "تتطلب عضوية اللجنة تعييناً بشرياً موثقاً والتحقق من المؤهلات. ولا يكفي حساب إداري أو شخصية مولّدة بالذكاء الاصطناعي. يلتزم المراجعون بتقييم تعارض المصالح والحفاظ على السرية، ولا يجوز للباحث البت في طلبه. صلاحية القرار الأخلاقي وإدارة البرنامج مسؤوليتان منفصلتان."
+    "text": "تتطلب عضوية اللجنة تعييناً موثقاً والتحقق من المؤهلات. لا تمنح صلاحيات إدارة المنصة وحدها سلطة اتخاذ القرار. يلتزم المراجعون بتقييم تعارض المصالح والحفاظ على السرية، ولا يجوز للباحث البت في طلبه."
   },
   {
     "title": "6. المستندات والشهادات والتحقق",
-    "text": "النماذج المنشأة مسودات للمراجعة ولا تحمل قراراً أخلاقياً مخولاً أو توقيع مراجع. يجب التحقق من حالة سجل القرار وشروطه وتواريخه وأي سحب للموافقة. يؤكد التحقق سجل المنصة، ولا يثبت قبوله مؤسسياً أو دولياً. التزم بالتواريخ والنطاق المحددين في القرار الفعلي."
+    "text": "النماذج المنشأة مسودات. لا يمكن إنشاء شهادة الموافقة تلقائياً إلا بعد توثيق الموافقة من المفوّض بالتوقيع عن اللجنة. تحقّق من التواريخ والشروط والنطاق والحالة الحالية قبل الاعتماد على القرار. يستطيع من لديه رقم الموافقة التحقق من السجل وأي سحب للموافقة. تحدد كل مؤسسة مدى قبولها للسجل."
   },
   {
     "title": "7. السرية وتقليل البيانات",
-    "text": "إضافة رقم الجوال اختيارية. يمكن للمخولين بالتعيين البحث بالاسم أو البريد الإلكتروني أو رقم الجوال الكامل. استخدم معلومات البروتوكول وأمثلة منزوعة الهوية. لا تُدخل أسماء المرضى أو أرقام الهوية أو السجلات الطبية أو كلمات المرور أو مفاتيح API في المحادثة أو إنشاء المستندات. ارفع فقط ما لديك صلاحية مشاركته. قد تُعالج طلبات الذكاء الاصطناعي لدى المزود المضبوط؛ راجع إشعار الخصوصية ومؤسستك قبل مشاركة المعلومات المقيدة."
+    "text": "إضافة رقم الجوال اختيارية. يمكن للمخوّلين بالتعيين البحث بالاسم أو البريد الإلكتروني أو رقم الجوال الكامل. أدخل بيانات الباحثين في الحقول المخصصة فقط. استبعد بيانات المشاركين والسجلات الطبية والمعلومات السرية وكلمات المرور ومفاتيح API من البروتوكول والمحادثة والمرفقات. شارك فقط الوثائق التي تملك صلاحية تقديمها. قد يعالج مزوّد ذكاء اصطناعي خارجي النصوص المرسلة خارج السعودية."
   },
   {
     "title": "8. الاستخدام المقبول وحدود الخدمة",
-    "text": "يُحظر الوصول غير المخول أو استخراج البيانات أو انتحال الهوية أو التلاعب بالتعليمات لتجاوز الضوابط أو التوليد الجماعي المتجاوز لحدود الخدمة. تحمي الحصص والقيود المؤقتة المستخدمين وتوفر الخدمة. لا تُكرر التقديم أو التوليد آلياً بعد استجابة غير مؤكدة؛ تحقق من حالته أولاً. قد تُحفظ سجلات الأمن والتدقيق للتحقيق في سوء الاستخدام."
+    "text": "يُحظر الوصول غير المخول أو استخراج البيانات أو انتحال الهوية أو التلاعب بالتعليمات لتجاوز الضوابط أو التوليد الجماعي المتجاوز لحدود الخدمة. تحمي الحصص والقيود المؤقتة المستخدمين وتوفر الخدمة. لا تُكرر التقديم أو التوليد آلياً بعد استجابة غير مؤكدة. تحقق من حالته أولاً. قد تُحفظ سجلات الأمن والتدقيق للتحقيق في سوء الاستخدام."
   },
   {
     "title": "9. التعديلات وسحب الموافقة والدعم",
@@ -86,7 +87,7 @@ export default function Policy() {
   // Fixed revision date — a terms page must show when the terms actually
   // changed, not render today's date on every visit. Bump on every edit
   // to the sections above.
-  const lastUpdated = new Date("2026-09-05T00:00:00Z");
+  const lastUpdated = new Date("2026-12-16T00:00:00Z");
 
   return (
     <div className="min-h-screen bg-background">
@@ -101,15 +102,18 @@ export default function Policy() {
             <section key={i}>
               <h2 className="text-xl font-semibold mb-3 text-foreground">{s.title}</h2>
               <p className="text-muted-foreground leading-relaxed">{s.text}</p>
+              {i === 6 && <PrivacyNoticeLink />}
             </section>
           ))}
 
           <div className="border-t pt-6 mt-10">
             <p className="text-sm text-muted-foreground">
-              {isAr ? "آخر تحديث: " : "Last updated: "}{lastUpdated.toLocaleDateString(isAr ? "ar-SA" : "en-US", { year: "numeric", month: "long", day: "numeric" })}
+              {isAr ? "آخر تحديث: " : "Last updated: "}{lastUpdated.toLocaleDateString(isAr ? "ar-SA-u-ca-gregory" : "en-US", { timeZone: "UTC", year: "numeric", month: "long", day: "numeric" })}
             </p>
             <p className="text-sm text-muted-foreground mt-1">
-              {isAr ? "للاستفسارات حول هذه السياسة، يرجى التواصل مع إدارة لجنة IRB المحلية." : "For questions regarding this policy, please contact the IRB Local Committee administration."}
+              <a href="/support" className="underline underline-offset-4">
+                {isAr ? "تواصل مع الدعم للاستفسار عن السياسة أو الخصوصية" : "Contact support about this policy or your privacy"}
+              </a>
             </p>
           </div>
         </div>

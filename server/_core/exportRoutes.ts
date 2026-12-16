@@ -12,6 +12,7 @@ import {
 } from "../applicationExport";
 import { renderCertificateHtml, renderCertificateArtifact, renderCertificateDocx, hasDecisionProvenance } from "../certificateV2";
 import { getResourceBySlug } from "@shared/resources";
+import { verificationNumber } from "@shared/verification";
 import { buildPrefillMap } from "@shared/resourcePrefill";
 import { isFormattableSlug } from "@shared/templateFields";
 import {
@@ -57,11 +58,23 @@ export function registerExportRoutes(app: Express) {
 
   app.get("/api/export/public-certificate/:irbNumber", async (req, res) => {
     try {
-      const number = req.params.irbNumber;
-      if (!/^[A-Za-z0-9-]{5,64}$/.test(number)) { res.status(404).send("not found"); return; }
+      const number = verificationNumber(req.params.irbNumber);
+      if (!number) { res.status(404).send("not found"); return; }
       const application = await db.getApplicationByIrbNumber(number);
       if (!application || !["approved", "retracted"].includes(application.status) || !hasDecisionProvenance(application)) { res.status(404).send("not found"); return; }
       const artifact = await renderCertificateArtifact({ app: application, applicantName: null, applicantEmail: null, redactForPublic: true });
+      // A withdrawal can commit while Chromium renders. Never release the
+      // earlier extract if the public record changed during that work.
+      const current = await db.getApplicationByIrbNumber(number);
+      if (!current || !hasDecisionProvenance(current) ||
+          current.id !== application.id || current.status !== application.status ||
+          current.irbNumber !== application.irbNumber ||
+          current.humanDecisionAt?.getTime() !== application.humanDecisionAt?.getTime() ||
+          current.approvedAt?.getTime() !== application.approvedAt?.getTime() ||
+          current.retractedAt?.getTime() !== application.retractedAt?.getTime()) {
+        res.status(409).type("text/plain").send("Decision changed. Check the record again.");
+        return;
+      }
       res.setHeader("Content-Type", artifact.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="irb-record-${number}.${artifact.extension}"`);
       res.send(artifact.buffer);

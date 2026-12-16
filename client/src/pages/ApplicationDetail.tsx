@@ -68,7 +68,7 @@ export default function ApplicationDetail() {
         const screening = screeningView(
           data && "screening" in data ? data.screening : null
         );
-        return screening && ["pending", "running"].includes(screening.status)
+        return data?.decisionRoute === "pending" || (screening && ["pending", "running"].includes(screening.status))
           ? 15_000
           : false;
       },
@@ -518,7 +518,7 @@ export default function ApplicationDetail() {
               </Card>
             )}
 
-            {app.applicantId!==user?.id && ["pending_admin","under_review"].includes(app.status) && <DecisionPanel app={app} key={app.id} />}
+            {app.applicantId!==user?.id && ["pending_admin","under_review"].includes(app.status) && <DecisionPanel app={app} key={`${app.id}-${app.submissionCount}-${app.decisionRoute}`} />}
             {app.rejectionReason && (app.applicantId!==user?.id||!app.humanDecisionByUserId||!app.humanDecisionAt) && app.status!=="resubmission_required" && (
               <Card className="border-red-200">
                 <CardHeader>

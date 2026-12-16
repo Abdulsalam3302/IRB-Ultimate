@@ -75,20 +75,22 @@ function certificateRecord(data: CertData) {
   const reason = redactForPublic ? "" : retracted ? app.retractionReason : rejected ? app.rejectionReason : "";
   return {
     number, date, status, reason, decisionDate,
-    title: retracted ? "Retraction notice" : rejected ? "Decision notice — rejection" : "Research ethics decision record",
+    title: retracted ? "Withdrawal extract" : rejected ? "Rejection extract" : "Approval extract",
     statusLabel: retracted ? "RETRACTED · سحب الموافقة" : rejected ? "REJECTED · رفض الطلب" : "APPROVED · موافقة مسجّلة",
-    standing: retracted ? "Retracted · Inactive" : rejected ? "Rejected · No approval" : "Approved — verify current conditions",
+    standing: retracted ? "Retracted · Inactive" : rejected ? "Rejected · No approval" : "Approval recorded — confirm validity with the committee",
     notice: retracted ? "The previously recorded approval has been withdrawn. This notice does not authorize research activity."
       : rejected ? "The application was rejected. No authorization to conduct the proposed research is conferred by this document."
-      : "The platform records an approval decision for the protocol identified above. Conduct is subject to the authorized committee's conditions and applicable local requirements.",
+      : "This number matches a recorded approval. Confirm the protocol, conditions and validity period with the issuing committee before relying on this extract.",
     noticeAr: retracted ? "سُحبت الموافقة السابقة. لا يجيز هذا الإشعار مواصلة البحث."
       : rejected ? "رُفض الطلب. لا يجيز هذا الإشعار إجراء البحث. سجّل الدخول لمراجعة أسباب الرفض وخيارات الاعتراض."
-      : "تخضع الموافقة المسجّلة لشروط اللجنة المختصة والمتطلبات المحلية. تحقّق من السجل الحالي قبل بدء البحث أو مواصلته.",
+      : "يطابق الرقم قرار موافقة مسجّلاً. تحقّق من البروتوكول وشروط القرار ومدة سريانه لدى اللجنة المصدرة قبل الاعتماد عليه.",
     validity: rejected ? "Sign in to review the recorded reasons and available appeal options."
       : "No expiry date is inferred by this platform. Confirm the approved duration, renewal requirements, and decision conditions in the authorized committee record.",
-    verificationLabel: rejected ? "Sign in to view the private decision" : "Verify current standing",
+    packetNotice: "Request the signed resolution and its annexes from the issuing committee.",
+    packetNoticeAr: "لطلب القرار الموقّع ومرفقاته، تواصل مع اللجنة المصدرة.",
+    verificationLabel: rejected ? "Sign in to view the private decision" : "Check the decision record",
     verificationNote: rejected ? "Rejections are private. Only authorized accounts can view this record."
-      : "Check the current registry entry and the committee’s recorded conditions before relying on this copy.",
+      : "Scan the code to check the recorded status and dates. The public lookup omits study and investigator details.",
     verifyUrl: rejected
       ? `${verifyBaseUrl()}/auth?next=${encodeURIComponent(`/application/${app.id}`)}`
       : `${verifyBaseUrl()}/verify/${encodeURIComponent(number)}`,
@@ -106,22 +108,28 @@ function qrSvg(url: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size + 8} ${size + 8}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="white"/><path d="${path}" fill="#174d39"/></svg>`;
 }
 
+// HTML (including the PDF source) and DOCX share one disclosure boundary.
+// A reference number alone conveys no permission to identify a protocol.
+function privateDecisionRows(data: CertData): Array<[string, string | null | undefined]> {
+  if (data.redactForPublic) return [];
+  const { app } = data;
+  return [
+    ["Research title", app.researchTitle], ["Principal investigator", app.principalInvestigator],
+    ["Investigator institution", app.piInstitution], ["Department", app.piDepartment],
+    ["Study type", app.researchType?.replace(/_/g, " ")], ["Review category", app.irbCategory?.replace(/_/g, " ")],
+    ["Funding source", app.fundingSource], ["Applicant", data.applicantName], ["Applicant email", data.applicantEmail],
+  ];
+}
+
 export function renderCertificateHtml(data: CertData): string {
   const record = certificateRecord(data);
-  const app = data.app;
-  const rows = data.redactForPublic ? [] : [
-    ["Department", app.piDepartment], ["Funding source", app.fundingSource],
-    ["Applicant", data.applicantName], ["Applicant email", data.applicantEmail],
-  ].filter(([, value]) => value);
+  const rows = privateDecisionRows(data).filter(([, value]) => value);
   const replacements: Record<string, string> = {
     DOCUMENT_TITLE: escapeHtml(record.title), PLATFORM_NAME: escapeHtml(PLATFORM.nameEn),
     IRB_NUMBER: escapeHtml(record.number), STATUS_COLOR: record.status === "APPROVED" ? "#174d39" : "#991b1b",
-    STATUS_LABEL: escapeHtml(record.statusLabel), RESEARCH_TITLE: escapeHtml(app.researchTitle || "Not provided"),
-    PRINCIPAL_INVESTIGATOR: escapeHtml(app.principalInvestigator || "Not provided"),
-    INSTITUTION: escapeHtml(app.piInstitution || "Not provided"),
+    STATUS_LABEL: escapeHtml(record.statusLabel),
     INTERNAL_ROWS: rows.map(([label, value]) => `<tr><th>${escapeHtml(label)}</th><td dir="auto">${escapeHtml(value)}</td></tr>`).join(""),
-    RESEARCH_TYPE: escapeHtml(app.researchType?.replace(/_/g, " ") || "Not provided"),
-    REVIEW_CATEGORY: escapeHtml(app.irbCategory?.replace(/_/g, " ") || "Not provided"),
+    PACKET_NOTICE: escapeHtml(record.packetNotice), PACKET_NOTICE_AR: escapeHtml(record.packetNoticeAr),
     APPROVAL_DATE: escapeHtml(record.date), DECISION_DATE: escapeHtml(record.decisionDate),
     DECISION_LABEL: record.status === "RETRACTED" ? "Retraction date" : "Decision date",
     STANDING: escapeHtml(record.standing), DECISION_NOTICE_AR: escapeHtml(record.noticeAr),
@@ -194,12 +202,10 @@ export async function renderCertificateDocx(data: CertData): Promise<Buffer> {
   const record = certificateRecord(data);
   const qr = await QRCode.toBuffer(record.verifyUrl, { errorCorrectionLevel: "M", width: 420, margin: 4 });
   const entries: Array<[string, unknown]> = [
-    ["Standing", record.standing], ["IRB number / record", record.number],
-    ["Research title", data.app.researchTitle], ["Principal investigator", data.app.principalInvestigator],
-    ["Institution", data.app.piInstitution], ["Study type", data.app.researchType?.replace(/_/g, " ")],
-    ["Review category", data.app.irbCategory?.replace(/_/g, " ")], ["Recorded approval date", record.date],
+    ["Recorded status", record.standing], ["IRB number / record", record.number],
+    ...privateDecisionRows(data),
+    ["Recorded approval date", record.date],
     [record.status === "RETRACTED" ? "Retraction date" : "Decision date", record.decisionDate],
-    ...(!data.redactForPublic ? [["Applicant", data.applicantName], ["Applicant email", data.applicantEmail], ["Department", data.app.piDepartment], ["Funding source", data.app.fundingSource]] as Array<[string, unknown]> : []),
   ];
   const green = BRAND.forest.slice(1);
   const doc = new Document({
@@ -215,7 +221,9 @@ export async function renderCertificateDocx(data: CertData): Promise<Buffer> {
     ] })),
     new Paragraph(record.notice), ...(record.reason ? [new Paragraph(documentText(record.reason))] : []),
     new Paragraph({ bidirectional: true, children: [new TextRun({ text: record.noticeAr, rightToLeft: true })] }),
-    new Paragraph(record.validity), new Paragraph({ keepNext: true, children: [new TextRun({ text: record.verificationLabel + "  ", bold: true }), new TextRun({ text: record.verifyUrl, size: 19 })] }),
+    new Paragraph(record.validity), new Paragraph(record.packetNotice),
+    new Paragraph({ bidirectional: true, children: [new TextRun({ text: record.packetNoticeAr, rightToLeft: true })] }),
+    new Paragraph({ keepNext: true, children: [new TextRun({ text: record.verificationLabel + "  ", bold: true }), new TextRun({ text: record.verifyUrl, size: 19 })] }),
     new Paragraph({ keepNext: true, children: [new ImageRun({ type: "png", data: qr, transformation: { width: 116, height: 116 } })] }),
     new Paragraph({ children: [new TextRun({ text: "AI analyses are advisory. This platform record carries no handwritten or cryptographic signature and makes no claim of government accreditation.", size: 18, color: "57655F" })] }),
   ] }] });

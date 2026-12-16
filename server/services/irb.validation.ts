@@ -75,9 +75,9 @@ export function validateApplicationReadiness(app: Application): {
 }
 
 export const IRB_REQUIREMENTS = {
-  authority: "Platform preparation checklist; the responsible institution determines binding requirements.",
-  aiRole: "Advisory screening and preparation only; AI cannot authorize human-subject research.",
-  launchStatus: "Institutional authority and qualified human committee activation required before issuing decisions.",
+  authority: "Use this checklist for the platform. Confirm the signed submission packet, supporting documents and any additional requirements with the responsible institution.",
+  aiRole: "Draft assistance is optional. Each submission requires explicit consent to automatic external AI screening of that saved version. Processing may occur outside Saudi Arabia. Only authorized human review can grant ethics approval.",
+  launchStatus: "Formal submissions may wait for reviewer assignment. Wait for documented approval and required site permissions before starting research.",
   studyTypes: [
     "clinical_trial",
     "observational",
@@ -90,20 +90,17 @@ export const IRB_REQUIREMENTS = {
     "other",
   ] as const,
   irbCategories: ["full_board", "expedited", "exempt"] as const,
-  requiredDocuments: [
-    "nbce_certificate",
-    "questionnaire",
-    "protocol",
-    "consent_form",
-    "cv",
-    "supporting_document",
-  ],
+  // These are platform checks, not a substitute for the institution’s signed packet.
+  requiredDocuments: [],
+  conditionalDocuments: { survey_questionnaire: "questionnaire" },
+  conditionalFields: { retrospective: "retrospectiveDataSource" },
+  optionalDraftSteps: ["stage1_ai_review", "stage2_ai_review"],
   submissionSteps: [
     "declaration",
     "stage1_classification",
-    "stage1_ai_review",
     "stage2_protocol",
-    "stage2_ai_review",
+    "check_draft",
+    "confirm_saved_revision_and_ai_screening_consent",
     "final_submit_to_committee",
   ],
 };

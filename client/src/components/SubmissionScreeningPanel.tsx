@@ -196,20 +196,20 @@ export function SubmissionScreeningPanel({
   const status =
     screening.status === "pending"
       ? isAr
-        ? "بانتظار الفحص الاسترشادي"
-        : "Advisory screening queued"
+        ? "بانتظار الفحص الآلي"
+        : "Automatic screening queued"
       : screening.status === "running"
         ? isAr
-          ? "الفحص الاسترشادي جارٍ"
-          : "Advisory screening in progress"
+          ? "الفحص الآلي جارٍ"
+          : "Automatic screening in progress"
         : screening.status === "escalated" ||
             screening.outcome === "human_review_required"
           ? isAr
             ? "مطلوب متابعة المراجعة البشرية"
             : "Human review follow-up required"
           : isAr
-            ? "اكتمل الفحص الاسترشادي"
-            : "Advisory screening complete";
+            ? "اكتمل الفحص الآلي"
+            : "Automatic screening complete";
   return (
     <section
       aria-labelledby="submission-screening-title"

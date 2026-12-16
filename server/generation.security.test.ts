@@ -60,6 +60,28 @@ describe("truthful generated documents", () => {
       expect(html).not.toContain("AI Compliance");
     }
   });
+  it.each(["approved", "retracted"] as const)("restricts %s verification extracts to decision metadata", async status => {
+    const data = {
+      app: app({
+        ...(status === "retracted" ? { status, retractedByUserId: 9, retractedAt: new Date("2026-01-08") } : {}),
+        researchTitle: "Private study", principalInvestigator: "Private investigator",
+        piInstitution: "Private institution", researchType: "clinical_trial", irbCategory: "full_board",
+      }),
+      applicantName: "Private account", applicantEmail: null,
+    };
+    for (const redactForPublic of [true, false]) {
+      const record = { ...data, redactForPublic };
+      const xml = zipText(await renderCertificateDocx(record), "word/document.xml");
+      for (const text of [renderCertificateHtml(record), xml]) {
+        expect(text).toContain("IRB-SA-2026-00123");
+        expect(text).toContain(status.toUpperCase());
+        expect(text).toContain("signed resolution and its annexes");
+        for (const field of ["Private study", "Private investigator", "Private institution", "clinical trial", "full board", "Private account"]) {
+          expect(text.includes(field)).toBe(!redactForPublic);
+        }
+      }
+    }
+  });
   it("omits sensitive reasons and account details from public retraction copies", async () => {
     const data = { app: app({ status: "retracted", retractedByUserId: 9, retractedAt: new Date("2026-01-08T18:05:00Z"), retractionReason: "patient private adverse event", piDepartment: "private department", fundingSource: "private funding" }), applicantName: "private account", applicantEmail: "secret@example.com", redactForPublic: true };
     const html = renderCertificateHtml(data);

@@ -1,3 +1,4 @@
+import { PrivacyNoticeLink } from "@/components/PrivacyNoticeLink";
 import { useEffect, useState } from "react";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../server/routers";
@@ -191,6 +192,7 @@ export function AdvisorySubmission({
             : "I confirm this saved version and its attachments are non-confidential, contain no participant data and have no personal identifiers in the protocol text."}
         </span>
       </label>
+      <PrivacyNoticeLink />
       <label className="flex cursor-pointer items-start gap-3 rounded-lg border bg-card p-3">
         <input
           id="advisory-ai-consent"
@@ -205,13 +207,13 @@ export function AdvisorySubmission({
         <span className="space-y-1">
           <span className="block font-medium">
             {isAr
-              ? "أوافق على المراجعة التلقائية عبر MiniMax لهذه النسخة"
-              : "I authorize automatic MiniMax review of this version"}
+              ? "أوافق على فحص هذه النسخة تلقائياً بالذكاء الاصطناعي"
+              : "I consent to automatic AI screening of this version"}
           </span>
           <span className="block text-muted-foreground">
             {isAr
-              ? "تبدأ المراجعة بعد فحوص الخصوصية. قد تعالج MiniMax نص البروتوكول خارج السعودية. تُستبعد بيانات التواصل والمرفقات والمحادثة. يطّلع مالك المنصة وحده على نتائج الفحص التفصيلية. يمكنك حفظ المسودة أو طلب إيصال دون إرسالها للمراجعة."
-              : "AI Swarm Review starts after privacy checks. MiniMax may process the protocol text outside Saudi Arabia. Contact fields, attachments and chat are excluded. Only the platform owner sees the detailed findings. You can save your draft or get a receipt without requesting review."}
+              ? "بعد فحوص الخصوصية، قد يعالج مزوّد خارجي نص البروتوكول خارج السعودية. تُستبعد بيانات التواصل والمرفقات والمحادثة. يطّلع مالك المنصة وحده على نتائج الفحص التفصيلية. يمكنك حفظ المسودة أو طلب إيصال دون إرسالها للمراجعة."
+              : "After privacy checks, an external provider may process the protocol text outside Saudi Arabia. Contact fields, attachments and chat are excluded. Only the platform owner sees the detailed findings. You can save your draft or get a receipt without requesting review."}
           </span>
         </span>
       </label>

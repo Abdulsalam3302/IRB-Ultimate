@@ -104,17 +104,17 @@ const en: Record<string, string> = {
   "disclaimer.subtitle": "Digital tools for accountable research ethics review",
   "disclaimer.aboutFounder": "About the founder",
   "disclaimer.founderBody":
-    "Dr. Abdulsalam Aleid is a physician and health-systems leader building tools that give researchers clear structure, honest guidance, and faster ethical review — without replacing human judgment.",
+    "Dr. Abdulsalam Mohammed Aleid is a Saudi physician and researcher. He founded IRB Saudi Arabia to help researchers consider participant protection from the first draft of their study.",
   "disclaimer.aboutProject": "About this project",
   "disclaimer.projectBody":
-    "IRB Saudi Arabia helps researchers prepare applications, organize documents, and track review. It is an independent software platform; no government affiliation or NCBE accreditation is asserted. AI findings support the responsible human committee.",
-  "disclaimer.operatedBy": "Operated with",
-  "disclaimer.openBeta": "Service scope and roadmap",
-  "disclaimer.openBetaBody":
-    "The platform starts with Saudi research workflows. International expansion is planned from 2027 and depends on local requirements, qualified reviewers, institutional agreements, and operational readiness in each market. It does not make existing certificates globally valid.",
+    "IRB Saudi Arabia helps researchers prepare applications, organize documents and track review. It is an independent platform and claims no government affiliation or NCBE accreditation.",
+  "disclaimer.relatedLink": "Related resource",
+  "disclaimer.beforeSubmission": "Before you submit",
+  "disclaimer.beforeSubmissionBody":
+    "Before submitting, confirm that the committee is authorized to review your study and that each site accepts its decisions. For research in more than one country, check the local ethics and data protection requirements for each site.",
   "disclaimer.legal": "Authority and limitations",
   "disclaimer.legalBody":
-    "An AI assessment, draft document, or platform account does not confer research approval. Confirm the responsible committee’s authority and your institution’s acceptance before research begins. Platform verification confirms its own record, not legal acceptance by another institution or country.",
+    "A completed screening or submission receipt does not authorize research. Check the recorded decision, conditions and expiry date. Follow the committee’s procedures for changes, safety reports and study closure. Verification confirms the platform record only.",
   "disclaimer.acknowledge": "Continue",
   "disclaimer.linkedinCta": "Visit LinkedIn profile",
 
@@ -123,8 +123,8 @@ const en: Record<string, string> = {
   // Hero
   "hero.badge": "Digital research ethics · Saudi Arabia",
   "hero.title": "Institutional Review Board",
-  "hero.subtitle": "IRB approval in Saudi Arabia — guided, fast and fully digital",
-  "hero.desc": "Apply in Arabic or English by guided form or chat, get instant feedback before you submit, and follow your review online. Screening starts when you submit. We aim to complete initial checks within 24 hours for complete applications. An authorized committee makes the ethics decision.",
+  "hero.subtitle": "IRB applications in Saudi Arabia — guided and fully digital",
+  "hero.desc": "Prepare your application in Arabic or English by form or chat. Review your draft and consent to automatic AI screening when you submit. We aim to complete initial checks within 24 hours for complete applications. The authorized committee makes the ethics decision.",
   "hero.apply": "Prepare an application",
   "hero.verify": "Verify an IRB Certificate",
   "hero.learnMore": "Learn More",
@@ -156,20 +156,20 @@ const en: Record<string, string> = {
   "features.title": "Platform Features",
   "features.ai.title": "AI Pre-Screening",
   "features.ai.desc": "Identify missing information and potential ethics concerns for researcher correction and human review.",
-  "features.fast.title": "Rapid Processing",
-  "features.fast.desc": "Guided preparation and status tracking help reduce repeated work. Approval timing and outcomes are not guaranteed.",
+  "features.fast.title": "Guided preparation",
+  "features.fast.desc": "Review missing sections before you submit. Review time depends on study risks, completeness and reviewer availability.",
   "features.secure.title": "Controlled access",
   "features.secure.desc": "Role-based access and activity records support responsible handling of application information. Use de-identified research content.",
   "features.digital.title": "Digital Certificates",
-  "features.digital.desc": "Generate draft documents and access verifiable records for authorized decisions. Drafts do not grant ethics approval.",
-  "features.analytics.title": "Real-time Analytics",
-  "features.analytics.desc": "The platform owner can track submission trends, progress and response times.",
+  "features.digital.desc": "Check the recorded decision and dates by reference number. Confirm the study and any conditions with the issuing committee.",
+  "features.analytics.title": "Application tracking",
+  "features.analytics.desc": "Follow each application in your dashboard. Read feedback and respond to requests for changes.",
   "features.vision.title": "Saudi research resources",
   "features.vision.desc": "Preparation resources reference Saudi research ethics requirements and international guidance. Your committee determines the applicable requirements.",
 
   // Footer
   "footer.desc": "Independent digital tools for research ethics applications in Saudi Arabia.",
-  "footer.independence": "AI supports preparation and assessment. Ethics decisions remain with authorized human reviewers; institutional and jurisdictional requirements apply.",
+  "footer.independence": "AI assists with preparation and screening. Authorized ethics committees make the decisions under the rules that apply at each study site.",
   "footer.quickLinks": "Quick Links",
   "footer.legal": "Legal",
   "footer.contact": "Contact",
@@ -180,7 +180,7 @@ const en: Record<string, string> = {
   "footer.stamp.pdpl": "Privacy guidance",
   "footer.stamp.nbceGuidelines": "NCBE guidelines",
   "footer.stamp.helsinki": "Helsinki",
-  "footer.stamp.vision2030": "Vision 2030",
+  "footer.stamp.vision2030": "Human oversight",
   "footer.nbceReference": "For official NCBE regulations and guidance, visit",
   "footer.feedback": "Suggestions & complaints",
   "footer.copyright": "©",
@@ -312,19 +312,19 @@ const en: Record<string, string> = {
   "authors.noAuthors": "No co-authors added yet.",
 
   // Verify
-  "verify.title": "Verify IRB Certificate",
-  "verify.desc": "Enter an IRB serial number to verify the authenticity of a certificate.",
+  "verify.title": "Check an IRB decision",
+  "verify.desc": "Enter the IRB number to check the recorded decision and dates. Study and investigator details stay off this page.",
   "verify.placeholder": "Enter IRB Number (e.g., IRB-SA-2026-00001)",
   "verify.button": "Verify",
   "verify.searching": "Searching...",
-  "verify.found": "Certificate Verified",
-  "verify.foundDesc": "This reference matches an issued platform record. Check its dates and status; institutional acceptance must be confirmed separately.",
-  "verify.notFound": "No valid IRB certificate found with this number.",
-  "verify.notFoundDesc": "No approved certificate matches this serial. Check the number and try again.",
-  "verify.download": "Download Certificate",
+  "verify.found": "Approval recorded",
+  "verify.foundDesc": "This number matches a recorded approval. Confirm the study, conditions and validity period with the issuing committee before relying on it.",
+  "verify.notFound": "No matching public record",
+  "verify.notFoundDesc": "Check the number or contact the issuing committee to confirm the decision.",
+  "verify.download": "Download decision extract",
   "verify.details": "Certificate Details",
   "verify.issuedTo": "Issued To",
-  "verify.approvedDate": "Approved Date",
+  "verify.approvedDate": "Recorded approval date (UTC)",
 
   // Resources
   "resources.title": "Resource Center",
@@ -367,7 +367,7 @@ const en: Record<string, string> = {
 
   // Policy
   "policy.title": "Usage Policy & Terms of Service",
-  "policy.subtitle": "IRB Saudi Arabia — Independent platform by AHSS · PDPL · NCBE guidelines · Helsinki · Vision 2030",
+  "policy.subtitle": "Researcher responsibilities, ethics review and data protection",
 
   // Admin
   "admin.title": "Admin Dashboard",
@@ -481,8 +481,8 @@ const en: Record<string, string> = {
   "decl.nbce": "I confirm that I hold a valid NCBE certification or equivalent bioethics training certification.",
   "decl.consent": "I confirm that all participants will be provided with clear, understandable informed consent documents and that their participation will be voluntary.",
   "decl.policy": "I have read and accept the IRB Review Platform Usage Policy and Terms of Service, and I agree to comply with all applicable regulations.",
-  "decl.uploadCert": "Upload NCBE Certificate (Optional)",
-  "decl.uploadCertDesc": "Upload your NCBE certification or equivalent bioethics training certificate for verification.",
+  "decl.uploadCert": "Evidence of research ethics training",
+  "decl.uploadCertDesc": "Provide current proof of research ethics training for the committee. If you supply it separately, confirm the approved channel with the committee.",
   "decl.allRequired": "All declarations must be accepted to proceed.",
   "decl.proceed": "Accept & Proceed to Stage 1",
   "decl.phase": "Phase 0 of 3",
@@ -493,7 +493,7 @@ const en: Record<string, string> = {
   "retract.notice": "This IRB approval has been retracted.",
   "retract.reason": "Retraction Reason",
   "retract.date": "Retraction Date",
-  "retract.downloadCert": "Download Retraction Certificate",
+  "retract.downloadCert": "Download withdrawal extract",
 
   // Status additions
   "status.declaration_pending": "Declaration Phase",
@@ -533,17 +533,17 @@ const ar: Record<string, string> = {
   "disclaimer.subtitle": "أدوات رقمية لمراجعة أخلاقيات البحث بمسؤولية",
   "disclaimer.aboutFounder": "عن المؤسس",
   "disclaimer.founderBody":
-    "د. عبدالسلام العيد طبيب وقائد في أنظمة الرعاية الصحية يبني أدوات تمنح الباحثين هيكلاً واضحاً وإرشاداً صادقاً ومراجعة أخلاقية أسرع — دون أن تحل محل الحكم البشري.",
+    "الدكتور عبدالسلام محمد العيد طبيب وباحث سعودي. أسّس منصة IRB السعودية لمساعدة الباحثين على مراعاة حماية المشاركين منذ المسودة الأولى للدراسة.",
   "disclaimer.aboutProject": "عن المشروع",
   "disclaimer.projectBody":
-    "تساعد منصة IRB السعودية الباحثين على إعداد الطلبات وتنظيم المستندات ومتابعة المراجعة. وهي منصة برمجية مستقلة، ولا تدّعي التبعية لجهة حكومية أو الاعتماد من اللجنة الوطنية للأخلاقيات الحيوية. تدعم نتائج الذكاء الاصطناعي عمل اللجنة البشرية المختصة.",
-  "disclaimer.operatedBy": "تُشغَّل مع",
-  "disclaimer.openBeta": "نطاق الخدمة وخطة التطوير",
-  "disclaimer.openBetaBody":
-    "تبدأ المنصة بإجراءات البحوث في السعودية. ويُخطط للتوسع الدولي ابتداءً من 2027 وفق متطلبات كل دولة وتوفر المراجعين المؤهلين والاتفاقات المؤسسية والجاهزية التشغيلية. ولا يمنح ذلك الشهادات الحالية صلاحية عالمية.",
+    "تساعد منصة IRB السعودية الباحثين على إعداد الطلبات وتنظيم المستندات ومتابعة المراجعة. وهي منصة مستقلة لا تدّعي التبعية لجهة حكومية أو الاعتماد من اللجنة الوطنية للأخلاقيات الحيوية.",
+  "disclaimer.relatedLink": "رابط ذو صلة",
+  "disclaimer.beforeSubmission": "قبل تقديم الطلب",
+  "disclaimer.beforeSubmissionBody":
+    "قبل التقديم، تحقّق من صلاحية اللجنة لمراجعة دراستك وقبول كل موقع بحثي لقراراتها. إذا شملت الدراسة أكثر من دولة، فراجع متطلّبات أخلاقيات البحث وحماية البيانات المحلية في كل موقع.",
   "disclaimer.legal": "الصلاحيات وحدود الخدمة",
   "disclaimer.legalBody":
-    "لا يمنح تقييم الذكاء الاصطناعي أو مسودة المستند أو حساب المنصة موافقة لإجراء البحث. تحقّق من صلاحية اللجنة المختصة وقبول مؤسستك قبل بدء البحث. يؤكد التحقق وجود سجل في المنصة، ولا يثبت قبوله نظامياً لدى مؤسسة أو دولة أخرى.",
+    "لا يجيز اكتمال الفحص أو إيصال التقديم بدء البحث. راجع القرار الموثّق وشروطه وتاريخ انتهاء صلاحيته. اتبع إجراءات اللجنة للتعديلات وبلاغات السلامة وإقفال الدراسة. يقتصر التحقّق الإلكتروني على السجل في المنصة.",
   "disclaimer.acknowledge": "متابعة",
   "disclaimer.linkedinCta": "زيارة ملف LinkedIn",
 
@@ -552,8 +552,8 @@ const ar: Record<string, string> = {
   // Hero
   "hero.badge": "أخلاقيات البحث رقمياً · السعودية",
   "hero.title": "لجنة أخلاقيات البحث العلمي",
-  "hero.subtitle": "موافقة أخلاقيات البحث في السعودية — موجّهة وسريعة ورقمية بالكامل",
-  "hero.desc": "قدّم بالعربية أو الإنجليزية عبر نموذج موجّه أو محادثة، واحصل على ملاحظات فورية قبل التقديم، وتابع مراجعة طلبك إلكترونياً. يبدأ الفحص فور التقديم، ونستهدف إتمام الفحوص الأولية للطلبات المكتملة خلال 24 ساعة. تتخذ اللجنة المخوّلة القرار الأخلاقي.",
+  "hero.subtitle": "طلبات مراجعة أخلاقيات البحث في السعودية — إرشاد في كل خطوة وإجراءات رقمية بالكامل",
+  "hero.desc": "أعدّ طلبك بالعربية أو الإنجليزية عبر النموذج أو المحادثة. راجع مسودتك ووافق عند التقديم على فحصها تلقائيًا بالذكاء الاصطناعي. نستهدف إتمام الفحص الأولي للطلبات المكتملة خلال 24 ساعة. وتتخذ اللجنة المخوّلة القرار الأخلاقي.",
   "hero.apply": "إعداد طلب",
   "hero.verify": "التحقق من شهادة IRB",
   "hero.learnMore": "اعرف المزيد",
@@ -585,14 +585,14 @@ const ar: Record<string, string> = {
   "features.title": "مميزات المنصة",
   "features.ai.title": "فحص مسبق بالذكاء الاصطناعي",
   "features.ai.desc": "اكتشاف المعلومات الناقصة والمخاوف الأخلاقية المحتملة لاستكمالها وعرضها على المراجعة البشرية.",
-  "features.fast.title": "معالجة سريعة",
-  "features.fast.desc": "يساعد الإعداد الموجه وتتبع الحالة على تقليل العمل المتكرر، دون ضمان مدة محددة للموافقة أو نتيجتها.",
+  "features.fast.title": "إعداد موجّه",
+  "features.fast.desc": "استكمل الأقسام الناقصة قبل التقديم. تعتمد مدّة المراجعة على مخاطر الدراسة واكتمال الطلب وتوفّر المراجعين.",
   "features.secure.title": "وصول منضبط",
   "features.secure.desc": "تدعم صلاحيات الوصول وسجلات النشاط التعامل المسؤول مع معلومات الطلبات. استخدم محتوى بحثياً منزوع الهوية.",
   "features.digital.title": "شهادات رقمية",
-  "features.digital.desc": "أنشئ مسودات المستندات واطلع على سجلات القرارات المخولة القابلة للتحقق. المسودات لا تمنح موافقة أخلاقية.",
-  "features.analytics.title": "تحليلات لحظية",
-  "features.analytics.desc": "يمكن لمالك المنصة متابعة اتجاهات تقديم الطلبات ومراحل معالجتها وأوقات الاستجابة.",
+  "features.digital.desc": "استخدم الرقم المرجعي للتحقّق من القرار المسجّل وتواريخه. راجع اللجنة المصدرة للتأكّد من الدراسة المشمولة وشروط القرار.",
+  "features.analytics.title": "متابعة الطلبات",
+  "features.analytics.desc": "تابع كل طلب من لوحة التحكم، واطّلع على الملاحظات واستجب لطلبات التعديل.",
   "features.vision.title": "موارد للبحوث السعودية",
   "features.vision.desc": "تستند موارد الإعداد إلى متطلبات أخلاقيات البحث السعودية والإرشادات الدولية. وتحدد لجنتك المتطلبات المنطبقة على الدراسة.",
 
@@ -609,7 +609,7 @@ const ar: Record<string, string> = {
   "footer.stamp.pdpl": "إرشادات الخصوصية",
   "footer.stamp.nbceGuidelines": "إرشادات NCBE",
   "footer.stamp.helsinki": "هلسنكي",
-  "footer.stamp.vision2030": "رؤية 2030",
+  "footer.stamp.vision2030": "إشراف بشري",
   "footer.nbceReference": "للاطلاع على لوائح NCBE الرسمية وإرشاداتها، تفضل بزيارة",
   "footer.feedback": "اقتراحات وشكاوى",
   "footer.copyright": "©",
@@ -741,19 +741,19 @@ const ar: Record<string, string> = {
   "authors.noAuthors": "لم يتم إضافة باحثين مشاركين بعد.",
 
   // Verify
-  "verify.title": "التحقق من شهادة IRB",
-  "verify.desc": "أدخل الرقم التسلسلي لـ IRB للتحقق من صحة الشهادة.",
+  "verify.title": "التحقق من قرار لجنة الأخلاقيات",
+  "verify.desc": "أدخل رقم القرار للاطلاع على حالته وتواريخه المسجلة. لا تعرض هذه الصفحة تفاصيل الدراسة أو بيانات الباحثين.",
   "verify.placeholder": "أدخل رقم IRB (مثال: IRB-SA-2026-00001)",
   "verify.button": "تحقق",
   "verify.searching": "جاري البحث...",
-  "verify.found": "تم التحقق من الشهادة",
-  "verify.foundDesc": "يطابق هذا المرجع سجلاً صادراً في المنصة. تحقق من تواريخه وحالته، وتأكد من قبوله لدى المؤسسة المعنية.",
-  "verify.notFound": "لم يتم العثور على شهادة IRB صالحة بهذا الرقم.",
-  "verify.notFoundDesc": "لا توجد شهادة معتمدة مطابقة لهذا الرقم. تحقق من الرقم وحاول مرة أخرى.",
-  "verify.download": "تحميل الشهادة",
+  "verify.found": "موافقة مسجّلة",
+  "verify.foundDesc": "يطابق الرقم قرار موافقة مسجلاً. تحقّق من الدراسة وشروط القرار ومدة سريانه لدى اللجنة المصدرة قبل الاعتماد عليه.",
+  "verify.notFound": "لا يوجد سجل عام مطابق",
+  "verify.notFoundDesc": "تحقّق من الرقم أو تواصل مع اللجنة المصدرة لتأكيد القرار.",
+  "verify.download": "تنزيل مستخرج القرار",
   "verify.details": "تفاصيل الشهادة",
   "verify.issuedTo": "صادرة لـ",
-  "verify.approvedDate": "تاريخ الموافقة",
+  "verify.approvedDate": "تاريخ الموافقة المسجّل بالتوقيت العالمي",
 
   // Resources
   "resources.title": "مركز الموارد",
@@ -796,7 +796,7 @@ const ar: Record<string, string> = {
 
   // Policy
   "policy.title": "سياسة الاستخدام وشروط الخدمة",
-  "policy.subtitle": "IRB السعودية — منصة مستقلة من AHSS · PDPL · إرشادات NCBE · هلسنكي · رؤية 2030",
+  "policy.subtitle": "مسؤوليات الباحث ومراجعة أخلاقيات البحث وحماية البيانات",
 
   // Admin
   "admin.title": "لوحة الإدارة",
@@ -910,8 +910,8 @@ const ar: Record<string, string> = {
   "decl.nbce": "أؤكد أنني أحمل شهادة NCBE سارية أو شهادة تدريب أخلاقيات حيوية معادلة.",
   "decl.consent": "أؤكد أن جميع المشاركين سيتم تزويدهم بوثائق موافقة مستنيرة واضحة ومفهومة وأن مشاركتهم ستكون طوعية.",
   "decl.policy": "لقد قرأت وأقبل سياسة استخدام منصة مراجعة IRB وشروط الخدمة، وأوافق على الامتثال لجميع اللوائح المعمول بها.",
-  "decl.uploadCert": "رفع شهادة NCBE (اختياري)",
-  "decl.uploadCertDesc": "ارفع شهادة NCBE أو شهادة تدريب أخلاقيات حيوية معادلة للتحقق.",
+  "decl.uploadCert": "إثبات التدريب في أخلاقيات البحث",
+  "decl.uploadCertDesc": "أرفق إثباتًا ساريًا لاجتياز دورة أخلاقيات البحث. إذا قدّمته بشكل منفصل، فتحقّق من القناة المعتمدة لدى اللجنة.",
   "decl.allRequired": "يجب قبول جميع الإقرارات للمتابعة.",
   "decl.proceed": "قبول والمتابعة إلى المرحلة 1",
   "decl.phase": "المرحلة 0 من 3",
@@ -922,7 +922,7 @@ const ar: Record<string, string> = {
   "retract.notice": "تم سحب هذه الموافقة على IRB.",
   "retract.reason": "سبب السحب",
   "retract.date": "تاريخ السحب",
-  "retract.downloadCert": "تحميل شهادة السحب",
+  "retract.downloadCert": "تنزيل مستخرج سحب الموافقة",
 
   // Status additions
   "status.declaration_pending": "مرحلة الإقرار",

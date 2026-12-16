@@ -11,6 +11,8 @@ const irbNumber = "IRB-TEST-2026-001";
 const path = `/api/export/public-certificate/${irbNumber}`;
 const decision = {
   id: 7, applicantId: 10, status: "approved", irbNumber, humanDecisionByUserId: 99,
+  principalInvestigator: "Private PI", researchTitle: "Private title", piInstitution: "Private institution",
+  researchType: "clinical_trial", irbCategory: "full_board",
   humanDecisionAt: new Date("2026-01-01"), approvedAt: new Date("2026-01-01"),
 } as Application;
 
@@ -24,14 +26,19 @@ describe("public certificate lookup and download", () => {
     const lookup = vi.spyOn(db, "getApplicationByIrbNumber").mockResolvedValue(decision);
     const input = { irbNumber: `  ${irbNumber.toLowerCase()}  ` };
     expect(verificationNumber(input.irbNumber)).toBe(irbNumber);
-    await expect(verify.verifyIrb(input)).resolves.toMatchObject({ irbNumber, retracted: false });
+    await expect(verify.verifyIrb(input)).resolves.toEqual({
+      found: true, irbNumber, retracted: false, approvedAt: decision.approvedAt, hasCertificate: true,
+    });
     expect(lookup).toHaveBeenCalledWith(irbNumber);
     const approval = await verify.certificateDownload({ ...input, kind: "certificate" });
     expect(checkedCertificatePath(irbNumber, approval.url)).toBe(path);
     lookup.mockResolvedValue({
-      ...decision, status: "retracted", retractedAt: new Date("2026-01-02"), retractedByUserId: 95,
+      ...decision, status: "retracted", retractionReason: "Confidential reason", retractedAt: new Date("2026-01-02"), retractedByUserId: 95,
     });
-    await expect(verify.verifyIrb(input)).resolves.toMatchObject({ irbNumber, retracted: true });
+    await expect(verify.verifyIrb(input)).resolves.toEqual({
+      found: true, irbNumber, retracted: true, approvedAt: decision.approvedAt,
+      retractedAt: new Date("2026-01-02"), hasRetractionCertificate: true,
+    });
     await expect(verify.certificateDownload({ ...input, kind: "certificate" }))
       .rejects.toMatchObject({ code: "NOT_FOUND" });
     const withdrawal = await verify.certificateDownload({ ...input, kind: "retraction" });

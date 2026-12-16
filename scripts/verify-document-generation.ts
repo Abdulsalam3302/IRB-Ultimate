@@ -66,7 +66,12 @@ async function main() {
       const xml = await write(name + ".docx", await renderCertificateDocx(data));
       for (const source of [text, xml]) {
         assert.ok(source.includes(rejected ? "REJECTED" : status.toUpperCase()));
-        assert.match(source, /SYNTHETIC TEST ONLY/);
+        if (data.redactForPublic) {
+          assert.doesNotMatch(source, /SYNTHETIC TEST ONLY|Synthetic Test Investigator|Synthetic Test Institution|Observational protocol|full board/i);
+        } else {
+          assert.match(source, /SYNTHETIC TEST ONLY/);
+        }
+        assert.match(source, /signed resolution/);
         assert.match(source, /[\u0600-\u06ff]/);
         assert.ok(source.includes(expected));
         assert.ok(source.includes(retracted ? "2026-09-07" : "2026-09-05"));

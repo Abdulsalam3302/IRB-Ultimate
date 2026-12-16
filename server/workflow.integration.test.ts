@@ -276,11 +276,19 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     expect((await db.getApplicationById(app.id))?.status).toBe("retracted");
   });
 
+  async function escalate(id: number) {
+    await (await db.getDb())!.update(applicationScreeningJobs).set({ status:"escalated",
+      resultJson: JSON.stringify({ outcome: "human_review_required" }) })
+      .where(inArray(applicationScreeningJobs.applicationId,[id]));
+  }
+
   const authority = {
+    committeeVote: { roster: 5, attending: 4, supporting: 3, chairOrDelegatePresent: true, castingVoteForDecision: false },
+    escalationResolution: "Committee independently reviewed the missing assessments.",
     issuingInstitution: "مؤسسة اختبار افتراضية",
     ncbeRegistrationReference: "Synthetic registration fixture",
     signatoryAuthorizationReference: "Synthetic delegation fixture",
-    signatoryVerified: true,
+    signatoryVerified: true, approvalPacketVerified: true,
   } as const;
 
   it("requires institutional activation and human quorum, then commits approval once", async () => {
@@ -294,6 +302,8 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     const reviews = await db.getReviewsByApplication(app.id);
     const members = await db.getAllCommitteeMembers();
     for (const review of reviews.slice(0, 3)) await db.recordHumanReview({ reviewId: review.id, userId: members.find(m => m.id === review.committeeMemberId)!.userId, decision: "approved" });
+    await expect(decide()).rejects.toMatchObject({code:"PRECONDITION_FAILED", message:expect.stringContaining("screening")});
+    await escalate(app.id);
     const decisions = await Promise.allSettled([decide(), decide()]);
     expect(decisions.filter(r => r.status === "fulfilled")).toHaveLength(1);
     expect((await db.getApplicationById(app.id))?.irbNumber).toMatch(/^IRB-SA-\d{4}-[A-F0-9]{20}$/);
@@ -313,6 +323,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     const input = { ...authority, applicationId: app.id, actorUserId: humans[0].id, decision: "rejected",
       notes: "Synthetic documented reasons for the decision", minutesReference: "Test-2", round: 1,
       independent: true, assessedCategory: "full_board" } as const;
+    await escalate(app.id);
     await vote(0);
     await expect(db.finalizeApplicationDecision(input)).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
     await vote(1);
@@ -326,6 +337,8 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     }
     await expect(db.finalizeApplicationDecision({...input, round: 2})).rejects.toMatchObject({code:"CONFLICT"});
     await expect(db.finalizeApplicationDecision({...input, assessedCategory:"expedited"})).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(db.finalizeApplicationDecision({...input, escalationResolution:undefined})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+    await expect(db.finalizeApplicationDecision({...input, committeeVote:{...input.committeeVote,roster:8}})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
     await expect(db.finalizeApplicationDecision(input)).resolves.toMatchObject({status:"rejected"});
     const record = (await db.getAuditLogByApplication(app.id)).find(row => row.action === "admin_rejected");
     expect(JSON.parse(record!.details!)).toMatchObject(authority);

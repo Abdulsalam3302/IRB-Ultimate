@@ -44,10 +44,12 @@ export function WebMcpProvider() {
         execute: async () => ({
           platform: "IRB Saudi Arabia",
           intake: import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
-            ? "Non-confidential advisory submissions are open. Let the applicant confirm their draft and explicitly authorize automatic MiniMax screening in the browser. They can keep a private draft receipt without submitting for review. No formal submission or approval."
-            : "Check the current requirements before acting.",
+            ? "Check the available draft options in the browser. Advisory requests require explicit consent to external AI screening of the saved version, potentially outside Saudi Arabia. A private receipt needs no screening. Neither authorizes research."
+            : import.meta.env.VITE_IRB_INTAKE_MODE === "open"
+              ? "Confirm readiness and obtain explicit consent to automatic external AI screening of the saved version before submitting. Processing may occur outside Saudi Arabia."
+              : "Check the current requirements before acting.",
           scope:
-            "Independent research ethics workflow software for Saudi Arabia. AI assessments are advisory; authorized human review determines ethics decisions.",
+            "Independent research ethics workflow software for Saudi Arabia. AI flags potential issues. Ethics approval requires an authorized human decision.",
           pages: {
             resources: "/resources",
             about: "/about",
@@ -55,8 +57,6 @@ export function WebMcpProvider() {
             privacy: "/resources/guideline/privacy-policy",
             support: "/support",
           },
-          roadmap:
-            "International expansion planned from 2027, subject to requirements in each jurisdiction; no automatic global certificate validity.",
         }),
       },
     ];
@@ -105,7 +105,7 @@ export function WebMcpProvider() {
         {
           name: "irb_submission_readiness",
           description:
-            "Read missing information and submission readiness from saved fields for an application owned by the current researcher. Unsaved editor changes are not included. Screening results are advisory, not an official approval.",
+            "Read missing information and submission readiness from saved fields for an application owned by the current researcher. Unsaved editor changes are not included. Readiness and screening results do not grant ethics approval.",
           inputSchema: {
             type: "object",
             properties: idProperties,
@@ -200,7 +200,7 @@ export function WebMcpProvider() {
         {
           name: "irb_submit_application",
           description:
-            "Use the submissionRevision from irb_submission_readiness after saving edits. Obtain explicit applicant authorization for formal submission and automatic MiniMax screening and follow-up of this version’s non-confidential protocol text. Processing may occur outside Saudi Arabia. Exclude participant identifiers and attachments. Never infer consent.",
+            "Use the submissionRevision from irb_submission_readiness after saving edits. Obtain explicit applicant authorization for formal submission and automatic external AI screening and follow-up of this version’s non-confidential protocol text. Processing may occur outside Saudi Arabia. Exclude participant identifiers and attachments. Share /resources/guideline/privacy-policy. Never infer consent.",
           inputSchema: {
             type: "object",
             properties: {

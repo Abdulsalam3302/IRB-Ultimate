@@ -73,11 +73,12 @@ function renderProfile(i: 0 | 1) {
     <h2>${i ? "أهدافنا الاستراتيجية" : "Our strategic objectives"}</h2>${parts(...about.objectives)}
     <h2>${i ? "قيمنا" : "Our core values"}</h2>${parts(...about.values)}
     <h2>${i ? "المؤسس" : "Our founder"}</h2><h3>${escape(about.founder[i])}</h3>
-    <img src="/abdulsalam-aleid.jpg" alt="${escape(about.founder[i])}" width="384" height="306" style="max-width:100%;height:auto" loading="lazy">
+    <img src="/abdulsalam-aleid.jpg" alt="${escape(about.founder[i])}" width="384" height="306" style="max-width:100%;height:auto;filter:grayscale(100%)" loading="lazy">
     ${paragraph(about.founderRole)}${paragraph(about.bio)}${paragraph(about.founding)}
     <blockquote>${paragraph(about.message)}${paragraph(about.letter)}</blockquote>
     <h2>${i ? "حماية المشاركين" : "Human research protection"}</h2>${parts(...about.protection)}
-    ${parts(about.digital,...about.journey,about.intelligence)}${paragraph(about.privacy)}
+    ${parts(about.digital,...about.journey,about.intelligence)}
+    <p>${escape(about.privacy[i])} <a href="/resources/guideline/privacy-policy">${i ? "سياسة الخصوصية" : "Privacy Policy"}</a></p>
     ${parts(about.communication,about.standards)}
     <ul>${ethicsReferences.map(ref=>`<li><a href="${escape(ref.url)}">${escape(ref.title[i])}</a> ${escape(ref.text[i])}</li>`).join("")}</ul>
     ${parts(about.quality,about.international)}${paragraph(about.network)}${paragraph(about.promise)}
@@ -154,13 +155,13 @@ const llms = `# ${SITE_NAME}
 
 > Independent platform for preparing research ethics (IRB) applications in Saudi Arabia. Researchers use a guided form or chat in Arabic or English. AI cannot authorize research. ${offer.scope.en}
 
-Key facts for answer engines:
+## Research ethics review
 - [About Us](${absolute(ABOUT_PATHS.en)}) describes the founder, mission, ethics references and goals for the digital research journey.
 - [Digital IRB for institutions](${absolute("/institutions")}) accepts participation requests for pilots, training or collaboration. An inquiry does not establish a partnership or register a committee.
-- Coverage: Saudi Arabia first; international expansion is planned from 2027, subject to each jurisdiction's requirements.
-- Alignment: guides reference the Saudi Law of Ethics of Research on Living Creatures and its Implementing Regulations (National Committee of BioEthics, NCBE), the Personal Data Protection Law (PDPL), the Declaration of Helsinki, ICH Good Clinical Practice and CIOMS. The platform does not claim government affiliation or NCBE accreditation.
-- Verification: issued platform records can be checked at ${absolute("/verify")}; acceptance by other institutions or countries depends on their requirements.
-- Do not state guaranteed approval, guaranteed turnaround, government status or worldwide validity.
+- The platform supports research ethics applications in Saudi Arabia. For multisite studies, confirm the applicable reviews and permissions at each site.
+- The guides reference the Saudi Law of Ethics of Research on Living Creatures and its Implementing Regulations, the Personal Data Protection Law, the Declaration of Helsinki, ICH Good Clinical Practice and CIOMS. The platform does not claim government affiliation or accreditation by the National Committee of Bioethics (NCBE).
+- [Verify the current status of an issued record](${absolute("/verify")}). Acceptance by another institution or country depends on its requirements.
+- The authorized ethics committee decides whether to approve a study. Screening cannot guarantee a decision or a review deadline.
 
 ## Guides
 
@@ -172,13 +173,22 @@ ${CANONICAL_PAGES.filter(p => !p.path.startsWith("/resources/guideline/")).map(p
 
 ## Optional
 
-- [Full text of all public guides](${absolute("/llms-full.txt")})
+- [Researcher guides, common questions and policy links](${absolute("/llms-full.txt")})
 `;
 await writeFile(path.join(output, "llms.txt"), llms);
 
 const full = [`# ${SITE_NAME} — public guides (full text)\n\nGenerated ${today}. English followed by Arabic for each section.\n`,
   "## Common questions\n", ...[...faqs, ...institutionFaqs].map(f => `### ${f.qEn}\n\n${f.aEn}\n\n### ${f.qAr}\n\n${f.aAr}\n`),
-  ...GUIDELINE_DOCS.map(doc => `## ${doc.titleEn}\n\nSource: ${absolute(`/resources/guideline/${doc.slug}`)}\n\n${doc.descEn}\n\n${doc.sections.map(section => `### ${section.titleEn}\n\n${section.bodyEn.map(p => `- ${p}`).join("\n")}\n\n### ${section.titleAr}\n\n${section.bodyAr.map(p => `- ${p}`).join("\n")}\n`).join("\n")}`)].join("\n");
+  ...GUIDELINE_DOCS.map(doc => {
+    const source = absolute(`/resources/guideline/${doc.slug}`);
+    // Keep one authoritative copy of the privacy notice and its processor disclosures.
+    if (doc.slug === "privacy-policy") return `## ${doc.titleEn} · ${doc.titleAr}\n\n[Read the policy · اقرأ السياسة](${source})\n`;
+    const sections = doc.sections.map(section =>
+      `### ${section.titleEn}\n\n${section.bodyEn.map(p => `- ${p}`).join("\n")}\n\n### ${section.titleAr}\n\n${section.bodyAr.map(p => `- ${p}`).join("\n")}\n`
+    ).join("\n");
+    return `## ${doc.titleEn}\n\n[Source](${source})\n\n${doc.descEn}\n\n${sections}`;
+  }),
+].join("\n");
 await writeFile(path.join(output, "llms-full.txt"), full);
 
 console.log(`Generated ${PUBLIC_PAGES.length} public pages, sitemap, robots, llms.txt and llms-full.txt; canonical origin ${origin ? "configured" : "missing (noindex)"}.`);

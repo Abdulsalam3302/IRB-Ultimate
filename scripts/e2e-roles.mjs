@@ -208,6 +208,7 @@ async function fixture(lang, level, scenario, options = {}) {
       researchTitle: title + " " + id,
       researchType: "observational",
       irbCategory: "full_board",
+      decisionRoute: "attention",
       principalInvestigator: "Synthetic user",
       piInstitution: "Example University",
       authors: [],
@@ -684,6 +685,12 @@ async function senior(f) {
   const confirm = "DECIDE-" + requestNumber;
   await form.locator('[name="category"]').selectOption("full_board");
   await form.locator('[name="decision"]').selectOption(decision);
+  const escalationResolution = "Committee follow-up recorded in the synthetic minutes.";
+  const committeeVote = { roster:5, attending:4, supporting:3, chairOrDelegatePresent:true, castingVoteForDecision:false };
+  for(const name of ["roster","attending","supporting"]) await form.locator('[name="' + name + '"]').fill(String(committeeVote[name]));
+  await form.locator('[name="chair"]').check();
+  if (decision === "approved") await form.locator('[name="packet"]').check();
+  await form.locator('[name="resolution"]').fill(escalationResolution);
   await form.locator('[name="reference"]').fill(minutesReference);
   await form.locator('[name="reason"]').fill(notes);
   await form.locator('[name="confirm"]').fill(confirm);
@@ -703,7 +710,7 @@ async function senior(f) {
       (await form.locator('[name="verified"]:invalid').count()) === 1
   );
   await form.locator('[name="confirm"]').fill("DECIDE-" + appealNumber);
-  await form.locator('input[type="checkbox"]').check();
+  await form.locator('[name="verified"]').check();
   await form.locator("button").click();
   expect(
     "confirmation bound to application",
@@ -725,6 +732,9 @@ async function senior(f) {
       ...authority,
       independent: true,
       signatoryVerified: true,
+      ...(decision === "approved" && { approvalPacketVerified:true }),
+      escalationResolution,
+      committeeVote,
       confirm,
     },
   ]);

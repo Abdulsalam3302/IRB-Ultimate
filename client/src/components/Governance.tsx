@@ -558,6 +558,7 @@ export function SeniorQueues({
 }
 
 type CaseInfo = {
+  decisionRoute?: "blocked" | "standard" | "attention" | "pending";
   id: number;
   submissionCount: number;
   status: string;
@@ -653,15 +654,17 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
   const ar = useArabic(),
     utils = trpc.useUtils();
   const profile = trpc.governance.profile.useQuery();
+  const [choice, setChoice] = useState("");
+  const needsVote = app.irbCategory === "full_board" || choice === "rejected";
   const decide = trpc.admin.finalDecision.useMutation({
     onError: problem,
-    onSuccess: () => {
+    onSuccess: result => {
       void utils.application.getById.invalidate({ id: app.id });
       void utils.governance.cases.invalidate();
       void utils.admin.invalidate();
-      toast.success(
-        ar ? "تم توثيق قرار اللجنة" : "Committee decision recorded"
-      );
+      void utils.aiSwarm.formalQueue.invalidate();
+      if (result.certificatePending) toast.warning(ar ? "حُفظ القرار. تعذّر تجهيز المستند. لا تكرر القرار." : "Decision saved. The document needs a retry. Do not sign again.");
+      else toast.success(ar ? "تم توثيق قرار اللجنة وإنشاء المستند" : "Committee decision recorded and document generated");
     },
   });
   if (!profile.data || !["admin", "senior"].includes(profile.data.level))
@@ -678,6 +681,10 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
               ? "يتطلب تسجيل القرارات تعييناً موثقاً وتفعيل الصلاحية المؤسسية."
               : "Recording a decision requires a verified appointment and enabled institutional authority."}
           </p>
+        ) : !app.decisionRoute || app.decisionRoute === "blocked" ? (
+          <p role="status">{ar ? "يلزم التحقق من سجل الفحص لهذه النسخة قبل القرار." : "Verify this version’s screening record before a decision."}</p>
+        ) : app.decisionRoute === "pending" ? (
+          <p role="status">{ar ? "الفحص جارٍ. ستتحدث هذه الصفحة تلقائيًا." : "Screening in progress. This page will update automatically."}</p>
         ) : (
           <form
             className="space-y-4"
@@ -705,6 +712,13 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
                 minutesReference: String(data.get("reference")),
                 independent: true,
                 signatoryVerified: true,
+                ...(data.has("packet") && { approvalPacketVerified: true as const }),
+                ...(app.decisionRoute === "attention" && { escalationResolution: String(data.get("resolution")) }),
+                ...(needsVote && { committeeVote: {
+                  roster: Number(data.get("roster")), attending: Number(data.get("attending")),
+                  supporting: Number(data.get("supporting")), chairOrDelegatePresent: true as const,
+                  castingVoteForDecision: data.has("castingVote"),
+                }}),
                 confirm: String(data.get("confirm")),
               });
             }}
@@ -733,6 +747,7 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
               {ar ? "القرار الموثق" : "Recorded decision"}
               <select
                 name="decision"
+                onChange={e => setChoice(e.target.value)}
                 required
                 defaultValue=""
                 className="block w-full rounded-md border bg-background p-2"
@@ -770,6 +785,27 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
                 <Input required name="reference" dir="auto" autoComplete="off" minLength={5} maxLength={200} />
               </label>
             </fieldset>
+            {choice === "approved" && <label className="flex gap-2">
+              <input name="packet" type="checkbox" required />
+              {ar
+                ? "تحقّقت من المقترح والسير الذاتية الموقّعة وإثبات التدريب الساري ومواد الاستقطاب والموافقة المطلوبة. يشير المرجع إلى القرار المؤرّخ والموقّع ومرفقاته ونماذج الموافقة المرقّمة حسب الاقتضاء."
+                : "I verified the proposal, signed CVs, valid training and applicable recruitment and consent materials. The reference identifies the dated, signed resolution and annexes, including numbered consent forms where applicable."}
+            </label>}
+            {needsVote && <fieldset className="space-y-3 rounded-lg border p-4">
+              <legend>{ar ? "محضر اجتماع اللجنة" : "Full committee minutes"}</legend>
+              <p className="text-sm">{ar ? "يتطلب الرفض قرارًا من اللجنة حتى في المسار المعجّل. أدخل الأعداد الفعلية من المحضر الموقّع." : "Rejection requires a committee resolution even after expedited review. Enter the counts from the signed minutes."}</p>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label>{ar ? "عدد الأعضاء" : "Roster size"}<Input type="number" name="roster" min={5} max={10000} required /></label>
+                <label>{ar ? "الحضور" : "Attending"}<Input type="number" name="attending" min={3} max={10000} required /></label>
+                <label>{ar ? "أصوات التأييد قبل الترجيح" : "Votes for decision before tie-break"}<Input type="number" name="supporting" min={1} max={10000} required /></label>
+              </div>
+              <label className="flex gap-2"><input type="checkbox" name="chair" required />{ar ? "حضر الرئيس أو من ينوب عنه." : "The chair or delegate attended."}</label>
+              <label className="flex gap-2"><input type="checkbox" name="castingVote" />{ar ? "رجّح الرئيس هذا القرار عند تساوي الأصوات." : "The chair broke a tie in favor of this decision."}</label>
+            </fieldset>}
+            {app.decisionRoute === "attention" && <label className="block">
+              {ar ? "متابعة خاصة باللجنة. وثّق كيف عالجت اللجنة المخاوف أو أي نقص في الفحص." : "Private review record. Explain how the committee resolved the concerns or covered any missing checks."}
+              <Textarea name="resolution" required minLength={20} maxLength={2000} />
+            </label>}
             <label>
               {ar
                 ? "الأسباب المرسلة للباحث (٢٠ حرفًا على الأقل)"

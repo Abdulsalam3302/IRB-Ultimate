@@ -1,7 +1,7 @@
 import { institutionPrefix } from "../shared/institutions";
 import { institutionApplication, prepareInstitutionTicket } from "./services/institution";
 import { clientIpKey } from "./_core/security";
-import { governanceRouter, seniorProcedure, appointmentInput, appoint, permitRevision, qualified, canReviewAppeal, assignedReviews } from "./services/governance";
+import { governanceRouter, revokeAdministrator, revokeAdministratorInput, seniorProcedure, appointmentInput, appoint, permitRevision, qualified, canReviewAppeal, assignedReviews } from "./services/governance";
 import { canEditApplication, type ApplicationEditState } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
 import { randomBytes } from "node:crypto";
@@ -1387,6 +1387,9 @@ const adminRouter = router({
       await db.removeCommitteeMember(input.id,ctx.user.id,input.expectedSenior);
       return { success: true };
     }),
+
+  revokeAdministrator: ownerProcedure.input(revokeAdministratorInput)
+    .mutation(({ ctx, input }) => revokeAdministrator(ctx.user.id, input)),
 
   allUsers: adminProcedure.query(async () => {
     const users = await db.getAllUsers();

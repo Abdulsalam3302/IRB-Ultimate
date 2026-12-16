@@ -124,7 +124,7 @@ export default function AdminDashboard() {
           <TabsContent value="committee"><CommitteeTab /></TabsContent>
           <TabsContent value="tickets"><SupportTicketsTab /></TabsContent>
           {isOwner && <TabsContent value="oversight"><OwnerOversight safety={<SafetyTab />} /></TabsContent>}
-          <TabsContent value="users"><UsersTab /></TabsContent>
+          <TabsContent value="users"><UsersTab owner={isOwner} /></TabsContent>
           {isOwner && <TabsContent value="aiswarm"><AiSwarmConsole /></TabsContent>}
         </Tabs>
       </div>
@@ -659,7 +659,63 @@ function CommitteeTab() {
   );
 }
 
-function UsersTab() {
+type AdminTarget = { id: number; memberNumber: number; name: string | null; email: string | null };
+
+function RevokeAdministratorDialog({ target, close }: {target: AdminTarget; close: () => void}) {
+  const { lang } = useT();
+  const ar = lang === "ar";
+  const utils = trpc.useUtils();
+  const [confirm, setConfirm] = useState("");
+  const expected = `REVOKE-${target.memberNumber}`;
+  const revoke = trpc.admin.revokeAdministrator.useMutation({
+    retry: false,
+    onSuccess: async () => {
+      await Promise.all([
+        utils.admin.allUsers.invalidate(),
+        utils.admin.allCommitteeMembers.invalidate(),
+        utils.admin.operations.invalidate(),
+        utils.admin.auditPage.invalidate(),
+        utils.governance.invalidate(),
+      ]);
+      toast.success(ar ? "أُزيلت صلاحيات الإدارة واللجنة. لا يزال حساب الباحث متاحاً." : "Staff access removed. The applicant account is preserved.");
+      close();
+    },
+    onError: () => void utils.admin.allUsers.invalidate(),
+  });
+  return <Dialog open onOpenChange={open => { if (!open && !revoke.isPending) close(); }}>
+    <DialogContent className="max-h-[90vh] overflow-y-auto" dir={ar ? "rtl" : "ltr"}>
+      <DialogHeader><DialogTitle>{ar ? "سحب صلاحيات الإدارة" : "Remove administrator access"}</DialogTitle></DialogHeader>
+      <p className="break-words font-semibold"><bdi>#{target.memberNumber}</bdi> · {target.name} · <bdi>{target.email}</bdi></p>
+      <p className="text-sm text-muted-foreground">{ar
+        ? "سيعود الحساب إلى دور مقدّم طلب، وتنتهي جلساته وعضويته في اللجنة وتكليفاته المعلقة. تبقى الطلبات والتوصيات السابقة محفوظة. لا يمكن إعادة منح صلاحيات الإدارة من هذه الصفحة."
+        : "The account returns to applicant access. All sessions, committee appointments and pending assignments end. Existing applications and recorded recommendations are preserved. You cannot restore administrator privileges from this page."}</p>
+      <form className="grid gap-4" onSubmit={event => {
+        event.preventDefault();
+        if (confirm === expected && !revoke.isPending) {
+          revoke.mutate({userId: target.id, memberNumber: target.memberNumber, confirm});
+        }
+      }}>
+        <label className="text-sm font-medium">
+          {ar ? "للتأكيد اكتب" : "Type to confirm"} <bdi className="font-mono">{expected}</bdi>
+          <Input dir="ltr" autoComplete="off" autoCapitalize="off" spellCheck={false} name="confirmRevoke" value={confirm}
+            onChange={e => setConfirm(e.currentTarget.value)} required disabled={revoke.isPending} />
+        </label>
+        {revoke.isError && <p role="alert" className="text-sm text-destructive">{ar
+          ? "تعذر تأكيد التغيير. حدّث القائمة وتحقق من صلاحيات الحساب قبل المحاولة مجدداً."
+          : "Could not confirm the change. Refresh and check this account’s access before retrying."}</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="outline" disabled={revoke.isPending} onClick={close}>{ar ? "إلغاء" : "Cancel"}</Button>
+          <Button type="submit" variant="destructive" disabled={confirm !== expected || revoke.isPending}>
+            {ar ? "تأكيد سحب الصلاحيات" : "Confirm removal"}
+          </Button>
+        </div>
+      </form>
+    </DialogContent>
+  </Dialog>;
+}
+
+function UsersTab({owner}: {owner: boolean}) {
+  const [adminTarget, setAdminTarget] = useState<AdminTarget | null>(null);
   const { data: allUsers, isLoading, isError, refetch } = trpc.admin.allUsers.useQuery();
   const [target, setTarget] = useState<AppointmentTarget | null>(null);
   const [search, setSearch] = useState("");
@@ -702,15 +758,16 @@ function UsersTab() {
     return allUsers.filter(u =>
       (u.name?.toLowerCase().includes(q)) ||
       (u.email?.toLowerCase().includes(q)) ||
-      (u.level?.toLowerCase().includes(q) || String(u.memberNumber).startsWith(q))
+      (u.level?.toLowerCase().includes(q) || levelLabel(u.level, isAr).toLowerCase().includes(q) || String(u.memberNumber).startsWith(q.replace(/^#/, "")))
     );
-  }, [allUsers, search]);
+  }, [allUsers, search, isAr]);
 
   if (isError) return <ReadError retry={()=>void refetch()} />;
   if (isLoading) return <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
 
   return (
     <Card>
+      {owner && adminTarget && <RevokeAdministratorDialog target={adminTarget} close={() => setAdminTarget(null)} />}
       <RoleDialog person={target} close={()=>setTarget(null)} />
       <CardHeader>
         <div className="flex items-center justify-between flex-wrap gap-4">
@@ -720,7 +777,7 @@ function UsersTab() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Input
-              placeholder={isAr ? "بحث بالاسم أو البريد..." : "Search by name or email..."}
+              placeholder={isAr ? "الاسم أو البريد أو الرقم أو الدور" : "Name, email, number or role"}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="w-full sm:w-64"
@@ -772,7 +829,13 @@ function UsersTab() {
                     </Badge>
                   </td>
                   <td className="p-3">
-                    {u.isOwner || u.role !== "user" ? (
+                    {owner && !u.isOwner && u.role === "admin" && u.memberNumber ? (
+                      <Button variant="outline" size="sm" className="text-destructive" onClick={() => {
+                        if (u.memberNumber) setAdminTarget({ id: u.id, memberNumber: u.memberNumber, name: u.name, email: u.email });
+                      }}>
+                        {isAr ? "سحب صلاحيات الإدارة" : "Remove admin access"}
+                      </Button>
+                    ) : u.isOwner || u.role !== "user" ? (
                       <span className="text-xs text-muted-foreground">{isAr ? "حساب محمي" : "Protected account"}</span>
                     ) : (
                       <Button variant="outline" size="sm" onClick={() => setTarget(u)}>

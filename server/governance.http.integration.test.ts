@@ -16,6 +16,7 @@ import {
   reviewAssignments,
   users,
 } from "../drizzle/schema";
+import { accountAuthState } from "../drizzle/authSchema";
 import { directory } from "../drizzle/governanceSchema";
 import type { AppRouter } from "./routers";
 
@@ -97,15 +98,13 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
       db = (await getDb())!;
       const passwordHash = await hashPassword(password);
       for (const identity of [owner, reviewer]) {
-        const [record] = await db
-          .insert(users)
-          .values({
-            ...identity,
-            role: identity === owner ? "admin" : "user",
-            name: "Synthetic HTTP account",
-            passwordHash,
-            loginMethod: "password",
-          });
+        const [record] = await db.insert(users).values({
+          ...identity,
+          role: identity === owner ? "admin" : "user",
+          name: "Synthetic HTTP account",
+          passwordHash,
+          loginMethod: "password",
+        });
         accounts.push(record.insertId);
       }
       // Seed two existing cases. Leave intake paused and test recommendations only.
@@ -149,6 +148,9 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
           .delete(notifications)
           .where(inArray(notifications.userId, accounts));
         await db.delete(auditLog).where(inArray(auditLog.userId, accounts));
+        await db
+          .delete(accountAuthState)
+          .where(inArray(accountAuthState.userId, accounts));
         await db.delete(directory).where(inArray(directory.userId, accounts));
         await db
           .delete(committeeMembers)
@@ -279,6 +281,106 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
         "approved",
         "expired",
       ]);
+    }, 20000);
+
+    it("lets only the owner revoke legacy admin access and invalidates the old session", async () => {
+      const { hashPassword } = await import("./_core/passwords");
+      const { assignDirectoryNumbers } = await import("./services/governance");
+      const email = randomUUID() + "@example.invalid";
+      const [created] = await db.insert(users).values({
+        openId: "local:" + randomUUID(),
+        email,
+        loginMethod: "password",
+        passwordHash: await hashPassword(password),
+        role: "admin",
+      });
+      const userId = created.insertId;
+      accounts.push(userId);
+      await assignDirectoryNumbers(userId);
+      const [entry] = await db
+        .select()
+        .from(directory)
+        .where(eq(directory.userId, userId));
+      const [seat] = await db
+        .insert(committeeMembers)
+        .values({ userId, isSenior: true, isActive: true });
+      await db
+        .insert(reviewAssignments)
+        .values({
+          applicationId: cases[0],
+          committeeMemberId: seat.insertId,
+          status: "pending",
+          expiresAt: new Date(Date.now() + 60000),
+        });
+      const admin = client(
+        (await post("login", { email: owner.email, password })).cookie
+      );
+      const legacy = client((await post("login", { email, password })).cookie);
+      expect(await legacy.auth.me.query()).toMatchObject({
+        role: "admin",
+        isOwner: false,
+      });
+      const payload = {
+        userId,
+        memberNumber: entry.memberNumber,
+        confirm: `REVOKE-${entry.memberNumber}`,
+      };
+      const forbidden = { data: { code: "FORBIDDEN" } };
+      await expect(
+        legacy.admin.revokeAdministrator.mutate(payload)
+      ).rejects.toMatchObject(forbidden);
+      await expect(
+        admin.admin.revokeAdministrator.mutate({
+          userId: accounts[0],
+          memberNumber: 1,
+          confirm: "REVOKE-1",
+        })
+      ).rejects.toMatchObject(forbidden);
+      await expect(
+        admin.admin.revokeAdministrator.mutate({
+          ...payload,
+          confirm: "invalid",
+        })
+      ).rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
+      await expect(
+        admin.admin.revokeAdministrator.mutate({
+          ...payload,
+          memberNumber: 1,
+          confirm: "REVOKE-1",
+        })
+      ).rejects.toMatchObject({ data: { code: "CONFLICT" } });
+      await expect(
+        admin.admin.revokeAdministrator.mutate(payload)
+      ).resolves.toEqual({ success: true });
+      await expect(
+        admin.admin.revokeAdministrator.mutate(payload)
+      ).rejects.toMatchObject({ data: { code: "CONFLICT" } });
+      expect(await legacy.auth.me.query()).toBeNull();
+      const fresh = client((await post("login", { email, password })).cookie);
+      expect(await fresh.auth.me.query()).toMatchObject({
+        id: userId,
+        role: "user",
+      });
+      await expect(fresh.admin.allUsers.query()).rejects.toMatchObject(
+        forbidden
+      );
+      const [inactive] = await db
+        .select()
+        .from(committeeMembers)
+        .where(eq(committeeMembers.id, seat.insertId));
+      expect(inactive.isActive).toBe(false);
+      const [expired] = await db
+        .select()
+        .from(reviewAssignments)
+        .where(eq(reviewAssignments.committeeMemberId, seat.insertId));
+      expect(expired.status).toBe("expired");
+      const logs = await db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.userId, accounts[0]));
+      expect(
+        logs.filter(log => log.action === "administrator_revoked")
+      ).toHaveLength(1);
     }, 20000);
   }
 );

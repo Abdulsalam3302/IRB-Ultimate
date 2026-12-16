@@ -31,6 +31,7 @@ import {
   directory,
   directorySequence,
 } from "../../drizzle/governanceSchema";
+import { accountAuthState } from "../../drizzle/authSchema";
 import { auditActorRole, getDb } from "../db";
 import {
   isPlatformOwner,
@@ -268,6 +269,91 @@ export async function appoint(
       details: `Account #${input.userId}, appointment #${seatId}`,
     });
     return { id: seatId };
+  });
+}
+
+export const revokeAdministratorInput = z
+  .object({ userId: id, memberNumber: id, confirm: z.string().max(32) })
+  .strict()
+  .refine(input => input.confirm === `REVOKE-${input.memberNumber}`, {
+    message: "Confirmation must match the selected member number.",
+  });
+
+/** Remove legacy access without deleting the identity, its applications or prior votes. */
+export async function revokeAdministrator(
+  actorId: number,
+  input: z.infer<typeof revokeAdministratorInput>
+) {
+  const db = await dbOrFail();
+  return db.transaction(async tx => {
+    const actor = await actorInTransaction(tx, actorId);
+    if (!actor.owner || actorId === input.userId) throw forbidden();
+    const [target] = await tx
+      .select({
+        role: users.role,
+        openId: users.openId,
+        loginMethod: users.loginMethod,
+        memberNumber: directory.memberNumber,
+      })
+      .from(users)
+      .innerJoin(directory, eq(directory.userId, users.id))
+      .where(eq(users.id, input.userId))
+      .for("update");
+    if (
+      !target ||
+      target.role !== "admin" ||
+      target.memberNumber !== input.memberNumber
+    )
+      throw conflict();
+    if (
+      isPlatformOwner(target) ||
+      target.openId.startsWith("digital-reviewer:") ||
+      ["deleted", "digital_reviewer"].includes(target.loginMethod ?? "")
+    )
+      throw forbidden();
+    const seats = await tx
+      .select({ id: committeeMembers.id })
+      .from(committeeMembers)
+      .where(eq(committeeMembers.userId, input.userId))
+      .for("update");
+    if (seats.length) {
+      const ids = seats.map(seat => seat.id);
+      await tx
+        .update(committeeMembers)
+        .set({ isActive: false })
+        .where(
+          and(
+            inArray(committeeMembers.id, ids),
+            eq(committeeMembers.isActive, true)
+          )
+        );
+      await tx
+        .update(reviewAssignments)
+        .set({ status: "expired" })
+        .where(
+          and(
+            inArray(reviewAssignments.committeeMemberId, ids),
+            eq(reviewAssignments.status, "pending")
+          )
+        );
+    }
+    await tx
+      .update(users)
+      .set({ role: "user" })
+      .where(eq(users.id, input.userId));
+    await tx
+      .insert(accountAuthState)
+      .values({ userId: input.userId, version: 1 })
+      .onDuplicateKeyUpdate({
+        set: { version: sql`${accountAuthState.version} + 1` },
+      });
+    await tx.insert(auditLog).values({
+      userId: actorId,
+      actorRole: "admin",
+      action: "administrator_revoked",
+      details: `Account #${input.userId}, directory #${target.memberNumber}, appointments [${seats.map(seat => seat.id).join(", ")}]. Admin and committee access revoked and sessions invalidated.`,
+    });
+    return { success: true as const };
   });
 }
 

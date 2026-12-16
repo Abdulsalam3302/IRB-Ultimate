@@ -11,6 +11,7 @@ describe("operational scope", () => {
       vi.stubEnv("IRB_ISSUANCE_ENABLED", "true");
       expect(operationalScope()).toEqual({
         intake: mode === "preparation" ? mode : "draft",
+        advisorySubmission: mode === "preparation",
         formalSubmission: false,
         certificateIssuance: false,
       });

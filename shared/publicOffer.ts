@@ -3,8 +3,8 @@ export function getPublicOffer(mode?: string) {
   const formal = mode === "open";
   const preparation = mode === "preparation";
   const scope = preparation ? {
-    en: "You can pre-register a completed, non-confidential draft for a private dated receipt. This does not submit it for review, reserve a place or authorize research. Formal intake and certificates are closed.",
-    ar: "يمكنك التسجيل الأولي لمسودتك المكتملة وغير السرية للحصول على إيصال خاص مؤرّخ. لا يرسل التسجيل المسودة للمراجعة ولا يحجز دوراً ولا يجيز إجراء البحث. التقديم الرسمي وإصدار الشهادات غير متاحين حالياً.",
+    en: "Submit a non-confidential draft for advisory feedback. Local checks run automatically. With your permission, AI reviews the protocol text. You can also pre-register for a private dated receipt. This does not submit it for review, reserve a place or authorize research. Formal intake and certificates are closed.",
+    ar: "قدّم مسودتك غير السرية للمراجعة الاستشارية. يبدأ الفحص المحلي تلقائياً، ويُراجع الذكاء الاصطناعي نص البروتوكول بموافقتك. يمكنك أيضاً التسجيل الأولي للحصول على إيصال خاص مؤرّخ. لا يرسل التسجيل المسودة للمراجعة ولا يحجز دوراً ولا يجيز إجراء البحث. التقديم الرسمي وإصدار الشهادات غير متاحين حالياً.",
   } : formal ? {
     en: "Check your institution’s requirements before submitting. Only an authorized committee can decide whether research may proceed.",
     ar: "تحقّق من متطلبات مؤسستك قبل التقديم. اللجنة المخوّلة وحدها تقرّر ما إذا كان يجوز بدء البحث.",
@@ -17,7 +17,7 @@ export function getPublicOffer(mode?: string) {
     ["Describe the study", "صِف الدراسة", "Explain your objectives, methods and safeguards. Leave out personal and confidential data.", "وضّح الأهداف والمنهجية وتدابير الحماية. تجنّب البيانات الشخصية والسرية."],
     ["Check your work", "راجع المسودة", "Check missing sections and verify any AI suggestions against your protocol.", "استكمل الأقسام الناقصة وطابق اقتراحات الذكاء الاصطناعي مع بروتوكولك."],
     preparation
-      ? ["Optional pre-registration", "تسجيل أولي اختياري", "Get a private dated receipt for your completed draft. A receipt grants no review priority or approval.", "احصل على إيصال خاص مؤرّخ لمسودتك المكتملة. لا يمنح الإيصال أولوية للمراجعة أو موافقة أخلاقية."]
+      ? ["Request advisory feedback", "اطلب ملاحظات استشارية", "Submit for feedback or keep a private receipt. Neither authorizes research.", "قدّم المسودة للاستشارة أو احتفظ بإيصال خاص. لا يجيز أي منهما بدء البحث."]
       : formal
         ? ["Request review", "اطلب المراجعة", "Submit to the responsible committee and wait for its decision before starting research.", "قدّم طلبك للجنة المختصة وانتظر قرارها قبل بدء البحث."]
         : ["Keep your draft", "احفظ مسودتك", "Confirm the formal submission route with your institution.", "تحقّق من طريقة التقديم الرسمي لدى مؤسستك."],

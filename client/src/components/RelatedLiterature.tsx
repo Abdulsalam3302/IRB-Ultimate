@@ -21,14 +21,16 @@ export default function RelatedLiterature({ applicationId }: Props) {
   const { lang } = useT();
   const isAr = lang === "ar";
 
+  const available = import.meta.env.VITE_IRB_INTAKE_MODE === "open";
   const { data, isLoading, isError } = trpc.literature.searchByApplication.useQuery(
     { applicationId },
     {
-      enabled: applicationId > 0,
+      enabled: available && applicationId > 0,
       staleTime: 60 * 60 * 1000, // 1h — server caches for the same window
     }
   );
 
+  if (!available) return null;
   const heading = isAr ? "الأدبيات والدراسات ذات الصلة" : "Related literature & prior art";
   const sub = isAr
     ? "بحث متوازي عبر PubMed وClinicalTrials.gov وSemantic Scholar وOpenAlex."

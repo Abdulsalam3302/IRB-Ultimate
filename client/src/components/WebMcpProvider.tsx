@@ -43,7 +43,7 @@ export function WebMcpProvider() {
         execute: async () => ({
           platform: "IRB Saudi Arabia",
           intake: import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
-            ? "Non-confidential drafts only. The researcher can confirm a private receipt in the browser. No submission or approval."
+            ? "Non-confidential advisory submissions are open. Let the applicant confirm their draft and decide whether to allow external AI checks in the browser. No formal submission or approval."
             : "Check the current requirements before acting.",
           scope:
             "Independent research ethics workflow software for Saudi Arabia. AI assessments are advisory; authorized human review determines ethics decisions.",

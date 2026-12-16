@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS advisory_submissions (
+  id int NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  applicationId int NOT NULL,
+  applicantId int NOT NULL,
+  revision varchar(64) NOT NULL,
+  reference varchar(32) NOT NULL,
+  allowAiScreening boolean NOT NULL,
+  status enum('queued','running','completed','attention','local_only','superseded') NOT NULL,
+  attention text NOT NULL,
+  reason varchar(48),
+  swarm text,
+  feedback text,
+  createdAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  startedAt timestamp NULL,
+  UNIQUE KEY advisory_reference (reference),
+  KEY advisory_latest (applicationId,id),
+  KEY advisory_owner (applicantId,id),
+  KEY advisory_work (status,startedAt,id),
+  CONSTRAINT advisory_draft_fk FOREIGN KEY (applicationId) REFERENCES applications(id) ON DELETE CASCADE,
+  CONSTRAINT advisory_user_fk FOREIGN KEY (applicantId) REFERENCES users(id) ON DELETE CASCADE
+);

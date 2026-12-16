@@ -1,0 +1,708 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import type { Server } from "node:http";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { createTRPCClient, httpLink } from "@trpc/client";
+import { createExpressMiddleware } from "@trpc/server/adapters/express";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import superjson from "superjson";
+import express from "express";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import * as schema from "../drizzle/schema";
+import { applicationScreeningJobs } from "../drizzle/screeningSchema";
+import { appeals } from "../drizzle/governanceSchema";
+import { STAGE2_KEYS, type Stage2Values } from "../shared/stage2Keys";
+import { swarmDomains } from "../shared/submissionSwarm";
+import type { AppRouter } from "./routers";
+
+// Run separately on a disposable migrated loopback DB. The worker polls the
+// entire queue. Playwright Chromium and Poppler's pdftotext must be installed.
+const url = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL) : null;
+const isolated =
+  url &&
+  ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) &&
+  url.pathname.endsWith("_test");
+const model = vi.hoisted(() => vi.fn());
+vi.mock(import("./_core/llm"), async importOriginal => ({
+  ...(await importOriginal()),
+  invokeLLM: model,
+}));
+
+describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
+  "formal submission, automatic screening and decision records",
+  () => {
+    const prefix = randomUUID();
+    const userIds: number[] = [],
+      appIds: number[] = [];
+    let dir: string, origin: string;
+    let server: Server;
+    let stop: (() => Promise<void>) | undefined;
+    let database: typeof import("./db");
+    let db: NonNullable<Awaited<ReturnType<typeof database.getDb>>>;
+    const cookies = new Map<number, string>();
+    const password = randomUUID();
+    let passwordHash: string;
+    let owner: schema.User,
+      reviewer: schema.User,
+      signer: schema.User,
+      admin: schema.User;
+    let memberId: number;
+    let getSubmissionScreeningStatus: typeof import("./services/submissionScreening").getSubmissionScreeningStatus;
+    let publicApi: ReturnType<typeof caller>["verify"];
+    let flagPrivacy = false;
+    const forbidden = { data: { code: "FORBIDDEN" } };
+    const precondition = { data: { code: "PRECONDITION_FAILED" } };
+
+    beforeAll(async () => {
+      dir = await mkdtemp(join(tmpdir(), "irb-formal-"));
+      vi.stubEnv("UPLOADS_DIR", dir);
+      vi.stubEnv("STORAGE_PROVIDER", "local");
+      vi.stubEnv("OWNER_OPEN_ID", prefix + "owner");
+      vi.stubEnv("AI_ENABLED", "1");
+      vi.stubEnv("IRB_INTAKE_MODE", "open");
+      vi.stubEnv("IRB_ISSUANCE_ENABLED", "true");
+      vi.stubEnv("IRB_SYNTHETIC_PILOT", "false");
+      vi.stubEnv("PUBLIC_SITE_URL", "https://synthetic.example.invalid");
+      expect(process.env.MAIL_PROVIDER).toBe("disabled");
+      const { resolveStorageProvider, UPLOADS_DIR_PATH } =
+        await import("./storage");
+      expect(resolveStorageProvider()).toBe("local");
+      expect(UPLOADS_DIR_PATH).toBe(dir);
+      database = await import("./db");
+      db = (await database.getDb())!;
+      // Do not touch a pre-existing assignment pool or run someone else's job.
+      expect(
+        await db
+          .select({ id: schema.committeeMembers.id })
+          .from(schema.committeeMembers)
+          .where(eq(schema.committeeMembers.isActive, true))
+          .limit(1)
+      ).toEqual([]);
+      expect(
+        await db
+          .select({ id: applicationScreeningJobs.id })
+          .from(applicationScreeningJobs)
+          .where(
+            inArray(applicationScreeningJobs.status, ["pending", "running"])
+          )
+          .limit(1)
+      ).toEqual([]);
+      const { appRouter } = await import("./routers");
+      const { createContext } = await import("./_core/context");
+      const { registerNativeAuthRoutes } = await import("./_core/nativeAuth");
+      passwordHash = await (
+        await import("./_core/passwords")
+      ).hashPassword(password);
+      const { STAGE1_REVIEW_FIELDS } = await import("./aiReview");
+      model.mockImplementation(async input => {
+        const name = input.response_format.json_schema.name;
+        const first = name === "stage1_review";
+        const body = name.startsWith("swarm_")
+          ? Object.fromEntries(
+              swarmDomains.map(domain => [
+                domain,
+                flagPrivacy &&
+                name === "swarm_standards" &&
+                domain === "privacy"
+                  ? {
+                      signal: "red_flag",
+                      finding: "Missing oversight.",
+                      action: "Ask the committee for safeguards.",
+                    }
+                  : {
+                      signal: "clear",
+                      finding: "Synthetic evidence for " + domain,
+                      action: "",
+                    },
+              ])
+            )
+          : {
+              ...(first ? { score: 90 } : {}),
+              feedback: "Synthetic assessment.",
+              recommendations: [],
+              hasRedFlags: false,
+              fieldScores: (first ? STAGE1_REVIEW_FIELDS : STAGE2_KEYS).map(
+                field => ({
+                  field,
+                  score: 90,
+                  feedback: "Evidence reviewed.",
+                  suggestion: "",
+                })
+              ),
+            };
+        return { choices: [{ message: { content: JSON.stringify(body) } }] };
+      });
+      const { registerExportRoutes } = await import("./_core/exportRoutes");
+      const app = express();
+      app.use(express.json());
+      registerNativeAuthRoutes(app);
+      app.use(
+        "/api/trpc",
+        createExpressMiddleware({ router: appRouter, createContext })
+      );
+      registerExportRoutes(app);
+      server = app.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw Error("Missing local listener");
+      origin = "http://127.0.0.1:" + address.port;
+      publicApi = caller(null).verify;
+      owner = await account("owner", "admin");
+      reviewer = await account("reviewer");
+      signer = await account("signer");
+      admin = await account("unappointed", "admin");
+      // Give the independent reviewer the lightest workload, even when running
+      // a single example by name or changing the order of these tests.
+      const appoint = (user: schema.User, isSenior = false) =>
+        database.addCommitteeMember({
+          userId: user.id,
+          isActive: true,
+          isSenior,
+          totalAssignments: isSenior ? 20 : 0,
+          qualificationReference: "Synthetic appointment only",
+          appointedAt: new Date(),
+          appointedByUserId: owner.id,
+        });
+      memberId = await appoint(reviewer);
+      await appoint(signer, true);
+      await appoint(owner, true);
+      const screening = await import("./services/submissionScreening");
+      getSubmissionScreeningStatus = screening.getSubmissionScreeningStatus;
+      stop = screening.startSubmissionScreeningWorker();
+    }, 30_000);
+
+    beforeEach(() => {
+      vi.stubEnv("IRB_ISSUANCE_ENABLED", "true");
+      flagPrivacy = false;
+      model.mockClear();
+    });
+
+    afterAll(async () => {
+      try {
+        await stop?.();
+        if (server)
+          await new Promise<void>(resolve => server.close(() => resolve()));
+        if (appIds.length) {
+          for (const table of [
+            appeals,
+            applicationScreeningJobs,
+            schema.reviewAssignments,
+            schema.applicationVersions,
+            schema.aiSwarmReviews,
+            schema.notifications,
+            schema.auditLog,
+          ]) {
+            await db.delete(table).where(inArray(table.applicationId, appIds));
+          }
+          await db
+            .delete(schema.applications)
+            .where(inArray(schema.applications.id, appIds));
+        }
+        if (userIds.length) {
+          // Refund only the calls scoped to this run's synthetic accounts.
+          const budget = schema.llmUsageDaily;
+          const scopes = userIds.map(id => "user:" + id);
+          const reservations = await db
+            .select()
+            .from(budget)
+            .where(inArray(budget.scope, scopes));
+          for (const { day, count } of reservations) {
+            await db
+              .update(budget)
+              .set({ count: sql`GREATEST(0, ${budget.count} - ${count})` })
+              .where(and(eq(budget.scope, "global"), eq(budget.day, day)));
+          }
+          await db.delete(budget).where(inArray(budget.scope, scopes));
+          await db
+            .delete(schema.committeeMembers)
+            .where(inArray(schema.committeeMembers.userId, userIds));
+          await db
+            .delete(schema.users)
+            .where(inArray(schema.users.id, userIds));
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        if (dir) await rm(dir, { recursive: true, force: true });
+        await database?.closeDatabase();
+      }
+    });
+
+    function caller(user: schema.User | null) {
+      return createTRPCClient<AppRouter>({
+        links: [
+          httpLink({
+            url: origin + "/api/trpc",
+            transformer: superjson,
+            headers: () => ({ cookie: user ? cookies.get(user.id)! : "" }),
+          }),
+        ],
+      });
+    }
+
+    async function account(label: string, role: "admin" | "user" = "user") {
+      const [row] = await db.insert(schema.users).values({
+        openId: prefix + label,
+        name: "Synthetic " + label,
+        email: prefix + label + "@example.invalid",
+        loginMethod: "password",
+        role,
+        passwordHash,
+      });
+      userIds.push(row.insertId);
+      const user = (await database.getUserById(row.insertId))!;
+      const res = await fetch(origin + "/api/auth/login", {
+        method: "POST",
+        redirect: "error",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: user.email, password }),
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        ok: true,
+        role,
+        openId: user.openId,
+      });
+      const cookie = res.headers.get("set-cookie")!.split(";")[0];
+      cookies.set(user.id, cookie);
+      return user;
+    }
+
+    const fields = Object.fromEntries(
+      STAGE2_KEYS.map(key => [
+        key,
+        "Verified synthetic protocol evidence for " + key + ".",
+      ])
+    ) as Stage2Values;
+
+    async function submit(
+      applicant: schema.User,
+      intakeChannel: "traditional" | "chatbot",
+      allowAiScreening: boolean
+    ) {
+      const api = caller(applicant).application;
+      const { id } = await api.create.mutate({ intakeChannel });
+      appIds.push(id);
+      await api.saveDeclaration.mutate({
+        id,
+        declarationHonesty: true,
+        declarationNbceCertification: true,
+        declarationConsentTruth: true,
+        declarationAcceptPolicy: true,
+      });
+      await api.saveStage1.mutate({
+        id,
+        researchType: "observational",
+        irbCategory: "expedited",
+        researchTitle: "Synthetic workflow test only",
+        principalInvestigator: "Synthetic Investigator",
+        piEmail: applicant.email!,
+        piInstitution: "Synthetic institution",
+        piDepartment: "Research",
+        fundingSource: "No external funding",
+        estimatedDuration: "Six months",
+      });
+
+      await api.saveStage2.mutate({ id, ...fields });
+      expect(await api.getSubmissionReadiness.query({ id })).toMatchObject({
+        canSubmit: true,
+      });
+      expect(await api.submit.mutate({ id, allowAiScreening })).toMatchObject({
+        success: true,
+        assignedMembers: 1,
+        alreadySubmitted: false,
+        reviewStatus: "queued",
+      });
+      expect(await api.submit.mutate({ id, allowAiScreening })).toMatchObject({
+        alreadySubmitted: true,
+      });
+      return id;
+    }
+
+    function assertPdf(
+      bytes: Buffer,
+      irbNumber: string,
+      status: "APPROVED" | "RETRACTED"
+    ) {
+      expect(bytes.subarray(0, 5).toString()).toBe("%PDF-");
+      const text = execFileSync("pdftotext", ["-", "-"], {
+        input: bytes,
+        encoding: "utf8",
+      });
+      expect(text).toContain(status);
+      expect(text.replace(/\s/g, "")).toContain(
+        "https://synthetic.example.invalid/verify/" + irbNumber
+      );
+      expect(text).not.toMatch(
+        /@example\.invalid|confidential withdrawal|private minutes/i
+      );
+    }
+
+    async function checkPdf(
+      path: string,
+      privateUrl: string,
+      irbNumber: string,
+      status: "APPROVED" | "RETRACTED"
+    ) {
+      expect(privateUrl).toMatch(/^\/uploads\/certificates\/[\w-]+\.pdf$/);
+      const name = basename(privateUrl);
+      const bytes = await readFile(join(dir, "certificates", name));
+      assertPdf(bytes, irbNumber, status);
+      const backups = join(dir, "certificate-backups");
+      const days = await readdir(backups);
+      const copies = await Promise.all(
+        days.map(day => readFile(join(backups, day, name)).catch(() => null))
+      );
+      expect(copies.some(copy => copy?.equals(bytes))).toBe(true);
+      expect(path).toBe("/api/export/public-certificate/" + irbNumber);
+      const response = await fetch(origin + path, { redirect: "error" });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("application/pdf");
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      assertPdf(Buffer.from(await response.arrayBuffer()), irbNumber, status);
+    }
+
+    function proposal(id: number, decision: "approved" | "rejected") {
+      return {
+        applicationId: id,
+        round: 1,
+        decision,
+        notes: "Synthetic private minutes verified.",
+        minutesReference: "Synthetic private minutes",
+        independent: true,
+        assessedCategory: "expedited",
+        confirm: "DECIDE-" + id,
+      } as const;
+    }
+
+    function vote(reviewId: number, decision: "approved" | "rejected") {
+      return {
+        reviewId,
+        decision,
+        comments: "Synthetic independent recommendation.",
+        independent: true,
+      } as const;
+    }
+
+    async function assertUsage(applicant: schema.User, count: number) {
+      expect(model).toHaveBeenCalledTimes(count);
+      const usage = await db
+        .select()
+        .from(schema.llmUsageDaily)
+        .where(eq(schema.llmUsageDaily.scope, "user:" + applicant.id));
+      expect(usage.reduce((sum, row) => sum + row.count, 0)).toBe(count);
+    }
+
+    it("screens once, requires an independent vote and signer, then replaces public approval on withdrawal", async () => {
+      const applicant = await account("traditional");
+      const id = await submit(applicant, "traditional", true);
+      await expect(
+        caller(null).application.submit.mutate({ id, allowAiScreening: true })
+      ).rejects.toMatchObject({ data: { code: "UNAUTHORIZED" } });
+      await vi.waitFor(
+        async () =>
+          expect(await getSubmissionScreeningStatus(id)).toMatchObject({
+            status: "completed",
+            outcome: "ready_for_human_decision",
+          }),
+        { timeout: 10_000 }
+      );
+      expect(
+        model.mock.calls.map(
+          ([input]) => input.response_format.json_schema.name
+        )
+      ).toEqual([
+        "stage1_review",
+        "stage2_review",
+        "swarm_integrity",
+        "swarm_standards",
+      ]);
+      expect(JSON.stringify(model.mock.calls)).not.toMatch(
+        /@example\.invalid|Synthetic Investigator|Synthetic institution/
+      );
+      const jobs = await db
+        .select()
+        .from(applicationScreeningJobs)
+        .where(eq(applicationScreeningJobs.applicationId, id));
+      expect(jobs).toMatchObject([{ status: "completed", attempts: 1 }]);
+      expect(
+        (await caller(owner).application.getById.query({ id })).screening
+      ).toMatchObject({
+        swarm: {
+          integrity: { ethics: { signal: "clear" } },
+          standards: { privacy: { signal: "clear" } },
+        },
+      });
+      for (const user of [applicant, reviewer, admin]) {
+        expect(
+          (await caller(user).application.getById.query({ id })).screening
+        ).toEqual({ status: "completed", audience: "applicant" });
+      }
+      await assertUsage(applicant, 4);
+      const decide = (user: schema.User) =>
+        caller(user).admin.finalDecision.mutate(proposal(id, "approved"));
+      await expect(decide(signer)).rejects.toMatchObject(precondition);
+      const review = (
+        await caller(reviewer).review.myPendingReviews.query()
+      ).find(row => row.applicationId === id)!;
+      expect(review).toMatchObject({
+        applicationId: id,
+        committeeMemberId: memberId,
+        status: "pending",
+      });
+      const approvalVote = vote(review.id, "approved");
+      await expect(
+        caller(applicant).review.submitReview.mutate(approvalVote)
+      ).rejects.toMatchObject(forbidden);
+      expect(
+        await caller(reviewer).review.submitReview.mutate(approvalVote)
+      ).toMatchObject({ success: true, approvals: 1, rejections: 0 });
+      for (const user of [applicant, reviewer, admin])
+        await expect(decide(user)).rejects.toMatchObject(forbidden);
+      vi.stubEnv("IRB_ISSUANCE_ENABLED", "false");
+      await expect(decide(signer)).rejects.toMatchObject(precondition);
+      expect(await database.getApplicationById(id)).toMatchObject({
+        humanDecisionAt: null,
+        humanDecisionByUserId: null,
+        approvedAt: null,
+        irbNumber: null,
+        certificateUrl: null,
+      });
+      vi.stubEnv("IRB_ISSUANCE_ENABLED", "true");
+      const result = await decide(signer);
+      expect(result).toMatchObject({
+        success: true,
+        certificatePending: false,
+      });
+      const irbNumber = result.irbNumber!;
+      expect(await database.getApplicationById(id)).toMatchObject({
+        status: "approved",
+        humanDecisionByUserId: signer.id,
+        humanDecisionAt: expect.any(Date),
+        certificateUrl: result.certificateUrl,
+      });
+
+      expect(await publicApi.verifyIrb.query({ irbNumber })).toMatchObject({
+        found: true,
+        retracted: false,
+        hasCertificate: true,
+      });
+      const approval = await publicApi.certificateDownload.mutate({
+        irbNumber,
+        kind: "certificate",
+      });
+      await checkPdf(
+        approval.url,
+        result.certificateUrl!,
+        irbNumber,
+        "APPROVED"
+      );
+
+      const withdrawal = {
+        applicationId: id,
+        reason: "Synthetic confidential withdrawal",
+        minutesReference: "Synthetic private minutes",
+        independent: true,
+      } as const;
+      await expect(
+        caller(reviewer).admin.retractApplication.mutate(withdrawal)
+      ).rejects.toMatchObject(forbidden);
+      const revoked =
+        await caller(owner).admin.retractApplication.mutate(withdrawal);
+      expect(await database.getApplicationById(id)).toMatchObject({
+        status: "retracted",
+        humanDecisionByUserId: signer.id,
+        retractedByUserId: owner.id,
+      });
+      const current = await publicApi.verifyIrb.query({ irbNumber });
+      expect(current).toMatchObject({
+        found: true,
+        retracted: true,
+        hasRetractionCertificate: true,
+      });
+      expect(JSON.stringify(current)).not.toContain(withdrawal.reason);
+      await expect(
+        publicApi.certificateDownload.mutate({ irbNumber, kind: "certificate" })
+      ).rejects.toMatchObject({ data: { code: "NOT_FOUND" } });
+      const notice = await publicApi.certificateDownload.mutate({
+        irbNumber,
+        kind: "retraction",
+      });
+      expect(notice.url).toBe(approval.url);
+      await checkPdf(
+        approval.url,
+        revoked.retractionCertificateUrl,
+        irbNumber,
+        "RETRACTED"
+      );
+      const audit = await database.getAuditLogByApplication(id);
+      expect(audit.map(row => row.action)).toEqual(
+        expect.arrayContaining([
+          "application_submitted",
+          "ai_submission_screened",
+          "admin_approved",
+          "admin_retracted",
+        ])
+      );
+    }, 60_000);
+
+    it("escalates a flagged protocol, keeps rejection private and screens a new revision after independent appeal", async () => {
+      const applicant = await account("chatbot");
+      flagPrivacy = true;
+      const flagged = await submit(applicant, "chatbot", true);
+      await vi.waitFor(
+        async () =>
+          expect(await getSubmissionScreeningStatus(flagged)).toMatchObject({
+            status: "escalated",
+            outcome: "human_review_required",
+            swarm: { standards: { privacy: { signal: "red_flag" } } },
+          }),
+        { timeout: 10_000 }
+      );
+      expect(await database.getApplicationById(flagged)).toMatchObject({
+        status: "under_review",
+        humanDecisionAt: null,
+        irbNumber: null,
+        certificateUrl: null,
+      });
+      await assertUsage(applicant, 4);
+      // A flag alone cannot issue a decision or a public certificate.
+      const second = (
+        await caller(reviewer).review.myPendingReviews.query()
+      ).find(row => row.applicationId === flagged)!;
+      const reject = proposal(flagged, "rejected");
+      const chair = caller(signer);
+      await expect(
+        chair.admin.finalDecision.mutate(reject)
+      ).rejects.toMatchObject(precondition);
+      await caller(reviewer).review.submitReview.mutate(
+        vote(second.id, "rejected")
+      );
+      const negative = await chair.admin.finalDecision.mutate(reject);
+      expect(negative).toMatchObject({
+        success: true,
+        irbNumber: null,
+        certificatePending: false,
+      });
+      expect(negative.certificateUrl).toMatch(
+        /^\/uploads\/certificates\/app-\d+-\d+\.pdf$/
+      );
+      const denial = await readFile(
+        join(dir, "certificates", basename(negative.certificateUrl!))
+      );
+      const denialText = execFileSync("pdftotext", ["-", "-"], {
+        input: denial,
+        encoding: "utf8",
+      });
+      expect(denialText).toContain("REJECTED");
+      expect(denialText).not.toMatch(
+        /private minutes|@example\.invalid|APPROVED/
+      );
+      expect(
+        await publicApi.verifyIrb.query({ irbNumber: "APPLICATION-" + flagged })
+      ).toEqual({ found: false });
+      const petition = {
+        applicationId: flagged,
+        round: 1,
+        grounds: "Please review the synthetic privacy controls again.",
+      };
+      expect(
+        await caller(applicant).governance.appeal.mutate(petition)
+      ).toEqual({ success: true });
+      const [appeal] = await caller(owner).governance.pending.query();
+      expect(appeal).toMatchObject({
+        applicationId: flagged,
+        originalSignerId: signer.id,
+      });
+      const resolution = {
+        appealId: appeal.id,
+        applicationId: flagged,
+        independent: true,
+        outcome: "reopened",
+        resolution: "Request a full independent reassessment.",
+      } as const;
+      await expect(
+        chair.governance.resolve.mutate(resolution)
+      ).rejects.toMatchObject(forbidden);
+      await caller(owner).governance.resolve.mutate(resolution);
+      expect(await database.getApplicationById(flagged)).toMatchObject({
+        status: "resubmission_required",
+        irbNumber: null,
+        certificateUrl: null,
+      });
+
+      // The revised submission receives a new job and cannot reuse the original vote.
+      flagPrivacy = false;
+      const revised = caller(applicant).application;
+      await revised.saveStage2.mutate({
+        id: flagged,
+        ...fields,
+        confidentialityMeasures:
+          "Revised synthetic privacy controls for committee review.",
+      });
+      expect(
+        await revised.submit.mutate({ id: flagged, allowAiScreening: true })
+      ).toMatchObject({ alreadySubmitted: false, reviewStatus: "queued" });
+      await vi.waitFor(
+        async () =>
+          expect(await getSubmissionScreeningStatus(flagged)).toMatchObject({
+            status: "completed",
+            outcome: "ready_for_human_decision",
+          }),
+        { timeout: 10_000 }
+      );
+      expect(await database.getApplicationById(flagged)).toMatchObject({
+        submissionCount: 2,
+        humanDecisionAt: null,
+        humanDecisionByUserId: null,
+        irbNumber: null,
+        certificateUrl: null,
+      });
+      expect(
+        (await database.getReviewsByApplication(flagged))
+          .map(row => row.status)
+          .sort()
+      ).toEqual(["expired", "pending"]);
+      expect(JSON.stringify(model.mock.calls.slice(4))).toContain(
+        "Revised synthetic privacy controls"
+      );
+      await expect(
+        chair.admin.finalDecision.mutate(reject)
+      ).rejects.toMatchObject({ data: { code: "CONFLICT" } });
+      await assertUsage(applicant, 8);
+    }, 60_000);
+
+    it("keeps the application in human review without model calls when processing permission is declined", async () => {
+      const applicant = await account("private");
+      const noPermission = await submit(applicant, "chatbot", false);
+      await vi.waitFor(
+        async () =>
+          expect(
+            await getSubmissionScreeningStatus(noPermission)
+          ).toMatchObject({
+            status: "escalated",
+            localChecksOnly: true,
+            outcome: "human_review_required",
+          }),
+        { timeout: 10_000 }
+      );
+      await assertUsage(applicant, 0);
+      expect(await database.getApplicationById(noPermission)).toMatchObject({
+        humanDecisionAt: null,
+        irbNumber: null,
+        certificateUrl: null,
+      });
+    }, 60_000);
+  }
+);

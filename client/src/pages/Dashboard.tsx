@@ -192,7 +192,7 @@ export default function Dashboard() {
         return (
           <Button size="sm" onClick={() => setLocation(`/apply/${app.id}/submit`)}>
             {preparationMode
-              ? isAr ? "حالة التسجيل الأولي" : "Pre-registration status"
+              ? isAr ? "المراجعة والإيصالات" : "Review and receipts"
               : isAr ? "تقديم للمراجعة" : "Submit for Review"} <ArrowRight className="h-3 w-3 ms-1" />
           </Button>
         );
@@ -483,7 +483,7 @@ export default function Dashboard() {
                           {getActionButton(app)}
                           {preparationMode && canEditApplication(app) && !app.submittedAt && app.status !== "submitted" && (
                             <Button variant="outline" size="sm" onClick={() => setLocation(`/apply/${app.id}/submit`)}>
-                              {isAr ? "حالة التسجيل الأولي" : "Pre-registration status"}
+                              {isAr ? "المراجعة والإيصالات" : "Review and receipts"}
                             </Button>
                           )}
                         </div>

@@ -1,9 +1,10 @@
-import { runErasureTransaction } from "./services/erasureTransaction";
+import { retryWriteConflict } from "./services/retryWriteConflict";
 import { draftOnly, issuanceEnabled } from "./services/intake";
 import { appeals, directory } from "../drizzle/governanceSchema";
 import { canEditApplication } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
 import { randomBytes } from "node:crypto";
+import { advisorySubmissions } from "../drizzle/advisorySchema";
 import { applicationScreeningJobs } from "../drizzle/screeningSchema";
 import { nativeStaffTotp } from "../drizzle/staffTotpSchema";
 import { cancelAccountEmails } from "./email/outbox";
@@ -357,7 +358,7 @@ export async function eraseUserAccount(userId: number): Promise<{
 }> {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  return runErasureTransaction(() => db.transaction(async tx => {
+  return retryWriteConflict(() => db.transaction(async tx => {
     const db = tx;
     await lockStorageQuota(tx);
     const [account] = await db.select().from(users).where(eq(users.id, userId)).for("update");
@@ -404,6 +405,7 @@ export async function eraseUserAccount(userId: number): Promise<{
   await db.delete(committeeMembers).where(eq(committeeMembers.userId, userId));
   await db.delete(notifications).where(eq(notifications.userId, userId));
 
+  await tx.delete(advisorySubmissions).where(eq(advisorySubmissions.applicantId, userId));
   await tx.delete(applicationScreeningJobs).where(eq(applicationScreeningJobs.applicantId, userId));
   await tx.delete(nativeStaffTotp).where(eq(nativeStaffTotp.userId, userId));
   await cancelAccountEmails(tx, userId);

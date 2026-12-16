@@ -1,3 +1,4 @@
+import { draftOnly } from "./services/intake";
 import { safeLogError } from "./_core/safeLog";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -232,7 +233,7 @@ export async function runStage1AiReview(data: {
   // gateway never depends on an external API to function.
   let noveltyContext = "";
   try {
-    if (!options.skipLiterature && !data.skipLiterature && data.researchTitle && data.researchTitle.trim().length > 8) {
+    if (!draftOnly() && !options.skipLiterature && !data.skipLiterature && data.researchTitle && data.researchTitle.trim().length > 8) {
       // Use the smart query builder which strips boilerplate filler
       // ("a study of", "investigation into", trailing date paren) so
       // the upstream search engines weight on real content tokens.
@@ -536,7 +537,7 @@ export async function aiAutoCompleteFields(data: {
 
   // Literature context block — only meaningful when generating Stage 2.
   let literatureBlock = "";
-  if (data.stage !== "stage1" && data.researchTitle && data.researchTitle.length > 8) {
+  if (!draftOnly() && data.stage !== "stage1" && data.researchTitle && data.researchTitle.length > 8) {
     try {
       const litQuery = buildLiteratureQuery(data.researchTitle);
       const bundle = await withDeadline(

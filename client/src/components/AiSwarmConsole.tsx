@@ -11,6 +11,8 @@ import { Link } from "wouter";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
 import { isSwarm, SwarmFindings } from "./SubmissionScreeningPanel";
+import { AdvisoryQueue } from "./AdvisoryQueue";
+import { ReadError } from "./OwnerOversight";
 import { useAuth } from "@/_core/hooks/useAuth";
 import {
   Bot, ShieldCheck, ShieldX, Loader2, Users, AlertTriangle,
@@ -20,10 +22,8 @@ import {
 /**
  * Owner-only AI Swarm Review console.
  *
- * Runs two advisory model panels with six actual domain analyses each — against a selected
- * application, then renders both verdicts side by side with the full
- * cluster-level evidence. Rendered only when `aiSwarm.amOwner` is true;
- * every endpoint behind it is owner-gated server-side as well.
+ * The advisory queue is independent of the additional audit for formal submissions.
+ * The server authorizes all reads and writes against the signed-in owner.
  */
 
 interface ClusterReport {
@@ -226,50 +226,93 @@ function PanelCard({ report }: { report: PanelReport }) {
 
 export function AiSwarmConsole() {
   const { user } = useAuth();
+  if (!user?.isOwner || user.role !== "admin") return null;
+  return <OwnerConsole key={user.id} ownerId={user.id} />;
+}
+
+function OwnerConsole({ ownerId }: { ownerId: number }) {
+  const { lang } = useT();
+  const isAr = lang === "ar";
+  const operations = trpc.admin.operations.useQuery(undefined, { retry: false, staleTime: 30_000 });
+  return (
+    <div className="space-y-5" dir={isAr ? "rtl" : "ltr"}>
+      <div className="flex flex-wrap items-center gap-2">
+        <FlaskConical aria-hidden className="size-5 text-primary" />
+        <h2 className="text-xl font-semibold">{isAr ? "سرب الذكاء الاصطناعي" : "AI Swarm Review"}</h2>
+        <Badge variant="outline"><Lock aria-hidden /> {isAr ? "للمالك فقط" : "Owner only"}</Badge>
+      </div>
+      <AdvisoryQueue />
+      {operations.isError ? (
+        <ReadError retry={operations.refetch} />
+      ) : operations.isLoading ? (
+        <p role="status">{isAr ? "جارٍ التحقق من حالة التقديم الرسمي…" : "Checking formal intake…"}</p>
+      ) : operations.data?.scope.formalSubmission === true ? (
+        <FormalAudit ownerId={ownerId} />
+      ) : (
+        <p className="flex items-start gap-2 rounded-lg border p-4 text-sm text-muted-foreground">
+          <Lock className="mt-0.5 size-4 shrink-0" aria-hidden />
+          {isAr
+            ? "التقديم الرسمي للجنة وإعادة تدقيق الطلبات الرسمية مغلقان حتى توثيق صلاحية اللجنة."
+            : "Formal committee intake and additional audits of formal submissions are closed pending committee authorization."}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function FormalAudit({ ownerId }: { ownerId: number }) {
   const { lang } = useT();
   const isAr = lang === "ar";
   const [selectedAppId, setSelectedAppId] = useState<string>("");
-  const appId = selectedAppId ? Number(selectedAppId) : null;
-
   const utils = trpc.useUtils();
-  const { data: applications } = trpc.admin.allApplications.useQuery();
-  const { data: history, isLoading: historyLoading } = trpc.aiSwarm.byApplication.useQuery(
+  const applications = trpc.admin.allApplications.useQuery(undefined, { retry: false });
+  // Eligibility and consent are checked again against the immutable version.
+  const eligibleApps = useMemo(
+    () =>
+      (applications.data ?? []).filter(
+        a => a.submittedAt && a.applicantId !== ownerId && ["under_review", "pending_admin"].includes(a.status),
+      ),
+    [applications.data, ownerId],
+  );
+  const appId = eligibleApps.find(a => String(a.id) === selectedAppId)?.id ?? null;
+  const historyQuery = trpc.aiSwarm.byApplication.useQuery(
     { applicationId: appId! },
     {
       enabled: appId != null,
+      retry: false,
+      gcTime: 0,
       refetchInterval: query =>
-        (query.state.data ?? []).some(r => r.status === "running") ? 4000 : false,
+        query.state.status === "success" && (query.state.data ?? []).some(r => r.status === "running") ? 8000 : false,
     },
   );
+  const { data: history, isLoading: historyLoading } = historyQuery;
   const { data: budget } = trpc.application.aiBudget.useQuery();
   const anyRunning = (history ?? []).some(r => r.status === "running");
 
   useEffect(() => {
-    if (anyRunning) return;
+    if (!history?.length || anyRunning) return;
     void utils.admin.allApplications.invalidate();
-  }, [anyRunning, utils.admin.allApplications]);
+  }, [anyRunning, history, utils.admin.allApplications]);
 
   const runSwarm = trpc.aiSwarm.run.useMutation({
+    retry: false,
     onSuccess: () => {
       toast.success(
         isAr
           ? "بدأ الفحص الإضافي. ستظهر النتائج هنا عند اكتماله."
           : "Additional audit started. Results will appear here when ready.",
       );
-      if (appId != null) utils.aiSwarm.byApplication.invalidate({ applicationId: appId });
-      utils.application.aiBudget.invalidate();
     },
-    onError: (e) => toast.error(e.message),
+    onSettled: (_data, _error, input) => Promise.all([
+      utils.aiSwarm.byApplication.invalidate(input),
+      utils.application.aiBudget.invalidate(),
+    ]),
+    onError: () => toast.error(isAr
+      ? "تحقّق من أهلية الطلب وموافقة الباحث وسجل الفحص قبل المحاولة مجددًا."
+      : "Check eligibility, consent and audit history before retrying."),
   });
-
-  // Eligibility and consent are checked again against the immutable version.
-  const eligibleApps = useMemo(
-    () =>
-      (applications ?? []).filter(
-        a => a.submittedAt && a.applicantId !== user?.id && ["under_review", "pending_admin"].includes(a.status),
-      ),
-    [applications, user?.id],
-  );
+  const canRun = appId != null && historyQuery.isSuccess && !historyQuery.isFetching
+    && !runSwarm.isPending && !anyRunning;
 
   // Group history rows by runGroup so panel 1 + 2 of one invocation render together.
   const runs = useMemo(() => {
@@ -286,14 +329,14 @@ export function AiSwarmConsole() {
     }));
   }, [history]);
 
+  if (applications.isError) return <ReadError retry={applications.refetch} />;
   return (
     <div className="space-y-6">
       <Card className="border-dashed">
         <CardHeader>
           <CardTitle className="flex flex-wrap items-center gap-2">
-            <FlaskConical className="h-5 w-5" />
-            {isAr ? "سرب الذكاء الاصطناعي" : "AI Swarm Review"}
-            <Badge variant="outline" className="ms-2"><Lock className="h-3 w-3 me-1" /> {isAr ? "التدقيق الإضافي للمالك" : "Owner audit controls"}</Badge>
+            <Bot className="h-5 w-5" aria-hidden />
+            {isAr ? "تدقيق إضافي لطلب رسمي" : "Additional audit of a formal submission"}
           </CardTitle>
           <CardDescription>
             {isAr
@@ -303,9 +346,13 @@ export function AiSwarmConsole() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-            <Select value={selectedAppId} onValueChange={setSelectedAppId}>
+            <Select value={appId ? String(appId) : ""} onValueChange={setSelectedAppId} disabled={!eligibleApps.length || runSwarm.isPending}>
               <SelectTrigger className="sm:max-w-md">
-                <SelectValue placeholder={isAr ? "اختر طلباً للتدقيق…" : "Select an application to audit…"} />
+                <SelectValue placeholder={applications.isLoading
+                  ? (isAr ? "جارٍ تحميل الطلبات…" : "Loading applications…")
+                  : !eligibleApps.length
+                    ? (isAr ? "لا توجد طلبات رسمية تنتظر المراجعة" : "No formal applications awaiting review")
+                    : (isAr ? "اختر طلباً للتدقيق…" : "Select an application to audit…")} />
               </SelectTrigger>
               <SelectContent>
                 {eligibleApps.map(a => (
@@ -316,9 +363,9 @@ export function AiSwarmConsole() {
               </SelectContent>
             </Select>
 
-            <AlertDialog>
+            <AlertDialog key={appId}>
               <AlertDialogTrigger asChild>
-                <Button disabled={!appId || runSwarm.isPending || anyRunning}>
+                <Button disabled={!canRun}>
                   {runSwarm.isPending || anyRunning
                     ? <><Loader2 className="h-4 w-4 me-2 animate-spin" /> {isAr ? "السرب يتداول…" : "Swarm deliberating…"}</>
                     : <><Bot className="h-4 w-4 me-2" /> {isAr ? "تدقيق إضافي" : "Run additional audit"}</>}
@@ -340,7 +387,7 @@ export function AiSwarmConsole() {
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel>{isAr ? "إلغاء" : "Cancel"}</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => appId && runSwarm.mutate({ applicationId: appId })}>
+                  <AlertDialogAction disabled={!canRun} onClick={() => appId && runSwarm.mutate({ applicationId: appId })}>
                     {isAr ? "تشغيل" : "Run audit"}
                   </AlertDialogAction>
                 </AlertDialogFooter>
@@ -358,7 +405,7 @@ export function AiSwarmConsole() {
               <p className="text-sm font-medium">
                 {isAr ? "يجري التدقيق الإضافي…" : "Additional audit in progress…"}
               </p>
-              <Progress value={undefined as unknown as number} className="animate-pulse" />
+              <Progress aria-label={isAr ? "التدقيق الإضافي" : "Additional audit"} className="animate-pulse" />
               <p className="text-xs text-muted-foreground">
                 {isAr
                   ? "تُراجع ستة مجالات في كل مسار. لا تمثل النتائج أصواتًا بشرية."
@@ -374,7 +421,8 @@ export function AiSwarmConsole() {
           {historyLoading && (
             <p className="text-sm text-muted-foreground"><Loader2 className="me-2 inline h-4 w-4 animate-spin" />{isAr ? "جارٍ تحميل السجل…" : "Loading audit history…"}</p>
           )}
-          {!historyLoading && runs.length === 0 && !runSwarm.isPending && (
+          {historyQuery.isError && <ReadError retry={historyQuery.refetch} />}
+          {historyQuery.isSuccess && runs.length === 0 && !runSwarm.isPending && (
             <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">
               {isAr ? "لا توجد تدقيقات إضافية لهذا الطلب." : "No additional audits for this application."}
             </CardContent></Card>

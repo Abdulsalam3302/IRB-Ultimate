@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useRef, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
+import { TRPCClientError } from "@trpc/client";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../server/routers";
 import { useAuth } from "@/_core/hooks/useAuth";
@@ -11,6 +12,10 @@ import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
 import { Navbar } from "@/components/Navbar";
 import { ArrowLeft, Send, Loader2, FileText, Printer } from "lucide-react";
+import {
+  AdvisoryStatus,
+  AdvisorySubmission,
+} from "@/components/AdvisorySubmission";
 import { SubmissionQualityPanel } from "@/components/SubmissionQualityPanel";
 import { requirementPath } from "@shared/applicationRequirements";
 import { STAGE2_FIELDS } from "@shared/stage2Fields";
@@ -23,22 +28,38 @@ type Preparation = NonNullable<
   inferRouterOutputs<AppRouter>["application"]["getSubmissionReadiness"]["preparation"]
 >;
 
-// Only the receipt goes to the printer, even if the saved answers are expanded.
-function PreparationReceipt({
+type PrintTarget = "private-draft-receipt" | "private-advisory-receipt";
+
+// Keep protocol text, contact details and team feedback out of both printouts.
+function PrivateReceipt({
   receipt,
   isAr,
+  advisory = false,
+  print,
 }: {
   receipt: NonNullable<Preparation["receipt"]>;
   isAr: boolean;
+  advisory?: boolean;
+  print: (target: PrintTarget) => void;
 }) {
-  const content = (
+  const target = advisory
+    ? "private-advisory-receipt"
+    : "private-draft-receipt";
+  const heading = advisory
+    ? isAr
+      ? "إيصال طلب المراجعة الاستشارية"
+      : "Advisory submission receipt"
+    : isAr
+      ? "إيصال التسجيل الأولي للمسودة"
+      : "Draft pre-registration receipt";
+  const content = (screen: boolean) => (
     <>
-      <h2 className="font-semibold text-lg">
-        {isAr
-          ? "إيصال التسجيل الأولي للمسودة"
-          : "Draft pre-registration receipt"}
-      </h2>
-      <p dir="ltr" className="font-mono break-all">
+      <h2 className="font-semibold text-lg">{heading}</h2>
+      <p
+        id={screen && advisory ? "advisory-reference" : undefined}
+        dir="ltr"
+        className="font-mono break-all"
+      >
         {receipt.reference}
       </p>
       <p>
@@ -50,30 +71,46 @@ function PreparationReceipt({
         {isAr ? " بتوقيت الرياض" : " Riyadh time"}
       </p>
       <p className="font-medium">
-        {isAr
-          ? "يؤكد الإيصال تسجيل هذه النسخة فقط. لم يُقدَّم طلب للمراجعة الأخلاقية ولا يجيز هذا الإيصال بدء البحث."
-          : "This receipt records this draft version only. No ethics review was requested. It does not authorize research."}
+        {advisory
+          ? isAr
+            ? "هذا إيصال خاص باستلام هذه النسخة للاستشارة فقط. لا يُعدّ شهادة أو موافقة أخلاقية ولا يجيز بدء البحث."
+            : "This private receipt confirms delivery of this version for advice only. It grants no ethics approval, certificate or permission to start research."
+          : isAr
+            ? "يؤكد الإيصال تسجيل هذه النسخة فقط. لا يبدأ التسجيل الأولي مراجعة أخلاقية ولا يجيز بدء البحث."
+            : "This receipt records this draft version only. Pre-registration does not request ethics review or authorize research."}
       </p>
     </>
   );
   return (
     <section
       role="status"
+      id={advisory ? "advisory-receipt" : undefined}
       className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-4"
     >
-      {content}
-      <Button type="button" variant="outline" onClick={() => window.print()}>
+      {content(true)}
+      <Button
+        id={advisory ? "advisory-print" : "preparation-print"}
+        type="button"
+        variant="outline"
+        onClick={() => print(target)}
+      >
         <Printer aria-hidden className="me-2 h-4 w-4" />
-        {isAr ? "طباعة الإيصال" : "Print receipt"}
+        {advisory
+          ? isAr
+            ? "طباعة إيصال الاستشارة"
+            : "Print advisory receipt"
+          : isAr
+            ? "طباعة الإيصال"
+            : "Print receipt"}
       </Button>
       {createPortal(
         <article
-          id="private-draft-receipt"
+          id={target}
           dir={isAr ? "rtl" : "ltr"}
           className="hidden space-y-4"
         >
           <p dir="ltr">irb-sa.org</p>
-          {content}
+          {content(false)}
         </article>,
         document.body
       )}
@@ -91,13 +128,23 @@ export default function SubmitApplication() {
   const enabled = Boolean(user && Number.isSafeInteger(appId) && appId > 0);
   const appQuery = trpc.application.getById.useQuery(
     { id: appId },
-    { enabled }
+    { enabled, refetchOnMount: "always" }
   );
   const readinessQuery = trpc.application.getSubmissionReadiness.useQuery(
     { id: appId },
-    { enabled }
+    { enabled, refetchOnMount: "always" }
   );
   const submitApp = trpc.application.submit.useMutation();
+  const submitAdvisory = trpc.application.submitAdvisory.useMutation({
+    retry: false,
+  });
+  const [printTarget, setPrintTarget] = useState<PrintTarget>(
+    "private-draft-receipt"
+  );
+  const print = (target: PrintTarget) => {
+    flushSync(() => setPrintTarget(target));
+    window.print();
+  };
   const registerDraft = trpc.application.registerPreparation.useMutation();
   const [acknowledgement, setAcknowledgement] = useState<string | null>(null);
   const [aiConsent, setAiConsent] = useState<string | null>(null);
@@ -111,6 +158,24 @@ export default function SubmitApplication() {
     Boolean(preparation) ||
     import.meta.env.VITE_IRB_INTAKE_MODE === "preparation";
   const receipt = preparation?.receipt;
+  const advisoryEnabled = Boolean(
+    preparation && readiness?.advisoryEnabled === true
+  );
+  const request = advisoryEnabled ? readiness?.advisory : null;
+  const { refetch: checkStatus } = readinessQuery;
+  const { refetch: reloadAnswers } = appQuery;
+  const revision = preparation?.revision;
+  const refreshAdvisory = useCallback(async () => {
+    const next = await checkStatus();
+    // Another tab can supersede this version while we wait. Only fetch
+    // protocol answers again if the version actually changed.
+    if (next.data?.preparation?.revision !== revision) await reloadAnswers();
+  }, [checkStatus, reloadAnswers, revision]);
+  const printId =
+    request?.current &&
+    (!receipt?.current || printTarget === "private-advisory-receipt")
+      ? "private-advisory-receipt"
+      : "private-draft-receipt";
   const confirmationKey =
     preparation && `${user?.id}/${appId}/${preparation.revision}`;
   const acknowledged = Boolean(
@@ -120,7 +185,45 @@ export default function SubmitApplication() {
     appQuery.isFetching ||
     readinessQuery.isFetching ||
     submitApp.isPending ||
-    registerDraft.isPending;
+    registerDraft.isPending ||
+    submitAdvisory.isPending;
+  const sendAdvisory = async (allowAiScreening: boolean) => {
+    if (
+      !advisoryEnabled ||
+      !preparation?.eligible ||
+      request?.current ||
+      busy ||
+      submitting.current
+    )
+      return;
+    submitting.current = true;
+    try {
+      await submitAdvisory.mutateAsync({
+        id: appId,
+        revision: preparation.revision,
+        acknowledge: true,
+        allowAiScreening,
+      });
+      toast.success(
+        isAr ? "تم استلام طلبك الاستشاري." : "Advisory request received."
+      );
+    } catch (error) {
+      const code = error instanceof TRPCClientError ? error.data?.code : null;
+      toast.error(
+        code === "TOO_MANY_REQUESTS"
+          ? isAr
+            ? "بلغت الحد المسموح للطلبات الاستشارية. مسودتك محفوظة. حاول لاحقًا."
+            : "Advisory request limit reached. Your draft is saved. Try again later."
+          : isAr
+            ? "تعذّر تأكيد الطلب الاستشاري. راجع النسخة المحفوظة وحالة الطلب قبل إعادة المحاولة."
+            : "We could not confirm your request. Check the saved version and request status before retrying."
+      );
+    } finally {
+      await Promise.allSettled([appQuery.refetch(), readinessQuery.refetch()]);
+      submitting.current = false;
+      window.scrollTo(0, 0);
+    }
+  };
   const register = async () => {
     if (
       busy ||
@@ -159,7 +262,10 @@ export default function SubmitApplication() {
     if (isPreparation || submitting.current || !readiness?.canSubmit) return;
     submitting.current = true;
     try {
-      const response = await submitApp.mutateAsync({ id: appId, allowAiScreening: aiConsent === aiConsentKey });
+      const response = await submitApp.mutateAsync({
+        id: appId,
+        allowAiScreening: aiConsent === aiConsentKey,
+      });
       toast.success(
         response.assignedMembers > 0
           ? isAr
@@ -214,8 +320,8 @@ export default function SubmitApplication() {
     <div className="min-h-screen bg-background">
       {isPreparation && (
         <style>{`@media print {
-          body > :not(#private-draft-receipt) { display: none !important; }
-          #private-draft-receipt { display: block !important; color: black; }
+          body > :not(#${printId}) { display: none !important; }
+          #${printId} { display: block !important; color: black; }
         }`}</style>
       )}
       <Navbar />
@@ -237,8 +343,8 @@ export default function SubmitApplication() {
               </h1>
               <p>
                 {isAr
-                  ? "تحقق من تسجيل الدخول ثم أعد المحاولة. لم يُقدَّم أي طلب من هذه الصفحة."
-                  : "Check that you are signed in, then retry. This page has not submitted an application."}
+                  ? "تحقق من تسجيل الدخول ثم حدّث الحالة قبل تكرار أي طلب."
+                  : "Check that you are signed in and refresh the status before repeating any request."}
               </p>
               {enabled && (
                 <Button
@@ -257,13 +363,17 @@ export default function SubmitApplication() {
             <CardHeader>
               <CardTitle>
                 <h1 className="text-2xl">
-                  {isPreparation
+                  {advisoryEnabled
                     ? isAr
-                      ? "التسجيل الأولي للمسودة"
-                      : "Draft pre-registration"
-                    : isAr
-                      ? "تقديم الطلب للمراجعة البشرية"
-                      : "Submit for human review"}
+                      ? "المراجعة الاستشارية والإيصالات"
+                      : "Advisory review and receipts"
+                    : isPreparation
+                      ? isAr
+                        ? "التسجيل الأولي للمسودة"
+                        : "Draft pre-registration"
+                      : isAr
+                        ? "تقديم الطلب للمراجعة البشرية"
+                        : "Submit for human review"}
                 </h1>
               </CardTitle>
             </CardHeader>
@@ -299,9 +409,32 @@ export default function SubmitApplication() {
                 </div>
               ) : (
                 <>
+                  {request && (
+                    <div className="space-y-3">
+                      {request.current && (
+                        <PrivateReceipt
+                          receipt={request}
+                          isAr={isAr}
+                          advisory
+                          print={print}
+                        />
+                      )}
+                      <AdvisoryStatus
+                        key={request.reference}
+                        request={request}
+                        isAr={isAr}
+                        busy={busy}
+                        refresh={refreshAdvisory}
+                      />
+                    </div>
+                  )}
                   {receipt &&
                     (receipt.current ? (
-                      <PreparationReceipt receipt={receipt} isAr={isAr} />
+                      <PrivateReceipt
+                        receipt={receipt}
+                        isAr={isAr}
+                        print={print}
+                      />
                     ) : (
                       <div
                         role="status"
@@ -327,27 +460,31 @@ export default function SubmitApplication() {
                       id="submission-readiness"
                       className="font-semibold mb-2"
                     >
-                      {isPreparation
-                        ? readiness.missingFields.length
-                          ? isAr
-                            ? "أكمل هذه المتطلبات للتسجيل الأولي"
-                            : "Complete these items for pre-registration"
-                          : isAr
-                            ? "حالة المسودة"
-                            : "Draft status"
-                        : readiness.blockers.some(
-                              item => item.code === "DRAFT_ONLY"
-                            )
-                          ? isAr
-                            ? "إعداد المسودة"
-                            : "Draft preparation"
-                          : readiness.canSubmit
+                      {advisoryEnabled && readiness.missingFields.length
+                        ? isAr
+                          ? "أكمل هذه الحقول قبل طلب الاستشارة"
+                          : "Complete these items before requesting advice"
+                        : isPreparation
+                          ? readiness.missingFields.length
                             ? isAr
-                              ? "المعلومات والإقرارات المطلوبة مكتملة"
-                              : "Required information and declarations are complete"
+                              ? "أكمل هذه المتطلبات للتسجيل الأولي"
+                              : "Complete these items for pre-registration"
                             : isAr
-                              ? "أكمل المطلوب قبل التقديم"
-                              : "Complete these requirements before submitting"}
+                              ? "حالة المسودة"
+                              : "Draft status"
+                          : readiness.blockers.some(
+                                item => item.code === "DRAFT_ONLY"
+                              )
+                            ? isAr
+                              ? "إعداد المسودة"
+                              : "Draft preparation"
+                            : readiness.canSubmit
+                              ? isAr
+                                ? "المعلومات والإقرارات المطلوبة مكتملة"
+                                : "Required information and declarations are complete"
+                              : isAr
+                                ? "أكمل المطلوب قبل التقديم"
+                                : "Complete these requirements before submitting"}
                     </h2>
                     {readiness.missingFields.length > 0 && (
                       <ul className="space-y-2 list-disc ps-5">
@@ -378,17 +515,21 @@ export default function SubmitApplication() {
                       ))}
                     {isPreparation && !readiness.missingFields.length && (
                       <p className="text-sm mt-2">
-                        {receipt?.current
+                        {advisoryEnabled && preparation?.eligible
                           ? isAr
-                            ? "هذه النسخة مسجلة أوليًا. يتطلب تعديلها تأكيدًا جديدًا."
-                            : "This version is pre-registered. Changes require fresh confirmation."
-                          : preparation?.eligible
+                            ? "اكتملت الحقول المطلوبة. أي تعديل على المسودة يستلزم طلبًا جديدًا."
+                            : "All required fields are complete. If you edit the draft, submit a new request to have the changes checked."
+                          : receipt?.current
                             ? isAr
-                              ? "المعلومات والإقرارات المطلوبة مكتملة."
-                              : "Required information and declarations are complete."
-                            : isAr
-                              ? "التسجيل الأولي غير متاح لهذه المسودة حاليًا."
-                              : "Pre-registration is currently unavailable for this draft."}
+                              ? "هذه النسخة مسجلة أوليًا. يتطلب تعديلها تأكيدًا جديدًا."
+                              : "This version is pre-registered. Changes require fresh confirmation."
+                            : preparation?.eligible
+                              ? isAr
+                                ? "المعلومات والإقرارات المطلوبة مكتملة."
+                                : "Required information and declarations are complete."
+                              : isAr
+                                ? "التسجيل الأولي غير متاح لهذه المسودة حاليًا."
+                                : "Pre-registration is currently unavailable for this draft."}
                       </p>
                     )}
                     {!isPreparation &&
@@ -435,7 +576,18 @@ export default function SubmitApplication() {
                       ))}
                     </dl>
                   </details>
-                  {readiness.quality && (
+                  {advisoryEnabled &&
+                    preparation?.eligible &&
+                    !request?.current && (
+                      <AdvisorySubmission
+                        key={confirmationKey}
+                        isAr={isAr}
+                        busy={busy}
+                        pending={submitAdvisory.isPending}
+                        submit={sendAdvisory}
+                      />
+                    )}
+                  {readiness.quality && !request?.current && (
                     <SubmissionQualityPanel
                       quality={readiness.quality}
                       appId={appId}
@@ -467,18 +619,23 @@ export default function SubmitApplication() {
                   {isPreparation ? (
                     <section className="space-y-3 text-sm">
                       <h2 className="font-semibold text-base">
-                        {isAr
-                          ? "ماذا يعني التسجيل الأولي؟"
-                          : "What does pre-registration do?"}
+                        {advisoryEnabled
+                          ? isAr
+                            ? "خيار مستقل · إيصال تسجيل المسودة"
+                            : "Separate option · Draft receipt"
+                          : isAr
+                            ? "ماذا يعني التسجيل الأولي؟"
+                            : "What does pre-registration do?"}
                       </h2>
                       <p>
                         {isAr
-                          ? "تحصل على إيصال خاص لهذه النسخة وتبقى المسودة قابلة للتعديل. لا تبدأ المراجعة، ولا يُحجز لك دور أو أولوية. يلزم تقديم طلب منفصل عند فتح التقديم الرسمي."
-                          : "You get a private receipt for this version and can keep editing. No review begins and no place or priority is reserved. You must submit separately when formal intake opens."}
+                          ? "يسجّل الإيصال الخاص هذه النسخة مع تاريخها فقط دون طلب مراجعة أو حجز أولوية. يلزم تقديم طلب منفصل عند فتح التقديم الرسمي."
+                          : "A private, dated receipt records this version without requesting review or reserving priority. You must submit separately when formal intake opens."}
                       </p>
                       {preparation?.eligible && !receipt?.current && (
                         <label className="flex items-start gap-3 rounded-lg border p-4 cursor-pointer">
                           <input
+                            id="preparation-acknowledge"
                             className="mt-0.5 size-4 shrink-0 accent-primary"
                             type="checkbox"
                             disabled={busy}
@@ -509,16 +666,28 @@ export default function SubmitApplication() {
                           ? "يُضاف الطلب إلى قائمة انتظار المراجعة البشرية، ويُحال إلى مراجعين مؤهلين ومعيّنين بحسب توفرهم. قد تُطلب منك توضيحات أو تعديلات."
                           : "Your application enters the human review queue and is assigned to qualified, appointed reviewers as they become available. You may be asked for clarification or revisions."}
                       </p>
-                      <p>{isAr
-                        ? "يشمل كل طلب فحوصًا محلية تلقائية. تتخذ اللجنة المخولة القرار، ولا يجيز التقديم بدء البحث."
-                        : "Every submission receives automatic local checks. The authorized committee makes the decision. Submission does not authorize research to begin."}</p>
+                      <p>
+                        {isAr
+                          ? "يشمل كل طلب فحوصًا محلية تلقائية. تتخذ اللجنة المخولة القرار، ولا يجيز التقديم بدء البحث."
+                          : "Every submission receives automatic local checks. The authorized committee makes the decision. Submission does not authorize research to begin."}
+                      </p>
                       <label className="flex items-start gap-3 rounded-lg border p-4 cursor-pointer">
-                        <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary"
-                          disabled={busy} checked={aiConsent === aiConsentKey}
-                          onChange={event => setAiConsent(event.target.checked ? aiConsentKey : null)} />
-                        <span>{isAr
-                          ? "اختياري. أسمح بإرسال نص البروتوكول لهذه النسخة إلى خدمة MiniMax الخارجية للفحص الاستشاري وإعادة الفحص عند الحاجة. قد تتم المعالجة خارج المملكة. أؤكد أن النص خالٍ من البيانات السرية ومعرّفات المشاركين. لا تُرسل المرفقات. يمكنني التقديم دون هذا الخيار."
-                          : "Optional. I authorize external MiniMax screening and follow-up checks of this version’s protocol text. Processing may occur outside Saudi Arabia. I confirm the text contains no confidential information or participant identifiers. Attachments are excluded. I can submit without this option."}</span>
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 size-4 shrink-0 accent-primary"
+                          disabled={busy}
+                          checked={aiConsent === aiConsentKey}
+                          onChange={event =>
+                            setAiConsent(
+                              event.target.checked ? aiConsentKey : null
+                            )
+                          }
+                        />
+                        <span>
+                          {isAr
+                            ? "اختياري. أسمح بإرسال نص البروتوكول لهذه النسخة إلى خدمة MiniMax الخارجية للفحص الاستشاري وإعادة الفحص عند الحاجة. قد تتم المعالجة خارج المملكة. أؤكد أن النص خالٍ من البيانات السرية ومعرّفات المشاركين. لا تُرسل المرفقات. يمكنني التقديم دون هذا الخيار."
+                            : "Optional. I authorize external MiniMax screening and follow-up checks of this version’s protocol text. Processing may occur outside Saudi Arabia. I confirm the text contains no confidential information or participant identifiers. Attachments are excluded. I can submit without this option."}
+                        </span>
                       </label>
                       <p className="text-muted-foreground">
                         {isAr
@@ -528,9 +697,18 @@ export default function SubmitApplication() {
                     </section>
                   )}
                   <div className="flex flex-wrap gap-3 justify-between border-t pt-4">
+                    {request?.current && !receipt?.current && (
+                      <Button onClick={() => setLocation("/dashboard")}>
+                        {isAr ? "العودة إلى طلباتي" : "Back to my applications"}
+                      </Button>
+                    )}
                     <Button
                       variant="outline"
-                      disabled={submitApp.isPending || registerDraft.isPending}
+                      disabled={
+                        submitApp.isPending ||
+                        registerDraft.isPending ||
+                        submitAdvisory.isPending
+                      }
                       onClick={() => setLocation(`/apply/${appId}/stage2`)}
                     >
                       <ArrowLeft className="h-4 w-4 me-1" />
@@ -545,6 +723,8 @@ export default function SubmitApplication() {
                         </Button>
                       ) : (
                         <Button
+                          id="preparation-register"
+                          variant={advisoryEnabled ? "outline" : "default"}
                           onClick={() => void register()}
                           disabled={
                             !preparation?.eligible || !acknowledged || busy

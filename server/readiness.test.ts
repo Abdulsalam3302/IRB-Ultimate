@@ -45,6 +45,7 @@ describe("database readiness requires durable admission and identity state", () 
   );
 
   it.each([
+    "FROM advisory_submissions",
     "FROM request_limits",
     "FROM session_revocations",
     "FROM native_staff_totp",

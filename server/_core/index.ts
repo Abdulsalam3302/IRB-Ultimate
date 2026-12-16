@@ -1,5 +1,6 @@
 import "dotenv/config";
-import { draftOnly, operationalScope } from "../services/intake";
+import { startAdvisoryWorker } from "../services/advisory";
+import { advisoryEnabled, draftOnly, operationalScope } from "../services/intake";
 import { safeErrorCode, safeLogError } from "./safeLog";
 import { isDatabaseAvailabilityError } from "./dbAvailability";
 import express, { type Request, type Response, type NextFunction } from "express";
@@ -101,6 +102,7 @@ async function startServer() {
       while (await assignDirectoryNumbers() === 300) await new Promise(resolve => setTimeout(resolve, 50));
     })().catch(err => console.error("[directory] Account numbering incomplete",safeLogError(err)));
     stops.push(startEmailOutboxWorker(), startStorageDeletionWorker());
+    if (advisoryEnabled()) stops.push(startAdvisoryWorker());
     if (!draftOnly()) {
       stops.push(startSubmissionScreeningWorker(), startReviewSlaWorker());
       startCertificateBackupScheduler();

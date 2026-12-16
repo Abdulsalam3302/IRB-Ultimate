@@ -299,6 +299,10 @@ export function OperationsOverview({
                 {data.scope && (
                   <div className="space-y-1">
                     <p>
+                      {l("Advisory submissions", "الطلبات الاستشارية")} ·{" "}
+                      <strong>{data.scope.advisorySubmission ? l("Open", "متاح") : l("Closed", "مغلق")}</strong>
+                    </p>
+                    <p>
                       {l("Formal intake", "استقبال الطلبات الرسمية")} ·{" "}
                       <strong>
                         {data.scope.formalSubmission

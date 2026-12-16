@@ -49,9 +49,17 @@ const drafts = new Set([
 type Reader = Pick<DatabaseTransaction, "select">;
 type Receipt = { reference: string; createdAt: Date; current: boolean };
 
-function isDraft(app: Application) {
+export function isDraft(app: Application) {
   return (
-    drafts.has(app.status) &&
+    // A historical Stage 2 pass used "submitted" before the applicant
+    // actually sent anything. Only recognize untouched first-round drafts.
+    (drafts.has(app.status) ||
+      (app.status === "submitted" &&
+        app.submissionCount === 1 &&
+        !app.adminNotes &&
+        !app.rejectionReason &&
+        !app.retractionReason &&
+        !app.retractedByUserId)) &&
     !app.submittedAt &&
     !app.irbNumber &&
     !app.humanDecisionAt &&
@@ -66,7 +74,7 @@ function isDraft(app: Application) {
 // Bind the acknowledgement to protocol content, co-investigators and immutable
 // file records. Re-running advisory AI or re-saving identical text is harmless.
 // Never copy protocol, PI data, filenames or storage locations to the audit log.
-async function state(reader: Reader, app: Application) {
+export async function draftRevision(reader: Reader, app: Application) {
   const authorIds = await reader
     .select({ id: researchAuthors.id })
     .from(researchAuthors)
@@ -87,6 +95,11 @@ async function state(reader: Reader, app: Application) {
       JSON.stringify(["draft-v1", FIELDS.map(k => app[k]), authorIds, files])
     )
     .digest("hex");
+  return revision;
+}
+
+async function state(reader: Reader, app: Application) {
+  const revision = await draftRevision(reader, app);
   const rows = await reader
     .select({ details: auditLog.details, createdAt: auditLog.createdAt })
     .from(auditLog)

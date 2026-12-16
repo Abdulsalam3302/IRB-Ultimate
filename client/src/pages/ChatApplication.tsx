@@ -264,7 +264,7 @@ export default function ChatApplication() {
             {!editable ? (isAr ? "عرض حالة الطلب" : "View status")
               : nextField ? labelFor(nextField, isAr)
               : import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
-                ? isAr ? "التسجيل الأولي للمسودة" : "Draft pre-registration"
+                ? isAr ? "المراجعة والإيصالات" : "Review and receipts"
               : isAr ? "مراجعة الطلب قبل التقديم" : "Review before submitting"}
           </Button>
         </div>

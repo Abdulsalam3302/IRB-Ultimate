@@ -178,6 +178,12 @@ jobs:
           done
           pnpm db:migrate
 
+      - name: Verify formal decisions and documents with isolated synthetic accounts
+        env:
+          DATABASE_URL: mysql://root:rootpw@127.0.0.1:3306/irb_ci_test
+          IRB_VERIFY_FORMAL_WORKFLOW: "1"
+        run: pnpm exec vitest run server/formalWorkflow.integration.test.ts --maxWorkers=1
+
       - name: Build and boot isolated production-mode server
         env:
           DATABASE_URL: mysql://root:rootpw@127.0.0.1:3306/irb_ci_test?ssl=false

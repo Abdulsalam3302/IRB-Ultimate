@@ -15,8 +15,8 @@ export function PlatformNotice() {
         <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-forest-700" aria-hidden />
         <span>{mode === "preparation"
           ? lang === "ar"
-            ? "يتاح التسجيل الأولي للمسودات غير السرية فقط. التقديم الرسمي وإصدار الشهادات بانتظار اعتماد اللجنة. احذف بيانات المشاركين قبل رفع الملفات أو استخدام الذكاء الاصطناعي."
-            : "Pre-registration is open for non-confidential drafts only. Formal review and certificates await committee authorization. Remove participant details before uploads or AI assistance."
+            ? "يمكنك تقديم مسودة غير سرية للمراجعة الاستشارية. احذف بيانات المشاركين قبل الرفع. المراجعة الأخلاقية الرسمية وإصدار الشهادات بانتظار اعتماد اللجنة."
+            : "Advisory submissions are open for non-confidential drafts. Remove participant details before uploading. Formal ethics review and certificates await committee authorization."
           : mode === "draft"
           ? lang === "ar"
             ? "إعداد المسودات فقط. التقديم الرسمي وإصدار الشهادات غير متاحين بعد. استخدم أمثلة غير سرية واحذف بيانات الأشخاص قبل الرفع أو استخدام الذكاء الاصطناعي الخارجي."

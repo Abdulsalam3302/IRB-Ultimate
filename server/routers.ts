@@ -26,6 +26,8 @@ import { mailAdminRouter } from "./email/adminRouter";
 import { chatApplicationTurn } from "./services/chatApplication.service";
 import { applicantScreeningView, getSubmissionScreeningStatus, wakeSubmissionScreeningWorker } from "./services/submissionScreening";
 import { reassignExpiredReviews } from "./services/reviewSla";
+import { advisoryEnabled, draftOnly as intakeIsRestricted } from "./services/intake";
+import { advisoryQueue, advisoryStatus, submitAdvisory, respondAdvisory } from "./services/advisory";
 import { preparationStatus, registerPreparation } from "./services/preparation";
 import { getSubmissionReadiness } from "./services/submissionReadiness";
 import { IRB_REQUIREMENTS } from "./services/irb.validation";
@@ -735,8 +737,19 @@ const applicationRouter = router({
       const app = await db.getApplicationById(input.id);
       if (!app) throw new TRPCError({ code: "NOT_FOUND" });
       if (app.applicantId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
-      return { ...getSubmissionReadiness(app), preparation: await preparationStatus(app) };
+      const preparation = await preparationStatus(app);
+      return { ...getSubmissionReadiness(app), preparation, advisoryEnabled: advisoryEnabled(),
+        advisory: await advisoryStatus(app, preparation?.revision) };
     }),
+
+  submitAdvisory: protectedProcedure
+    .input(z.object({
+      id: z.number().int().positive(),
+      revision: z.string().regex(/^[a-f0-9]{64}$/),
+      acknowledge: z.literal(true),
+      allowAiScreening: z.boolean(),
+    }).strict())
+    .mutation(({ ctx, input }) => submitAdvisory(ctx.user.id, input)),
 
   registerPreparation: protectedProcedure
     .input(z.object({
@@ -1736,6 +1749,8 @@ const literatureRouter = router({
   searchByApplication: protectedProcedure
     .input(z.object({ applicationId: z.number().int().positive() }))
     .query(async ({ ctx, input }) => {
+      // The advisory permission covers the model only, never search providers.
+      if (intakeIsRestricted()) throw new TRPCError({ code: "FORBIDDEN" });
       const app = await db.getApplicationById(input.applicationId);
       if (!app) throw new TRPCError({ code: "NOT_FOUND" });
       await loadApplicationForViewer(ctx, input.applicationId);
@@ -1761,6 +1776,13 @@ const literatureRouter = router({
 // Their output cannot approve studies or replace a qualified human committee.
 
 const aiSwarmRouter = router({
+  advisoryQueue: ownerProcedure
+    .input(z.object({ before: z.number().int().positive().optional() }).strict())
+    .query(({ctx,input}) => advisoryQueue(ctx.user.id, input.before)),
+  respondAdvisory: ownerProcedure
+    .input(z.object({ id: z.number().int().positive(), feedback: z.string().trim().min(10).max(2000) }).strict())
+    .mutation(({ctx,input}) => respondAdvisory(ctx.user.id,input)),
+
   // The only non-owner-gated endpoint: lets the SPA decide whether to
   // render the owner console at all. Returns a bare boolean — leaks
   // nothing about the feature to non-owners beyond its existence in the

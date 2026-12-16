@@ -1,4 +1,4 @@
-import { draftOnly, operationalScope, preparationEnabled } from "../services/intake";
+import { advisoryEnabled, draftOnly, operationalScope, preparationEnabled } from "../services/intake";
 import { safeLogError } from "../_core/safeLog";
 import type { Express, Request, Response } from "express";
 import type { CreateExpressContextOptions } from "@trpc/server/adapters/express";
@@ -172,13 +172,16 @@ export function registerIrbAgentRoutes(app: Express) {
       ...IRB_REQUIREMENTS,
       ...operationalScope(),
       ...(draftOnly() ? {
-        launchStatus: preparationEnabled()
+        launchStatus: advisoryEnabled()
+          ? "Non-confidential advisory submissions are open in the browser. The applicant must confirm the exact version and choose whether to allow external AI checks. No formal ethics review or authorization."
+          : preparationEnabled()
           ? "Non-confidential drafts only. Confirm the private receipt on the website. No review, priority or ethics authorization."
           : "Draft editing only. Formal intake is closed.",
         requiredDocuments: [],
         conditionalDocuments: {survey_questionnaire: "questionnaire"},
         submissionSteps: ["stage1_classification", "stage2_protocol", "check_draft",
-          ...(preparationEnabled() ? ["optional_private_receipt_in_browser"] : [])],
+          ...(preparationEnabled() ? ["optional_private_receipt_in_browser"] : []),
+          ...(advisoryEnabled() ? ["applicant_confirmed_advisory_request_in_browser"] : [])],
       } : {}),
     });
   });

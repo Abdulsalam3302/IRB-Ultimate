@@ -4,7 +4,7 @@
 
 [Public site](https://irb-sa.org) · [Linux pilot and storage migration](infra/vps/README.md) · [Review guide, registration checklist and release steps](docs/release-2.7.0.md) · [Previous release](docs/release-2.6.md)
 
-IRB Saudi Arabia (repository: IRB Ultimate) is a bilingual Arabic/English research ethics workflow platform with public preparation and private versioned receipts in Saudi Arabia. The live preparation service excludes formal intake and issuance. It supports protocol drafting, advisory AI checks, qualified human committee review, decision records, and public verification of eligible decisions.
+IRB Saudi Arabia (repository: IRB Ultimate) is a bilingual Arabic/English research ethics workflow platform with non-confidential advisory submissions and private versioned receipts in Saudi Arabia. Each request runs local checks. An explicit opt-in enables two AI Swarm assessments for the submitted version. Detailed findings are visible only to the platform owner, who can share feedback privately. The live preparation service excludes formal intake and issuance. It supports protocol drafting, advisory AI checks, qualified human committee review, decision records, and public verification of eligible decisions.
 
 **The software does not confer IRB registration, government endorsement, institutional authority, or international recognition.** Approval and issuance remain disabled by default (`IRB_ISSUANCE_ENABLED=false`). A qualified, authorized human committee must make final decisions. Planned global expansion in 2027 requires validation for each jurisdiction and institution; recognition is not activated by the calendar.
 

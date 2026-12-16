@@ -4,6 +4,10 @@ export function preparationEnabled() {
   return process.env.IRB_INTAKE_MODE === "preparation";
 }
 
+export function advisoryEnabled() {
+  return preparationEnabled() && process.env.IRB_SYNTHETIC_PILOT !== "true";
+}
+
 export function draftOnly() {
   const mode = process.env.IRB_INTAKE_MODE;
   if (mode !== undefined) return mode !== "open";
@@ -29,6 +33,7 @@ export function operationalScope() {
       : draftOnly()
         ? "draft"
         : "open",
+    advisorySubmission: advisoryEnabled(),
     formalSubmission: !draftOnly(),
     certificateIssuance: issuanceEnabled(),
   };

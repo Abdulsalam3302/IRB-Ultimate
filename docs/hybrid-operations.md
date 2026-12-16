@@ -11,10 +11,27 @@ MiniMax remain external dependencies. Render is suspended.
 
 * Use non-confidential, de-identified drafts only. Set both IRB_INTAKE_MODE
   and VITE_IRB_INTAKE_MODE to `preparation`. A private PREP reference records
-  a draft version only. Editing the content invalidates the receipt. Keep certificate issuance and registry publication off. An advisory
+  a draft version only. A separate private ADVR reference records a request
+  for feedback on a complete version. Editing the draft invalidates both.
+  Prior drafts and receipts never initiate model processing. Keep certificate
+  issuance and registry publication off. An advisory
   result cannot authorize research. Require documented institutional authority,
   committee appointment, privacy and transfer review, tested recovery and
   capacity sign-off before considering a change.
+* After migration 0029, check the public health response for
+  `advisorySubmission=true`, `formalSubmission=false` and
+  `certificateIssuance=false`. Setting both intake modes to `draft`
+  pauses advisory intake and processing. Existing drafts remain saved.
+* In either application flow, complete both stages, open review options and
+  acknowledge the non-confidential scope. Local checks run for every request.
+  Separate opt-in permits two MiniMax assessments of the selected protocol
+  text. Exclude contacts, chat transcripts and files. Do not send draft
+  titles to literature providers. With no permission the request is local only.
+  Privacy blocks, unavailable results and interrupted work need owner attention.
+  Never retry a potentially billed panel blindly or interpret an outage as a
+  rejection. The owner can open AI Swarm Review and share private feedback
+  once per current version. The applicant receives an in-app notification.
+  The owner cannot review their own request.
 * The IRB account runs rootless Docker. Keep the public and pilot Compose
   projects, credentials, networks and volumes separate. The only public
   origin entry is the scoped TLS socket. Never publish a container port,

@@ -93,8 +93,8 @@ export function SwarmFindings({ swarm, isAr }: { swarm: SubmissionSwarm; isAr: b
       <h3 className="font-semibold">{isAr ? "الفحص الآلي لمجالات الأخلاقيات" : "Automatic ethics checks"}</h3>
       <p className="text-xs text-muted-foreground">
         {isAr
-          ? "قراءتان آليتان لنص البروتوكول. راجع المرفقات والأدلة الأصلية قبل تقديم توصيتك."
-          : "Two AI assessments of the protocol text. Check the original evidence and attachments before recommending a decision."}
+          ? "قراءتان آليتان لنص البروتوكول. راجع المرفقات والأدلة الأصلية قبل مشاركة الملاحظات."
+          : "Two AI assessments of the protocol text. Check the original evidence and attachments before sharing feedback."}
       </p>
       {swarmPasses.map(pass => swarm[pass] === "unavailable" && (
         <p key={pass} className="text-sm font-medium">

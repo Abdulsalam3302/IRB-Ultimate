@@ -10,7 +10,9 @@ describe("public IRB offer", () => {
     expect(offer.scope.en).toMatch(/private dated receipt.*does not submit.*reserve a place/);
     expect(offer.scope.ar).toMatch(/إيصال خاص مؤرّخ.*لا يرسل.*لا يحجز/);
     expect(getPlatformFaqs(offer.scope)[0]).toMatchObject({ aEn: offer.scope.en, aAr: offer.scope.ar });
-    expect(offer.steps[3][0]).toBe("Optional pre-registration");
+    expect(offer.steps[3][0]).toBe("Request advisory feedback");
+    expect(offer.scope.en).toContain("With your permission");
+    expect(offer.scope.ar).toContain("بموافقتك");
   });
 
   it.each([undefined, "draft", "invalid", "open"])("does not offer pre-registration in mode %s", mode => {

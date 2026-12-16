@@ -1020,8 +1020,8 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
             <p className="text-sm text-muted-foreground">
               {import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
                 ? isAr
-                  ? "تحقّق من اكتمال مسودتك واحصل على إيصال خاص اختياري. ستبقى المسودة قابلة للتعديل ولن تُرسل للمراجعة."
-                  : "Check for missing information and optionally get a private receipt. Your draft stays editable and will not be sent for review."
+                  ? "تحقّق من اكتمال مسودتك واستعرض خيارات المراجعة والإيصالات. ستبقى المسودة قابلة للتعديل ولن تُرسل تلقائيًا."
+                  : "Check for missing information and see your review and receipt options. Your draft stays editable. Nothing is sent automatically."
                 : isAr
                   ? "احفظ التفاصيل وانتقل للتحقق من جاهزية التقديم. سيُعرض ما ينقص قبل الإرسال النهائي إلى المراجعين البشريين."
                   : "Save your details and check submission readiness. You will see anything missing before the final submission to human reviewers."}
@@ -1051,7 +1051,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                   <ArrowRight className="h-4 w-4" />
                 )}
                 {import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
-                  ? isAr ? "متابعة إلى التسجيل الأولي" : "Continue to pre-registration"
+                  ? isAr ? "متابعة إلى خيارات المراجعة" : "Continue to review options"
                   : isAr ? "متابعة إلى التقديم" : "Continue to submission"}
               </Button>
             </div>

@@ -14,7 +14,7 @@ function isWriteConflict(error: unknown) {
   return false;
 }
 
-export async function runErasureTransaction<T>(transaction: () => Promise<T>): Promise<T> {
+export async function retryWriteConflict<T>(transaction: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await transaction();

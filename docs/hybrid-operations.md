@@ -1,0 +1,69 @@
+# Public IRB draft workspace
+
+As of 16 December 2026 the public domain uses the Vercel gateway in
+[infra/vps/gateway](../infra/vps/gateway/) and a TLS origin on the VPS.
+The application serves the frontend and API. TiDB holds the existing records.
+Supabase stores private files. The app scans uploads with two independently
+updated ClamAV containers. Native sign-in, Resend, Google Workspace and hosted
+MiniMax remain external dependencies. Render is suspended.
+
+## Boundaries
+
+* Use synthetic drafts only. Keep IRB_INTAKE_MODE and VITE_IRB_INTAKE_MODE at
+  draft. Keep certificate issuance and registry publication off. An advisory
+  result cannot authorize research. Require documented institutional authority,
+  committee appointment, privacy and transfer review, tested recovery and
+  capacity sign-off before considering a change.
+* The IRB account runs rootless Docker. Keep the public and pilot Compose
+  projects, credentials, networks and volumes separate. The only public
+  origin entry is the scoped TLS socket. Never publish a container port,
+  join a shared Docker network, install a host-wide proxy or prune the host.
+  Root, kernel, network and power failures remain common across this machine.
+* Keep Resend's signed endpoint at
+  `https://irb-sa.org/api/email/webhook/resend`. Key access is for sending
+  from this domain. The receiver verifies raw bytes and checks the configured
+  sender before persisting event IDs. Separate provider teams are preferable
+  before sensitive use. Filtering at a receiver cannot prevent a provider
+  from dispatching webhooks to another endpoint on the same account.
+* Never include protocol text or decisions in service checks. Do not
+  substitute a personal token for an approved production AI agreement.
+
+## Release and monitoring
+
+1. Check the release commit, CI, dependency audit, current encrypted backup
+   and a restore in an isolated test database. Review schema compatibility
+   with both versions. Keep the previous image and edge deployment available.
+2. Use a tracked source archive and only public build variables. Mount the
+   runtime file read-only for the unprivileged app. Deploy
+   [hybrid.yaml](../infra/vps/hybrid.yaml) as project `irb-live` through the
+   IRB account's rootless socket. Pin RELEASE to the full tested commit.
+   The public gateway is built from its small directory alone. Only that
+   deployment receives the private IRB_ORIGIN and IRB_EDGE_TOKEN.
+3. Keep repository variable IRB_DEPLOY_TARGET set to `vps`. CI verifies
+   main. The previous Render release workflow is disabled for this target.
+   VPS releases are operator controlled. Deploying the repository root to
+   the public Vercel project would replace the gateway.
+4. Install the two irb-live-check user units from infra/vps plus live-check.sh
+   under the IRB account. Check `systemctl --user status irb-live-check.timer`
+   and the last service result. Every five minutes verify the rootless
+   engine, service health, network boundaries, private mount capacity,
+   credentials and socket modes, TLS, release, database and uploads.
+   GitHub's Runtime readiness monitor independently checks the public route.
+5. Confirm the apex, www redirect, static resources, API, draft-only gate,
+   synthetic sign-in, reset, AI, private uploads and signed mail events.
+   Erase test accounts and check storage deletion completion. During mail
+   incidents replay only matching signed events, never the application mail.
+6. Check daily encrypted backups independently. The operator Mac must be
+   available and logged in. The current bounded copy stops on pending
+   deletion, unexpected storage, more than 1,000 files or over 1 GiB.
+   Inspect last success and test restoration. Arrange separately controlled,
+   always-on backup storage and independent key recovery before real intake.
+
+## Rollback
+
+Use the last verified draft-mode VPS image on the same compatible schema
+and restore its RELEASE setting. Recheck public and private readiness. Roll
+the gateway back only to a compatible gateway build. Keep signed callbacks
+on the canonical domain. The former Render deployment predates the intake
+guard. Do not reactivate it as a shortcut. Never roll back live tables over
+new writes or use the synthetic pilot as a production database.

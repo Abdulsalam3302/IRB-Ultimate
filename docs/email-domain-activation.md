@@ -1,5 +1,7 @@
 # irb-sa.org and committee@irb-sa.org activation
 
+**Public deployment, December 2026.** Follow the [hybrid operations guide](hybrid-operations.md) for the active VPS and Vercel route. Render instructions describe the previous deployment.
+
 Verified on **2026-10-18 (Asia/Riyadh)**: the public website, automated Resend delivery, and the existing Google Workspace committee mailbox are operational. These are separate observations; the table below records the actual evidence rather than treating configuration as delivery proof.
 
 | Path | Observed result |
@@ -15,7 +17,7 @@ These checks do not certify every user email event or an official committee deci
 
 ## Current routing plan
 
-- Website: existing Vercel project `irb-saudi-arabia`, with `irb-sa.org` serving as the canonical public origin. The API is proxied to the existing Render service.
+- Website: existing Vercel project `irb-saudi-arabia`, with `irb-sa.org` serving as the canonical public origin. The public gateway forwards requests to the isolated VPS origin.
 - Existing mailbox: `committee@irb-sa.org` is a working Google Workspace Gmail inbox. Public DNS retains MX `1 smtp.google.com.`. Preserve the receiving setup. The authenticated registrar overview now shows an active domain and no outstanding contact-verification or terms blocker; future renewal still depends on the Google Workspace account remaining funded and accessible.
 - Gmail branding: the existing bilingual `IRB Saudi Arabia` signature and logo remain the default for new messages and replies/forwards. On 2026-10-18 the legacy Vercel portal and logo links were changed to `https://irb-sa.org/` and `https://irb-sa.org/email-logo.png`. The canonical logo returned HTTP 200 with PNG content. No message was sent by this settings change.
 - Optional future receiving alternative: Cloudflare Email Routing can forward mail to a separately confirmed Gmail inbox if the owner later chooses to replace Google Workspace. That would be a mailbox migration, not a prerequisite for this existing account. Do not overwrite the current Google MX records or add catch-all routing without that decision.

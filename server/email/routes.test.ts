@@ -31,6 +31,7 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("MAIL_PROVIDER", "resend");
+  vi.stubEnv("MAIL_FROM", "committee@irb.example.test");
   vi.stubEnv("MAIL_ENCRYPTION_KEY", "78".repeat(32));
   vi.stubEnv("RESEND_API_KEY", "synthetic");
   vi.stubEnv("RESEND_WEBHOOK_SECRET", secret);
@@ -43,13 +44,18 @@ afterAll(async () => {
   await new Promise<void>(r => server.close(() => r()));
 });
 async function webhook(
-  options: { tamper?: boolean; stale?: boolean; unsigned?: boolean } = {}
+  options: { tamper?: boolean; stale?: boolean; unsigned?: boolean; from?: string | null } = {}
 ) {
   const id = "msg_synthetic",
     timestamp = new Date(Date.now() - (options.stale ? 3600000 : 0)),
     body = JSON.stringify({
       type: "email.delivered",
-      data: { email_id: "synthetic-email-id" },
+      data: {
+        email_id: "synthetic-email-id",
+        from: options.from === undefined
+          ? "IRB Saudi Arabia <committee@irb.example.test>"
+          : options.from,
+      },
     });
   const signature = new Webhook(secret).sign(id, timestamp, body);
   return fetch(`${base}/api/email/webhook/resend`, {
@@ -68,6 +74,17 @@ async function webhook(
   });
 }
 describe("signed email callbacks and deliberate unsubscribe", () => {
+  it("accepts the configured bare sender", async () => {
+    expect((await webhook({ from: "committee@irb.example.test" })).status).toBe(200);
+    expect(store.event).toHaveBeenCalledTimes(1);
+  });
+  it.each([null, "", "other@irb.example.test", "committee@irb.example.test.invalid",
+    "committee@irb.example.test <other@example.test>"])(
+    "ignores a signed event for a missing or unrelated sender %s", async from => {
+      expect((await webhook({ from })).status).toBe(200);
+      expect(store.event).not.toHaveBeenCalled();
+    }
+  );
   it("accepts authentic raw bytes and persists only bounded event identity", async () => {
     expect((await webhook()).status).toBe(200);
     expect(store.event).toHaveBeenCalledExactlyOnceWith(

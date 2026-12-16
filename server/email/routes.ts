@@ -46,6 +46,18 @@ export function registerEmailRoutes(app: Express) {
           typeof event.data?.email_id !== "string"
         )
           throw new Error("Invalid event");
+        // A Resend team can handle several sender domains. Acknowledge
+        // unrelated events without keeping even their delivery identifiers.
+        // Match only the two sender formats we actually use.
+        const sender = event.data.from;
+        if (
+          typeof sender !== "string" ||
+          (sender.toLowerCase() !== config.from &&
+            sender.toLowerCase() !== `irb saudi arabia <${config.from}>`)
+        ) {
+          res.json({ received: true });
+          return;
+        }
       } catch {
         res.status(400).json({ error: "Invalid email callback" });
         return;

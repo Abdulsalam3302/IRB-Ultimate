@@ -1,5 +1,7 @@
 # Operations runbook
 
+**Public deployment, December 2026.** Follow the [hybrid operations guide](hybrid-operations.md) for the active VPS and Vercel route. Render instructions describe the previous deployment.
+
 Use this runbook with the environment's authorized operator, privacy lead and committee lead. Store credentials in a secret manager, keep research data out of tickets/logs, and record actions with time, environment and source/build identity. The procedures below are acceptance criteria, not evidence that they have already run on production.
 
 ## Release acceptance

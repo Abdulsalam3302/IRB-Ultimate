@@ -1,0 +1,9 @@
+[Unit]
+Description=Check private IRB production network, release and readiness
+After=irb-engine.service
+[Service]
+Type=oneshot
+TimeoutStartSec=100
+ExecStart=/usr/bin/bash %h/hybrid/infra/live-check.sh
+NoNewPrivileges=yes
+UMask=0077

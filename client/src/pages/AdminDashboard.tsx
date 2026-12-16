@@ -850,7 +850,7 @@ function SupportTicketsTab() {
                     <div className="text-sm text-muted-foreground">
                       <bdi>{ticket.name}</bdi> · <bdi className="break-all">{ticket.email}</bdi> · {ticket.category}
                       {isInstitutionTicket(ticket) && (
-                        <a href={`mailto:${encodeURIComponent(ticket.email).replace("%40", "@")}?subject=Digital%20IRB%20DIRB-${ticket.id}`} className="ms-2 underline">
+                        <a href={`mailto:${encodeURIComponent(ticket.email).replaceAll("%40", "@")}?subject=Digital%20IRB%20DIRB-${ticket.id}`} className="ms-2 underline">
                           {isAr ? "فتح مسودة رد" : "Draft a reply"}
                         </a>
                       )}

@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { randomBytes } from "node:crypto";
 import { inArray } from "drizzle-orm";
 import * as db from "./db";
+import { formalSubmissionRevision } from "./services/submissionRevision";
 import { appRouter } from "./routers";
 import { normalizeStorageKey } from "./storage";
 import { listMissingRequirements, STAGE2_FIELDS } from "./services/irb.validation";
@@ -20,6 +21,10 @@ let applicant: schema.User;
 let outsider: schema.User;
 let humans: schema.User[];
 const originalIssuance = process.env.IRB_ISSUANCE_ENABLED;
+
+async function permission(app:schema.Application) {
+  return {id:app.id, allowAiScreening:true as const, revision:await formalSubmissionRevision((await db.getDb())!,app)};
+}
 
 function caller(user: schema.User | null) {
   return appRouter.createCaller({ user, req: { protocol: "http", headers: {} }, res: {} } as TrpcContext);
@@ -92,7 +97,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
       expect(first.reference).toMatch(/^PREP\.[A-F0-9]{24}$/);
       expect((await read()).preparation?.receipt).toEqual(first);
       expect((await db.getAuditLogByApplication(app.id)).filter(row => row.action==="draft_pre_registered")).toHaveLength(1);
-      await expect(api.submit({id:app.id})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+      await expect(api.submit(await permission(app))).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
       expect((await db.getReviewsByApplication(app.id))).toHaveLength(0);
       expect((await db.getApplicationById(app.id))).toMatchObject({submittedAt:null, irbNumber:null, declarationCompletedAt:null, humanDecisionAt:null});
       await db.updateEditableApplication(app.id, applicant.id, {methodology:""});
@@ -106,7 +111,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
       process.env.IRB_INTAKE_MODE = "open";
       await expect(api.registerPreparation(next)).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
       expect((await read()).missingFields.map(f=>f.field)).toContain("declaration_nbce_certification");
-      await expect(api.submit({id:app.id})).rejects.toMatchObject({code:"BAD_REQUEST"});
+      await expect(api.submit(await permission(app))).rejects.toMatchObject({code:"BAD_REQUEST"});
     } finally {
       if (saved === undefined) delete process.env.IRB_INTAKE_MODE;
       else process.env.IRB_INTAKE_MODE = saved;
@@ -116,19 +121,20 @@ run("transactional workflow authority and privacy (isolated local database)", ()
   it("rejects incomplete declarations even when completion timestamp and pass flags are set", async () => {
     const app = await application({ declarationHonesty: false });
     expect(listMissingRequirements(app)).toContain("declaration_honesty");
-    await expect(db.submitApplicationForReview(app.id, applicant.id)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(db.submitApplicationForReview(app.id, applicant.id, await permission(app))).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(await db.getReviewsByApplication(app.id)).toHaveLength(0);
   });
 
   it("does not accept unresolved AI template markers as application facts", async () => {
     const app = await application({ methodology: "[NEEDS APPLICANT: provide actual study methods]" });
     expect(listMissingRequirements(app)).toContain("methodology");
-    await expect(db.submitApplicationForReview(app.id, applicant.id)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(db.submitApplicationForReview(app.id, applicant.id, await permission(app))).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
   it("commits one submission, one snapshot, and five assignments under concurrent requests", async () => {
     const app = await application();
-    const results = await Promise.allSettled(Array.from({ length: 8 }, () => db.submitApplicationForReview(app.id, applicant.id)));
+    const confirmation = await permission(app);
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () => db.submitApplicationForReview(app.id, applicant.id, confirmation)));
     expect(results.filter(r => r.status === "fulfilled")).toHaveLength(8);
     expect(results.filter(r => r.status === "fulfilled" && r.value.alreadySubmitted)).toHaveLength(7);
     expect(await db.getReviewsByApplication(app.id)).toHaveLength(5);
@@ -145,7 +151,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
       expect(await caller(applicant).application.getSubmissionReadiness({id: app.id})).toMatchObject({
         canSubmit: false, blockers: [{code: "DRAFT_ONLY"}],
       });
-      await expect(caller(applicant).application.submit({id: app.id})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+      await expect(caller(applicant).application.submit(await permission(app))).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
       expect((await db.getApplicationById(app.id))?.submittedAt).toBeNull();
     } finally {
       if (saved === undefined) delete process.env.IRB_INTAKE_MODE;
@@ -153,19 +159,35 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     }
   });
 
+  it("rejects absent, stale or coerced screening consent without creating a submission", async () => {
+    const app = await application({status:"stage2_pending"});
+    const api = caller(applicant).application;
+    const input = await permission(app);
+    for (const allowAiScreening of [false, undefined, "true", null]) {
+      await expect(api.submit({...input,allowAiScreening} as never)).rejects.toMatchObject({code:"BAD_REQUEST"});
+    }
+    await expect(db.submitApplicationForReview(app.id, applicant.id, {...input,allowAiScreening:false as true})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+    await db.updateEditableApplication(app.id, applicant.id, {methodology:"new synthetic methodology"});
+    await expect(api.submit(input)).rejects.toMatchObject({code:"CONFLICT"});
+    expect(await db.getApplicationVersions(app.id)).toHaveLength(0);
+    expect(await db.getReviewsByApplication(app.id)).toHaveLength(0);
+    expect((await db.getApplicationById(app.id))?.submittedAt).toBeNull();
+  });
+
   it("accepts a complete short-answer protocol without a numeric AI gate and assigns by category", async () => {
     const app = await application({ status: "stage2_pending", irbCategory: "expedited", sampleSize: "50", stage1Passed: false, stage2Passed: false, stage1AiScore: null, stage2AiScore: null });
     const readiness = await caller(applicant).application.getSubmissionReadiness({ id: app.id });
     expect(readiness).toMatchObject({ canSubmit: true, missingFields: [], ai: { stage1: "not_reviewed", stage2: "not_reviewed" } });
     await expect(caller(outsider).application.getSubmissionReadiness({ id: app.id })).rejects.toMatchObject({ code: "FORBIDDEN" });
-    const result = await caller(applicant).application.submit({ id: app.id });
+    expect(readiness.submissionRevision).toMatch(/^[a-f0-9]{64}$/);
+    const result = await caller(applicant).application.submit({id:app.id,allowAiScreening:true,revision:readiness.submissionRevision!});
     expect(result).toMatchObject({ success: true, assignedMembers: 1, reviewStatus: "queued" });
     expect((await db.getApplicationById(app.id))?.humanDecisionAt).toBeNull();
     // Screening is a confidential reviewer aid; the applicant receives progress only.
     const view = await caller(applicant).application.getById({ id: app.id });
     expect(view.screening).toEqual({ status: "pending", audience: "applicant" });
     const [job] = await (await db.getDb())!.select().from(applicationScreeningJobs).where(inArray(applicationScreeningJobs.applicationId, [app.id]));
-    expect(JSON.parse(job.snapshotJson).allowAiScreening).toBe(false);
+    expect(JSON.parse(job.snapshotJson).allowAiScreening).toBe(true);
     expect((await caller(humans[0]).application.getById({id:app.id})).screening).toEqual(view.screening);
     expect(readiness.quality).toMatchObject({ score: expect.any(Number), items: expect.any(Array) });
   });
@@ -175,7 +197,8 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     const protocol = Object.fromEntries(STAGE2_FIELDS.map(field => [field, app[field] || ""])) as Record<(typeof STAGE2_FIELDS)[number], string>;
     await caller(applicant).application.saveStage2({ id: app.id, ...protocol, methodology: "Verified revised synthetic methods" });
     expect(await db.getApplicationById(app.id)).toMatchObject({ status: "stage2_pending", submittedAt: null, methodology: "Verified revised synthetic methods" });
-    const results = await Promise.all([caller(applicant).application.submit({ id: app.id }), caller(applicant).application.submit({ id: app.id })]);
+    const confirmation = await permission((await db.getApplicationById(app.id))!);
+    const results = await Promise.all([caller(applicant).application.submit(confirmation), caller(applicant).application.submit(confirmation)]);
     expect(results.filter(result => result.alreadySubmitted)).toHaveLength(1);
     expect(await db.getApplicationVersions(app.id)).toHaveLength(1);
     expect((await db.getApplicationById(app.id))?.submissionCount).toBe(1);
@@ -191,7 +214,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     await expect(db.addResearchAuthor({ applicationId: app.id, name: "Synthetic late author", email: "late@example.test" })).rejects.toMatchObject({ code: "CONFLICT" });
     await expect(db.removeAuthor(1, app.id)).rejects.toMatchObject({ code: "CONFLICT" });
     await expect(db.addFileUpload({ applicationId: app.id, userId: applicant.id, fileName: "synthetic.pdf", fileKey: `${applicant.id}/legacy-submitted.pdf`, fileUrl: "", fileSize: 4 })).rejects.toMatchObject({ code: "CONFLICT" });
-    await expect(caller(applicant).application.submit({ id: app.id })).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(caller(applicant).application.submit(await permission(app))).rejects.toMatchObject({ code: "CONFLICT" });
     expect(await db.getApplicationById(app.id)).toEqual(app); expect(await db.getApplicationVersions(app.id)).toHaveLength(0);
   });
 
@@ -200,7 +223,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     const app = await application({ ...protocol, status: "stage2_pending", irbCategory: "expedited", stage1Passed: false, stage2Passed: false, stage1AiScore: null, stage2AiScore: null });
     expect(Buffer.byteLength(JSON.stringify(protocol))).toBeGreaterThan(65_535);
     expect(await caller(applicant).application.getSubmissionReadiness({ id: app.id })).toMatchObject({ canSubmit: true, missingFields: [] });
-    expect(await caller(applicant).application.submit({ id: app.id })).toMatchObject({ success: true, reviewStatus: "queued" });
+    expect(await caller(applicant).application.submit(await permission(app))).toMatchObject({ success: true, reviewStatus: "queued" });
     const [version] = await db.getApplicationVersions(app.id);
     const [job] = await (await db.getDb())!.select().from(applicationScreeningJobs).where(inArray(applicationScreeningJobs.applicationId, [app.id]));
     expect(JSON.parse(version.snapshot)).toMatchObject(protocol);
@@ -221,7 +244,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     const erased = await user("erased-submitter");
     const app = await application({ applicantId: erased.id, status: "resubmission_required", submittedAt: new Date() });
     await db.eraseUserAccount(erased.id);
-    await expect(caller(erased).application.submit({ id: app.id })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(caller(erased).application.submit(await permission(app))).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     expect(await db.getApplicationVersions(app.id)).toHaveLength(0);
     expect(await db.getReviewsByApplication(app.id)).toHaveLength(0);
     expect(await (await db.getDb())!.select().from(applicationScreeningJobs).where(inArray(applicationScreeningJobs.applicationId, [app.id]))).toHaveLength(0);
@@ -240,7 +263,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
 
   it("records one vote under concurrent retries and never reopens a terminal application", async () => {
     const app = await application();
-    await db.submitApplicationForReview(app.id, applicant.id);
+    await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
     const [review] = await db.getReviewsByApplication(app.id);
     const member = (await db.getAllCommitteeMembers()).find(m => m.id === review.committeeMemberId)!;
     const input = { reviewId: review.id, userId: member.userId, decision: "approved" as const };
@@ -255,7 +278,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
 
   it("requires institutional activation and human quorum, then commits approval once", async () => {
     const app = await application();
-    await db.submitApplicationForReview(app.id, applicant.id);
+    await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
     const decide = () => db.finalizeApplicationDecision({ applicationId: app.id, actorUserId: humans[0].id, decision: "approved", notes: "Synthetic human committee decision", minutesReference:"Test-1",round:1,independent:true,assessedCategory:"full_board" });
     delete process.env.IRB_ISSUANCE_ENABLED;
     await expect(decide()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
@@ -273,7 +296,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
   it("blocks a shortcut rejection, stale decision and reused votes on a revised protocol", async () => {
     process.env.IRB_ISSUANCE_ENABLED = "true";
     const app = await application();
-    await db.submitApplicationForReview(app.id, applicant.id);
+    await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
     const reviews = await db.getReviewsByApplication(app.id);
     const members = await db.getAllCommitteeMembers();
     const vote = (i: number) => db.recordHumanReview({
@@ -291,7 +314,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     await expect(db.finalizeApplicationDecision({...input, assessedCategory:"expedited"})).rejects.toMatchObject({code:"CONFLICT"});
     await expect(db.finalizeApplicationDecision(input)).resolves.toMatchObject({status:"rejected"});
     await caller(humans[0]).admin.allowResubmission({applicationId:app.id});
-    await db.submitApplicationForReview(app.id,applicant.id);
+    await db.submitApplicationForReview(app.id,applicant.id, await permission((await db.getApplicationById(app.id))!));
     expect(await db.getApplicationById(app.id)).toMatchObject({submissionCount:2,humanDecisionAt:null,humanDecisionByUserId:null,rejectionReason:null});
     await expect(db.finalizeApplicationDecision({...input,round:2})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
   });

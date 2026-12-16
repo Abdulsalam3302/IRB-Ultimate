@@ -1,3 +1,5 @@
+import { formalSubmissionRevision } from "./services/submissionRevision";
+import type { ScreeningConsent } from "../shared/submissionConsent";
 import { retryWriteConflict } from "./services/retryWriteConflict";
 import { draftOnly, issuanceEnabled } from "./services/intake";
 import { appeals, directory } from "../drizzle/governanceSchema";
@@ -593,7 +595,7 @@ export async function updateEditableApplication(
 }
 
 /** One durable submission claim, assignments, counters, audit and snapshot. */
-export async function submitApplicationForReview(applicationId: number, applicantId: number, allowAiScreening = false) {
+export async function submitApplicationForReview(applicationId: number, applicantId: number, consent: ScreeningConsent) {
   if (draftOnly()) throw new TRPCError({
     code: "PRECONDITION_FAILED", message: "Formal submission is paused. Your draft remains available.",
   });
@@ -614,6 +616,12 @@ export async function submitApplicationForReview(applicationId: number, applican
     if (!canEditApplication(app)) throw new TRPCError({ code: "CONFLICT", message: "This application cannot be submitted in its current state." });
     const missing = listMissingRequirements(app);
     if (missing.length) throw new TRPCError({ code: "BAD_REQUEST", message: `Complete the application before submission: ${missing.join(", ")}` });
+    if (consent?.allowAiScreening !== true) throw new TRPCError({
+      code: "PRECONDITION_FAILED", message: "Confirm AI screening for this version before submitting.",
+    });
+    if (consent.revision !== await formalSubmissionRevision(tx, app)) throw new TRPCError({
+      code: "CONFLICT", message: "The application changed. Review the new version and confirm screening again.",
+    });
     const rows = await tx.select({ member: committeeMembers }).from(committeeMembers)
       .innerJoin(users, eq(users.id, committeeMembers.userId))
       .where(and(eq(committeeMembers.isActive, true), sql`${committeeMembers.appointedAt} IS NOT NULL`, sql`CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10`, ne(committeeMembers.userId, applicantId), sql`COALESCE(${users.loginMethod}, '') NOT IN ('digital_reviewer', 'deleted')`, sql`${users.openId} NOT LIKE 'digital-reviewer:%'`))
@@ -634,9 +642,9 @@ export async function submitApplicationForReview(applicationId: number, applican
     const snapshot = Object.fromEntries([...GATEWAY_FIELDS, ...STAGE2_FIELDS].map(k => [k, app[k]]));
     await tx.insert(applicationVersions).values({ applicationId, version: Number(version.max) + 1, snapshot: JSON.stringify(snapshot), status: nextStatus, stage1AiScore: app.stage1AiScore, stage2AiScore: app.stage2AiScore });
     await tx.insert(applicationScreeningJobs).values({ applicationId, applicantId, applicationVersion: Number(version.max) + 1,
-      snapshotJson: JSON.stringify({ ...app, allowAiScreening: allowAiScreening === true, status: nextStatus, submittedAt: now.toISOString(), humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null,
+      snapshotJson: JSON.stringify({ ...app, allowAiScreening: consent.allowAiScreening, status: nextStatus, submittedAt: now.toISOString(), humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null,
         submissionCount: app.submittedAt ? app.submissionCount + 1 : app.submissionCount }) });
-    await tx.insert(auditLog).values({ applicationId, userId: applicantId, actorRole: auditActorRole(applicantId), action: "application_submitted", details: `Submission v${Number(version.max) + 1}. MiniMax advisory screening ${allowAiScreening === true ? "authorized" : "not authorized"}. Assigned to ${selected.length} human committee members. Qualified human decision required.` });
+    await tx.insert(auditLog).values({ applicationId, userId: applicantId, actorRole: auditActorRole(applicantId), action: "application_submitted", details: `Submission v${Number(version.max) + 1}. MiniMax screening authorized for this version. Assigned to ${selected.length} human committee members. Qualified human decision required.` });
     return { app, selected, nextStatus, activeMemberCount: rows.length, alreadySubmitted: false };
   });
 }
@@ -1305,41 +1313,6 @@ export async function getUserCount() {
   return result[0]?.cnt ?? 0;
 }
 
-// ─── Public Statistics helpers ───────────────────────────────────────────
-
-export async function getPublicStats() {
-  const db = await getDb();
-  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Statistics are temporarily unavailable." });
-  
-  const [summary] = await db.select({
-    approved: sql<number>`COUNT(CASE WHEN ${reportedDecisions.approved} THEN 1 END)`.mapWith(Number),
-    total: count(),
-    hours: sql<number | null>`AVG(CASE WHEN ${reportedDecisions.approved} AND approvedAt >= submittedAt THEN TIMESTAMPDIFF(MINUTE, submittedAt, approvedAt)/60 END)`,
-  }).from(applications).where(sql`${applications.submittedAt} IS NOT NULL`);
-
-  const researchTypes = await db.execute(sql`
-    SELECT COALESCE(researchType, 'other') as type, COUNT(*) as count
-    FROM applications WHERE submittedAt IS NOT NULL
-    GROUP BY researchType ORDER BY count DESC
-  `);
-
-  const monthlyTrends = await db.execute(sql`
-    SELECT DATE_FORMAT(submittedAt, '%Y-%m') as month,
-      COUNT(*) as total,
-      SUM(CASE WHEN ${reportedDecisions.approved} THEN 1 ELSE 0 END) as approved
-    FROM applications WHERE submittedAt >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
-    GROUP BY DATE_FORMAT(submittedAt, '%Y-%m') ORDER BY month ASC
-  `);
-
-  return {
-    totalApproved: summary.approved,
-    totalApplications: summary.total,
-    avgProcessingHours: summary.hours == null ? null : Number(summary.hours),
-    researchTypes: (researchTypes as any)[0] || [],
-    monthlyTrends: (monthlyTrends as any)[0] || [],
-  };
-}
-
 // ─── Public Registry helpers ─────────────────────────────────────────────
 //
 // The public registry exposes only the approved-record projection. Hidden / retracted apps are
@@ -1829,8 +1802,7 @@ export async function getObservabilityMetrics() {
   const outboxRows = await dbi.select({ status: emailOutbox.status, cnt: count() }).from(emailOutbox)
     .where(sql`${emailOutbox.createdAt} >= DATE_SUB(NOW(), INTERVAL 7 DAY)`).groupBy(emailOutbox.status);
 
-  // drizzle-orm mysql2 `execute` returns [rows, fields] — same shape as
-  // getPublicStats(). Prefer that tuple form over treating the pair as rows.
+  // Drizzle mysql2 execute returns [rows, fields]. Prefer that tuple over treating the pair as rows.
   const asRows = (raw: unknown): Record<string, unknown>[] => {
     if (Array.isArray(raw) && Array.isArray(raw[0])) {
       return raw[0] as Record<string, unknown>[];

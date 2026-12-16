@@ -315,16 +315,27 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       });
 
       await api.saveStage2.mutate({ id, ...fields });
-      expect(await api.getSubmissionReadiness.query({ id })).toMatchObject({
-        canSubmit: true,
-      });
-      expect(await api.submit.mutate({ id, allowAiScreening })).toMatchObject({
+      const readiness = await api.getSubmissionReadiness.query({ id });
+      expect(readiness).toMatchObject({ canSubmit: true });
+      const revision = readiness.submissionRevision!;
+      expect(revision).toMatch(/^[a-f0-9]{64}$/);
+      if (!allowAiScreening) {
+        await expect(
+          api.submit.mutate({ id, revision, allowAiScreening: false as true })
+        ).rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
+        return id;
+      }
+      expect(
+        await api.submit.mutate({ id, revision, allowAiScreening })
+      ).toMatchObject({
         success: true,
         assignedMembers: 1,
         alreadySubmitted: false,
         reviewStatus: "queued",
       });
-      expect(await api.submit.mutate({ id, allowAiScreening })).toMatchObject({
+      expect(
+        await api.submit.mutate({ id, revision, allowAiScreening })
+      ).toMatchObject({
         alreadySubmitted: true,
       });
       return id;
@@ -408,7 +419,11 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       const applicant = await account("traditional");
       const id = await submit(applicant, "traditional", true);
       await expect(
-        caller(null).application.submit.mutate({ id, allowAiScreening: true })
+        caller(null).application.submit.mutate({
+          id,
+          revision: "a".repeat(64),
+          allowAiScreening: true,
+        })
       ).rejects.toMatchObject({ data: { code: "UNAUTHORIZED" } });
       await vi.waitFor(
         async () =>
@@ -444,10 +459,20 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           standards: { privacy: { signal: "clear" } },
         },
       });
-      for (const user of [applicant, reviewer, admin]) {
+      for (const user of [applicant, reviewer, signer, admin]) {
         expect(
           (await caller(user).application.getById.query({ id })).screening
         ).toEqual({ status: "completed", audience: "applicant" });
+        const restricted = caller(user).aiSwarm;
+        await expect(
+          restricted.byApplication.query({ applicationId: id })
+        ).rejects.toMatchObject(forbidden);
+        await expect(restricted.advisoryQueue.query({})).rejects.toMatchObject(
+          forbidden
+        );
+        await expect(
+          restricted.run.mutate({ applicationId: id })
+        ).rejects.toMatchObject(forbidden);
       }
       await assertUsage(applicant, 4);
       const decide = (user: schema.User) =>
@@ -652,7 +677,13 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           "Revised synthetic privacy controls for committee review.",
       });
       expect(
-        await revised.submit.mutate({ id: flagged, allowAiScreening: true })
+        await revised.submit.mutate({
+          id: flagged,
+          revision: (
+            await revised.getSubmissionReadiness.query({ id: flagged })
+          ).submissionRevision!,
+          allowAiScreening: true,
+        })
       ).toMatchObject({ alreadySubmitted: false, reviewStatus: "queued" });
       await vi.waitFor(
         async () =>
@@ -683,20 +714,21 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       await assertUsage(applicant, 8);
     }, 60_000);
 
-    it("keeps the application in human review without model calls when processing permission is declined", async () => {
+    it("preserves a draft without any job or model charge when screening consent is declined", async () => {
       const applicant = await account("private");
       const noPermission = await submit(applicant, "chatbot", false);
-      await vi.waitFor(
-        async () =>
-          expect(
-            await getSubmissionScreeningStatus(noPermission)
-          ).toMatchObject({
-            status: "escalated",
-            localChecksOnly: true,
-            outcome: "human_review_required",
-          }),
-        { timeout: 10_000 }
+      expect(await database.getApplicationVersions(noPermission)).toHaveLength(
+        0
       );
+      expect(
+        (await database.getApplicationById(noPermission))?.submittedAt
+      ).toBeNull();
+      expect(
+        await db
+          .select()
+          .from(applicationScreeningJobs)
+          .where(eq(applicationScreeningJobs.applicationId, noPermission))
+      ).toHaveLength(0);
       await assertUsage(applicant, 0);
       expect(await database.getApplicationById(noPermission)).toMatchObject({
         humanDecisionAt: null,

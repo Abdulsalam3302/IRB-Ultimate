@@ -1,43 +1,18 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { and, desc, eq } from "drizzle-orm";
 import {
   applications,
   auditLog,
-  fileUploads,
-  researchAuthors,
   users,
   type Application,
 } from "../../drizzle/schema";
 import { auditActorRole, getDb, type DatabaseTransaction } from "../db";
+import { draftRevision } from "./submissionRevision";
 import { preparationEnabled } from "./intake";
-import {
-  listPreparationRequirements,
-  STAGE1_FIELDS,
-  STAGE2_FIELDS,
-} from "./irb.validation";
+import { listPreparationRequirements } from "./irb.validation";
 
 export const PREPARATION_ACTION = "draft_pre_registered";
-const FIELDS = [
-  "id",
-  "applicantId",
-  ...STAGE1_FIELDS,
-  ...STAGE2_FIELDS,
-  "fundingSource",
-  "estimatedDuration",
-  "questionnaireFileUrl",
-  "retrospectiveDataSource",
-  "clinicalTrialDetails",
-  "supplementaryFilesJson",
-  "labHeadApproval",
-  "labHeadName",
-  "labHeadEmail",
-  "labHeadPhone",
-  "previousIrbApproval",
-  "additionalDocumentsUrl",
-  "rejectionFileUrl",
-  "nbceCertificateUrl",
-] as const;
 const drafts = new Set([
   "draft",
   "declaration_pending",
@@ -69,33 +44,6 @@ export function isDraft(app: Application) {
     !app.certificateUrl &&
     !app.retractionCertificateUrl
   );
-}
-
-// Bind the acknowledgement to protocol content, co-investigators and immutable
-// file records. Re-running advisory AI or re-saving identical text is harmless.
-// Never copy protocol, PI data, filenames or storage locations to the audit log.
-export async function draftRevision(reader: Reader, app: Application) {
-  const authorIds = await reader
-    .select({ id: researchAuthors.id })
-    .from(researchAuthors)
-    .where(eq(researchAuthors.applicationId, app.id))
-    .orderBy(researchAuthors.id);
-  const files = await reader
-    .select({ id: fileUploads.id })
-    .from(fileUploads)
-    .where(
-      and(
-        eq(fileUploads.applicationId, app.id),
-        eq(fileUploads.userId, app.applicantId)
-      )
-    )
-    .orderBy(fileUploads.id);
-  const revision = createHash("sha256")
-    .update(
-      JSON.stringify(["draft-v1", FIELDS.map(k => app[k]), authorIds, files])
-    )
-    .digest("hex");
-  return revision;
 }
 
 async function state(reader: Reader, app: Application) {

@@ -4,6 +4,7 @@ import type { Express, Request, Response } from "express";
 import type { CreateExpressContextOptions } from "@trpc/server/adapters/express";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import { screeningConsent } from "../../shared/submissionConsent";
 import { appRouter } from "../routers";
 import { createContext } from "../_core/context";
 import { APP_VERSION } from "@shared/const";
@@ -173,7 +174,7 @@ export function registerIrbAgentRoutes(app: Express) {
       ...operationalScope(),
       ...(draftOnly() ? {
         launchStatus: advisoryEnabled()
-          ? "Non-confidential advisory submissions are open in the browser. The applicant must confirm the exact version and choose whether to allow external AI checks. No formal ethics review or authorization."
+          ? "Non-confidential advisory submissions are open in the browser. The applicant must confirm the version and explicitly authorize automatic MiniMax review. A private draft receipt is available without screening. No formal ethics review or authorization."
           : preparationEnabled()
           ? "Non-confidential drafts only. Confirm the private receipt on the website. No review, priority or ethics authorization."
           : "Draft editing only. Formal intake is closed.",
@@ -273,9 +274,9 @@ export function registerIrbAgentRoutes(app: Express) {
       return;
     }
     try {
-      const permission = z.object({ allowAiScreening: z.boolean().optional() }).strict().safeParse(req.body ?? {});
+      const permission = screeningConsent.safeParse(req.body ?? {});
       if (!permission.success) {
-        res.status(400).json({ error: "Invalid screening preference" });
+        res.status(400).json({ error: "Provide the current revision and explicit MiniMax screening consent." });
         return;
       }
       const result = await auth.caller.application.submit({ id, ...permission.data });
@@ -346,8 +347,8 @@ const toolDefinitions = [
   {
     name: "irb_submit_application",
     description:
-      "Submit for human committee review only when authorized. Optional allowAiScreening defaults to false. Set true only with the applicant's explicit permission for external MiniMax processing and follow-up of this version's non-confidential protocol text without participant identifiers or attachments. Processing may occur outside Saudi Arabia.",
-    schema: applicationArguments.extend({ allowAiScreening: z.boolean().optional() }),
+      "Use submissionRevision from irb_get_application for the exact saved version the applicant reviewed. Obtain explicit permission from the applicant for formal submission and automatic MiniMax review of its non-confidential protocol text, including follow-up. Processing may occur outside Saudi Arabia. Exclude identifiers and attachments. Never infer consent.",
+    schema: applicationArguments.extend(screeningConsent.shape),
     readOnly: false,
   },
   {
@@ -560,10 +561,11 @@ async function handleMcp(req: Request, res: Response) {
       }
       if (application.applicantId !== auth.user.id) assertStaffMfa(auth.user);
       result = { missing: applicantChecklist(application) };
-    } else if (tool.name === "irb_submit_application")
+    } else if (tool.name === "irb_submit_application" && "allowAiScreening" in args.data)
       result = await auth.caller.application.submit({
         id: applicationId!,
-        allowAiScreening: "allowAiScreening" in args.data && args.data.allowAiScreening === true,
+        revision: args.data.revision,
+        allowAiScreening: args.data.allowAiScreening,
       });
     else if (tool.name === "irb_chat_send")
       result = await auth.caller.chatApplication.sendMessage(

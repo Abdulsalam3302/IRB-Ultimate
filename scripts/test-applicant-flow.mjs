@@ -48,6 +48,7 @@ const protocol = Object.fromEntries(
   ])
 );
 const appTemplate = {
+  submissionRevision: "e".repeat(64),
   id: 42,
   applicantId: 123,
   researchType: "retrospective",
@@ -78,6 +79,7 @@ const appTemplate = {
   updatedAt: "2026-09-15T00:00:00.000Z",
 };
 const ready = {
+  submissionRevision: appTemplate.submissionRevision,
   canSubmit: true,
   missingFields: [],
   blockers: [],
@@ -352,8 +354,15 @@ async function fixture(lang, options = {}) {
                   enhancedValue: "Suggested synthetic methodology",
                 }
               : { methodology: "Suggested synthetic methodology" };
+          } else if (name === "application.submitAdvisory") {
+            state.advisories ||= [];
+            state.advisories.push(args);
+            data = { reference: "ADVR." + "B".repeat(24), status: "queued", allowAiScreening: true,
+              current: true, createdAt: "2026-12-12T12:00:00Z", feedback: null };
+            state.readiness.advisory = data;
           } else if (name === "application.submit") {
             state.submissions++;
+            state.submission = args;
             await pause(state.submissionDelay || 150);
             state.app.status = "under_review";
             state.readiness = {
@@ -433,6 +442,32 @@ try {
   base = `http://127.0.0.1:${server.httpServer.address().port}`;
   browser = await chromium.launch({ headless: true });
   for (const lang of ["en", "ar"]) {
+    {
+      const f = await fixture(lang, {readiness: {
+        ...ready, canSubmit: false, advisoryEnabled: true, advisory: null, submissionRevision: null,
+        preparation: {eligible: true, revision: "b".repeat(64), receipt: null},
+      }});
+      const { page, state } = f;
+      await f.navigate("/apply/42/submit");
+      const submit = page.locator("#advisory-submit");
+      const consent = page.locator("#advisory-ai-consent");
+      await submit.waitFor();
+      check(`${lang} external AI consent is explicit and required on each advisory submission`,
+        !await consent.isChecked() && await consent.evaluate(x => x.required) && await submit.isDisabled());
+      await page.locator("#advisory-acknowledge").check();
+      check(`${lang} non-confidential acknowledgement cannot enable external review`,await submit.isDisabled());
+      await page.locator("#preparation-acknowledge").check();
+      check(`${lang} private draft receipt stays available without external processing`,
+        await page.locator("#preparation-register").isEnabled() && await submit.isDisabled() && !state.advisories);
+      await consent.check();
+      await submit.click();
+      await page.locator("#advisory-reference").waitFor();
+      check(`${lang} submitted version requests automatic screening and never files a formal case`,
+        state.advisories.length === 1 && state.advisories[0].allowAiScreening === true &&
+        state.advisories[0].acknowledge === true && state.advisories[0].revision === "b".repeat(64) &&
+        !state.submissions);
+      await f.finish("mandatory advisory screening consent");
+    }
     const isAr = lang === "ar";
     {
       const f = await fixture(lang);
@@ -760,6 +795,12 @@ try {
         exact: true,
       });
       await final.waitFor();
+      const consent = page.locator("#formal-ai-consent");
+      check(
+        `${lang} submission requires explicit review consent`,
+        (await consent.isVisible()) && !(await consent.isChecked()) && await final.isDisabled()
+      );
+      await consent.check();
       check(
         `${lang} complete application can submit without AI score`,
         (await final.isEnabled()) && state.submissions === 0
@@ -792,8 +833,9 @@ try {
       });
       await page.waitForURL("**/application/42");
       check(
-        `${lang} final submission explicit and deduplicated`,
-        state.submissions === 1
+        `${lang} final submission includes consent and the confirmed revision exactly once`,
+        state.submissions === 1 && state.submission.allowAiScreening === true &&
+          state.submission.revision === ready.submissionRevision
       );
       check(
         `${lang} zero assigned reviewers truthfully queued`,
@@ -987,11 +1029,22 @@ try {
       await page
         .locator("#methodology")
         .fill("Exact current version to submit");
-      const pending = page.evaluate(() =>
+      const refused = await page.evaluate(async revision => {
+        try {
+          await window.__irbFixtureTools.irb_submit_application.execute({
+            applicationId: 42, confirmSubmission: true, revision,
+          });
+          return false;
+        } catch { return true; }
+      }, ready.submissionRevision);
+      check(`${lang} WebMCP cannot infer screening consent from permission to submit`,refused && !state.submissions);
+      const pending = page.evaluate(revision =>
         window.__irbFixtureTools.irb_submit_application.execute({
           applicationId: 42,
           confirmSubmission: true,
-        })
+          revision,
+          allowAiScreening: true,
+        }), ready.submissionRevision
       );
       await page.waitForFunction(
         () =>

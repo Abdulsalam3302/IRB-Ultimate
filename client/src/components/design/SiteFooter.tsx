@@ -12,9 +12,9 @@ const AHSS_URL = PLATFORM.ahssUrl;
 const QUICK_LINKS = [
   ["/dashboard", "nav.dashboard"],
   ["/resources", "nav.resources"],
+  ["/about", "nav.about"],
   ["/verify", "nav.verify"],
   ["/registry", "nav.registry"],
-  ["/statistics", "nav.statistics"],
   ["/support", "nav.support"],
   ["/disclaimer", "nav.disclaimer"],
   ["/policy", "footer.terms"],

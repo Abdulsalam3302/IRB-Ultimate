@@ -26,8 +26,11 @@ import { mailAdminRouter } from "./email/adminRouter";
 import { chatApplicationTurn } from "./services/chatApplication.service";
 import { applicantScreeningView, getSubmissionScreeningStatus, wakeSubmissionScreeningWorker } from "./services/submissionScreening";
 import { reassignExpiredReviews } from "./services/reviewSla";
+import { ownerStatistics } from "./services/ownerStatistics";
 import { advisoryEnabled, draftOnly as intakeIsRestricted } from "./services/intake";
 import { advisoryQueue, advisoryStatus, submitAdvisory, respondAdvisory } from "./services/advisory";
+import { screeningConsent } from "../shared/submissionConsent";
+import { formalSubmissionRevision } from "./services/submissionRevision";
 import { preparationStatus, registerPreparation } from "./services/preparation";
 import { getSubmissionReadiness } from "./services/submissionReadiness";
 import { IRB_REQUIREMENTS } from "./services/irb.validation";
@@ -47,6 +50,13 @@ import { IRB_NUMBER_PATTERN, publicCertificatePath } from "@shared/verification"
 
 
 // ─── Shared access helpers ──────────────────────────────────────────────────
+async function submissionRevision(app: import("../drizzle/schema").Application) {
+  if (intakeIsRestricted() || !canEditApplication(app)) return null;
+  const reader = await db.getDb();
+  if (!reader) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+  return formalSubmissionRevision(reader, app);
+}
+
 // One viewer policy for protocols and attached files. A vote or an unexpired
 // assignment cannot carry access into an appeal or a reopened draft.
 export async function loadApplicationForViewer(ctx: { user: { id: number; role: string; authLevel?: string } }, applicationId: number) {
@@ -259,6 +269,7 @@ const applicationRouter = router({
       // Only the owner can see cross-application AI findings. The owner's own
       // application always has the same progress-only view as any applicant.
       return { ...app, applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
+        submissionRevision: app.applicantId === ctx.user.id ? await submissionRevision(app) : null,
         screening: app.applicantId !== ctx.user.id && isPlatformOwner(ctx.user) ? screening : applicantScreeningView(screening) };
     }),
 
@@ -739,16 +750,15 @@ const applicationRouter = router({
       if (app.applicantId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
       const preparation = await preparationStatus(app);
       return { ...getSubmissionReadiness(app), preparation, advisoryEnabled: advisoryEnabled(),
+        submissionRevision: await submissionRevision(app),
         advisory: await advisoryStatus(app, preparation?.revision) };
     }),
 
   submitAdvisory: protectedProcedure
-    .input(z.object({
+    .input(screeningConsent.extend({
       id: z.number().int().positive(),
-      revision: z.string().regex(/^[a-f0-9]{64}$/),
       acknowledge: z.literal(true),
-      allowAiScreening: z.boolean(),
-    }).strict())
+    }))
     .mutation(({ ctx, input }) => submitAdvisory(ctx.user.id, input)),
 
   registerPreparation: protectedProcedure
@@ -761,9 +771,9 @@ const applicationRouter = router({
 
   // Atomically acknowledge once; the durable worker performs screening and email.
   submit: protectedProcedure
-    .input(z.object({ id: z.number().int().positive(), allowAiScreening: z.boolean().optional() }).strict())
+    .input(screeningConsent.extend({ id: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
-      const result = await db.submitApplicationForReview(input.id, ctx.user.id, input.allowAiScreening);
+      const result = await db.submitApplicationForReview(input.id, ctx.user.id, input);
       // Screening starts now; the durable job still guarantees completion after a restart.
       if (!result.alreadySubmitted) wakeSubmissionScreeningWorker();
       return { success: true, assignedMembers: result.selected.length, accelerated: null,
@@ -1529,6 +1539,7 @@ const notificationRouter = router({
 // ─── Reports Router (owner only) ───────────────────────────────────────────
 
 const reportsRouter = router({
+  statistics: ownerProcedure.query(() => ownerStatistics()),
   intake: ownerProcedure
     .input(z.object({ days: z.union([z.literal(7), z.literal(30), z.literal(90)]) }))
     .query(({ input }) => intakeMetrics(input.days)),
@@ -1557,10 +1568,6 @@ const reportsRouter = router({
 // ─── Public Stats Router ───────────────────────────────────────────────────
 
 const publicStatsRouter = router({
-  getStats: publicProcedure.query(async () => {
-    return db.getPublicStats();
-  }),
-
   // Public, paginated registry of approved IRBs. PII-light projection;
   // search by title / PI / institution / IRB number, filter by research
   // type and approval year. Read-only, no auth required.

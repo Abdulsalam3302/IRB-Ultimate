@@ -24,14 +24,19 @@ MiniMax remain external dependencies. Render is suspended.
   pauses advisory intake and processing. Existing drafts remain saved.
 * In either application flow, complete both stages, open review options and
   acknowledge the non-confidential scope. Local checks run for every request.
-  Separate opt-in permits two MiniMax assessments of the selected protocol
+  Submission requires explicit consent for two MiniMax assessments of the protocol
   text. Exclude contacts, chat transcripts and files. Do not send draft
-  titles to literature providers. With no permission the request is local only.
+  titles to literature providers. Without consent, keep the draft or register a PREP receipt.
   Privacy blocks, unavailable results and interrupted work need owner attention.
   Never retry a potentially billed panel blindly or interpret an outage as a
   rejection. The owner can open AI Swarm Review and share private feedback
   once per current version. The applicant receives an in-app notification.
   The owner cannot review their own request.
+* Keep the native-only login setting and build without Supabase browser
+  credentials when the project is used only for private storage. Keep the
+  active IRB_CERTIFICATE_VOLUME value in the private deployment environment.
+  Do not bind a previous deployment’s certificate cache to a fresh database.
+  The daily encrypted backup follows the active sealed configuration.
 * The IRB account runs rootless Docker. Keep the public and pilot Compose
   projects, credentials, networks and volumes separate. The only public
   origin entry is the scoped TLS socket. Never publish a container port,

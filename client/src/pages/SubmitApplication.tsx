@@ -152,7 +152,12 @@ export default function SubmitApplication() {
   const utils = trpc.useUtils();
   const readiness = readinessQuery.data;
   const app = appQuery.data;
-  const aiConsentKey = `${user?.id}/${appId}/${app?.updatedAt}/${app?.submissionCount}`;
+  const formalRevision = readiness?.submissionRevision;
+  const aiConsentKey =
+    formalRevision && app?.submissionRevision === formalRevision
+      ? `${user?.id}/${appId}/${formalRevision}`
+      : null;
+  const authorized = aiConsentKey !== null && aiConsent === aiConsentKey;
   const preparation = readiness?.preparation;
   const isPreparation =
     Boolean(preparation) ||
@@ -187,7 +192,7 @@ export default function SubmitApplication() {
     submitApp.isPending ||
     registerDraft.isPending ||
     submitAdvisory.isPending;
-  const sendAdvisory = async (allowAiScreening: boolean) => {
+  const sendAdvisory = async (allowAiScreening: true) => {
     if (
       !advisoryEnabled ||
       !preparation?.eligible ||
@@ -259,12 +264,21 @@ export default function SubmitApplication() {
     }
   };
   const submit = async () => {
-    if (isPreparation || submitting.current || !readiness?.canSubmit) return;
+    if (
+      isPreparation ||
+      busy ||
+      submitting.current ||
+      !readiness?.canSubmit ||
+      !formalRevision ||
+      !authorized
+    )
+      return;
     submitting.current = true;
     try {
       const response = await submitApp.mutateAsync({
         id: appId,
-        allowAiScreening: aiConsent === aiConsentKey,
+        revision: formalRevision,
+        allowAiScreening: true,
       });
       toast.success(
         response.assignedMembers > 0
@@ -287,6 +301,7 @@ export default function SubmitApplication() {
       );
       await Promise.allSettled([appQuery.refetch(), readinessQuery.refetch()]);
     } finally {
+      setAiConsent(null);
       submitting.current = false;
     }
   };
@@ -596,9 +611,7 @@ export default function SubmitApplication() {
                   )}
                   <details className="rounded-lg border p-4">
                     <summary className="cursor-pointer font-medium">
-                      {isAr
-                        ? "المراجعة الآلية الاختيارية"
-                        : "Optional AI review"}
+                      {isAr ? "فحوص المسودة السابقة" : "Earlier draft checks"}
                     </summary>
                     <ul className="mt-3 space-y-2 text-sm">
                       <li>
@@ -671,12 +684,24 @@ export default function SubmitApplication() {
                           ? "يشمل كل طلب فحوصًا محلية تلقائية. تتخذ اللجنة المخولة القرار، ولا يجيز التقديم بدء البحث."
                           : "Every submission receives automatic local checks. The authorized committee makes the decision. Submission does not authorize research to begin."}
                       </p>
+                      {readiness.canSubmit && !aiConsentKey && !busy && (
+                        <p role="alert">
+                          {isAr
+                            ? "تغيّرت النسخة. حدّث الصفحة لمراجعتها قبل التقديم."
+                            : "The saved version changed. Refresh and review it before submitting."}
+                        </p>
+                      )}
                       <label className="flex items-start gap-3 rounded-lg border p-4 cursor-pointer">
                         <input
+                          id="formal-ai-consent"
                           type="checkbox"
+                          required
+                          autoComplete="off"
                           className="mt-0.5 size-4 shrink-0 accent-primary"
-                          disabled={busy}
-                          checked={aiConsent === aiConsentKey}
+                          disabled={
+                            busy || !readiness.canSubmit || !aiConsentKey
+                          }
+                          checked={authorized}
                           onChange={event =>
                             setAiConsent(
                               event.target.checked ? aiConsentKey : null
@@ -685,8 +710,8 @@ export default function SubmitApplication() {
                         />
                         <span>
                           {isAr
-                            ? "اختياري. أسمح بإرسال نص البروتوكول لهذه النسخة إلى خدمة MiniMax الخارجية للفحص الاستشاري وإعادة الفحص عند الحاجة. قد تتم المعالجة خارج المملكة. أؤكد أن النص خالٍ من البيانات السرية ومعرّفات المشاركين. لا تُرسل المرفقات. يمكنني التقديم دون هذا الخيار."
-                            : "Optional. I authorize external MiniMax screening and follow-up checks of this version’s protocol text. Processing may occur outside Saudi Arabia. I confirm the text contains no confidential information or participant identifiers. Attachments are excluded. I can submit without this option."}
+                            ? "أوافق على مراجعة MiniMax التلقائية لنص بروتوكول هذه النسخة ومتابعتها عند الحاجة. قد تتم المعالجة خارج السعودية. أؤكد خلو النص من البيانات السرية ومعرّفات المشاركين. تُستبعد المرفقات وحقول التواصل والمحادثة. يطّلع مالك المنصة وحده على النتائج التفصيلية. يمكنني حفظ مسودتي دون تقديمها."
+                            : "I authorize automatic MiniMax screening and follow-up checks of this version’s protocol text. Processing may occur outside Saudi Arabia. I confirm the text contains no confidential information or participant identifiers. Contact fields, attachments and chat are excluded. Only the platform owner sees the detailed findings. I can keep my saved draft without submitting."}
                         </span>
                       </label>
                       <p className="text-muted-foreground">
@@ -739,12 +764,7 @@ export default function SubmitApplication() {
                     ) : (
                       <Button
                         onClick={() => void submit()}
-                        disabled={
-                          !readiness.canSubmit ||
-                          appQuery.isFetching ||
-                          submitApp.isPending ||
-                          readinessQuery.isFetching
-                        }
+                        disabled={!readiness.canSubmit || !authorized || busy}
                       >
                         {submitApp.isPending ? (
                           <Loader2 className="h-4 w-4 me-2 animate-spin" />

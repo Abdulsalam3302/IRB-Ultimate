@@ -1,6 +1,7 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { z } from "zod";
+import { screeningConsent } from "@shared/submissionConsent";
 import { STAGE2_KEYS } from "@shared/stage2Keys";
 import {
   withStage2Submission,
@@ -43,12 +44,13 @@ export function WebMcpProvider() {
         execute: async () => ({
           platform: "IRB Saudi Arabia",
           intake: import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
-            ? "Non-confidential advisory submissions are open. Let the applicant confirm their draft and decide whether to allow external AI checks in the browser. No formal submission or approval."
+            ? "Non-confidential advisory submissions are open. Let the applicant confirm their draft and explicitly authorize automatic MiniMax screening in the browser. They can keep a private draft receipt without submitting for review. No formal submission or approval."
             : "Check the current requirements before acting.",
           scope:
             "Independent research ethics workflow software for Saudi Arabia. AI assessments are advisory; authorized human review determines ethics decisions.",
           pages: {
             resources: "/resources",
+            about: "/about",
             policy: "/policy",
             privacy: "/resources/guideline/privacy-policy",
             support: "/support",
@@ -198,20 +200,21 @@ export function WebMcpProvider() {
         {
           name: "irb_submit_application",
           description:
-            "Submit for human committee review only after the researcher explicitly authorizes submission. Optional allowAiScreening defaults to false. Set true only with separate explicit permission for external MiniMax screening and follow-up of this version's non-confidential protocol text without participant identifiers or attachments. Processing may occur outside Saudi Arabia.",
+            "Use the submissionRevision from irb_submission_readiness after saving edits. Obtain explicit applicant authorization for formal submission and automatic MiniMax screening and follow-up of this version’s non-confidential protocol text. Processing may occur outside Saudi Arabia. Exclude participant identifiers and attachments. Never infer consent.",
           inputSchema: {
             type: "object",
             properties: {
               ...idProperties,
               confirmSubmission: { type: "boolean", const: true },
-              allowAiScreening: { type: "boolean" },
+              revision: { type: "string", pattern: "^[a-f0-9]{64}$" },
+              allowAiScreening: { type: "boolean", const: true },
             },
-            required: ["applicationId", "confirmSubmission"],
+            required: ["applicationId", "revision", "confirmSubmission", "allowAiScreening"],
             additionalProperties: false,
           },
           validateInput: input =>
             idSchema
-              .extend({ confirmSubmission: z.literal(true), allowAiScreening: z.boolean().optional() })
+              .extend({ confirmSubmission: z.literal(true), ...screeningConsent.shape })
               .strict()
               .parse(input),
           annotations: { readOnlyHint: false },
@@ -225,7 +228,8 @@ export function WebMcpProvider() {
                 try {
                   return await utils.client.application.submit.mutate({
                     id: applicationId,
-                    allowAiScreening: input.allowAiScreening === true,
+                    revision: input.revision as string,
+                    allowAiScreening: input.allowAiScreening as true,
                   });
                 } finally {
                   // Refresh even after an uncertain response before releasing the editor.

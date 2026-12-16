@@ -43,7 +43,7 @@ const server = await createServer({
     react(), tailwindcss(),
   ], logLevel: "error",
   envPrefix: "IRB_SYNTHETIC_FIXTURE_UNUSED_",
-  define: Object.fromEntries(Object.entries({ VITE_SUPABASE_URL: provider, VITE_SUPABASE_ANON_KEY: "sb_publishable_synthetic_invalid", VITE_API_URL: "", VITE_PUBLIC_SITE_URL: "" }).map(([key, value]) => [`import.meta.env.${key}`, JSON.stringify(value)])),
+  define: Object.fromEntries(Object.entries({ VITE_SUPABASE_URL: provider, VITE_SUPABASE_ANON_KEY: "sb_publishable_synthetic_invalid", VITE_API_URL: "", VITE_PUBLIC_SITE_URL: "", VITE_IRB_INTAKE_MODE: "preparation" }).map(([key, value]) => [`import.meta.env.${key}`, JSON.stringify(value)])),
   resolve: { alias: { "@": path.join(root, "client/src"), "@shared": path.join(root, "shared"), "@assets": path.join(root, "attached_assets") }, dedupe: ["react", "react-dom"] },
   server: { host: "127.0.0.1", port: 0, fs: { strict: true, allow: [root, output], deny: ["**/.env*", "**/.*"] } },
 });
@@ -104,6 +104,13 @@ async function fixture(lang, options = {}) {
           const event = { id: 42, action: "fixture_" + role, actorRole: role === "all" ? null : role, userId: 15, applicationId: 44, createdAt: "2026-01-01T00:00:00.000Z" };
           return { result: { data: { json: { entries: [event], next: null } } } };
         }
+        if (name === "reports.statistics") {
+          return { result: { data: { json: {
+            advisory: { versions: 12, applications: 10, processing: 3, attention: 2, feedback: 4 },
+            formal: { applications: 8, approved: 3, decided: 4, averageHours: 1.5, researchTypes: [{ type: "observational", total: 8 }] },
+            months: [{ month: "2026-03", requests: 12, applications: 8, approved: 3 }],
+          } } } };
+        }
         if (name === "reports.intake") {
           const intake = input?.days === 7
             ? { visits: 5, views: 8, starts: 4, submitted: 3, conversion: 0.75, channels: [{ channel: "chatbot", starts: 4, submitted: 3 }] }
@@ -133,6 +140,20 @@ try {
   await server.listen(); base = `http://127.0.0.1:${server.httpServer.address().port}`;
   browser = await chromium.launch({ headless: true });
   for (const lang of ["en", "ar"]) {
+    {
+      const f = await fixture(lang);
+      await f.navigate("/");
+      const nav = f.page.locator("nav").first();
+      check(`${lang} About us next to Resources`, await nav.locator('a[href="/resources"] + a[href="/about"]').count()===1);
+      check(`${lang} no public statistics link or call`, !f.state.procedures.includes("reports.statistics") && !f.state.procedures.includes("publicStats.getStats") && await f.page.locator('a[href="/statistics"]').count()===0);
+      check(`${lang} homepage fits mobile viewport`, await f.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+      await f.page.screenshot({path:path.join(output,`home-${lang}.png`),animations:"disabled"});
+      await f.page.setViewportSize({ width: 320, height: 760 });
+      check(`${lang} home fits a narrow viewport`, await f.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+      await f.page.setViewportSize({width:1360,height:840});
+      await f.page.screenshot({path:path.join(output,`home-wide-${lang}.png`),animations:"disabled"});
+      await f.finish("homepage");
+    }
     const more = lang === "ar" ? "خيارات أخرى لتسجيل الدخول" : "More sign-in options";
     const back = lang === "ar" ? "العودة لتسجيل الدخول بالبريد" : "Back to email sign-in";
     {
@@ -221,6 +242,17 @@ try {
       await tab(lang === "ar" ? "التقارير" : "Reports").click();
       await f.page.getByRole("button", { name: /CSV/ }).first().waitFor();
       check(`${lang} reports defer data exports`, !f.state.procedures.includes("reports.download"));
+      const stats = tab(lang === "ar" ? "إحصائيات" : "Statistics");
+      check(`${lang} statistics are loaded only on request`, !f.state.procedures.includes("reports.statistics"));
+      check(`${lang} statistics are adjacent to AI Swarm`, await stats.evaluate(node=>node.previousElementSibling?.id.endsWith("-trigger-aiswarm")));
+      await stats.click();
+      await f.page.locator("#owner-statistics").waitFor();
+      const ratio=new Intl.NumberFormat(lang==="ar"?"ar-SA":"en",{style:"percent"}).format(.75);
+      check(`${lang} only decided cases count in approval rate`, await f.page.locator("#owner-statistics").getByText(ratio,{exact:true}).count()===1);
+      check(`${lang} mobile statistics fit`, await f.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+      await f.page.screenshot({path:path.join(output, `statistics-${lang}.png`), fullPage:true, animations:"disabled"});
+      await f.page.setViewportSize({ width: 320, height: 760 });
+      check(`${lang} statistics fit a narrow viewport`, await f.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
       await f.finish("owner presentation");
     }
     {
@@ -255,6 +287,7 @@ try {
       await f.page.locator("#mfa-code").fill("123456"); await f.page.locator('#account-security form button[type="submit"]').click();
       await f.page.locator("#account-security").waitFor({ state: "detached" });
       check(`${lang} verified challenge bridges once and unlocks staff view`, f.state.challenge === 1 && f.state.verify === 1 && f.state.bridges === 1 && f.state.currentUser.authLevel === "aal2");
+      check(`${lang} nonowner has no statistics panel or query`, !f.state.procedures.includes("reports.statistics") && await f.page.locator('[id$="-trigger-statistics"]').count()===0);
       check(`${lang} verified nonowner has no oversight tab`, await f.page.getByRole("tab", { name: lang === "ar" ? "التدقيق والسلامة" : "Audit & safety", exact: true }).count() === 0);
       await f.finish("MFA challenge completion");
     }

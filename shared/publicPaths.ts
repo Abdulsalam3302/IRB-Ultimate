@@ -2,6 +2,7 @@
 export const PUBLIC_PATHS: string[] = [
   "/",
   "/resources",
+  "/about",
   "/policy",
   "/disclaimer",
   "/institutions",

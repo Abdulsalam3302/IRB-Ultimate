@@ -72,7 +72,7 @@ function actor(user: User | null) {
 }
 const read = (id: number) =>
   actor(applicant).application.getSubmissionReadiness({ id });
-const request = (id: number, revision: string, allowAiScreening: boolean) => ({
+const request = (id: number, revision: string, allowAiScreening: true) => ({
   id,
   revision,
   acknowledge: true as const,
@@ -162,7 +162,9 @@ describe.skipIf(!isolated)("advisory workflow on isolated SQL", () => {
       certificateIssuance: false,
       advisorySubmission: true,
     });
-    await expect(api.submit({ id })).rejects.toThrow();
+    await expect(
+      api.submit({ id, revision: input.revision, allowAiScreening: true })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     for (const viewer of [applicant, owner]) {
       await expect(
         actor(viewer).literature.searchByApplication({ applicationId: id })
@@ -266,11 +268,26 @@ describe.skipIf(!isolated)("advisory workflow on isolated SQL", () => {
   it("never upgrades permission on replay and keeps old feedback off revised drafts", async () => {
     const input = await draft();
     const api = actor(applicant).application;
-    const local = await api.submitAdvisory({
-      ...input,
+    for (const allowAiScreening of [false, undefined, "true", null]) {
+      await expect(
+        api.submitAdvisory({ ...input, allowAiScreening } as never)
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    expect((await read(input.id)).advisory).toBeNull();
+    expect(await processAdvisory()).toBe(false);
+    // A historical receipt predating mandatory consent must not be upgraded.
+    const local = { reference: "ADVR." + "D".repeat(24) };
+    await sql.insert(requests).values({
+      applicationId: input.id,
+      applicantId: applicant.id,
+      revision: input.revision,
+      reference: local.reference,
       allowAiScreening: false,
+      status: "local_only",
+      attention: "[]",
+      reason: "no_ai_permission",
     });
-    expect(local.status).toBe("local_only");
+    expect((await read(input.id)).advisory?.status).toBe("local_only");
     await expect(api.submitAdvisory(input)).rejects.toThrow();
     expect(await processAdvisory()).toBe(false);
     const target = await row(input.id);
@@ -286,8 +303,15 @@ describe.skipIf(!isolated)("advisory workflow on isolated SQL", () => {
       status: "superseded",
     });
     expect((await row(input.id)).feedback).toBeNull();
+    await expect(
+      api.submitAdvisory({
+        ...input,
+        revision: revised.preparation!.revision,
+        allowAiScreening: false as true,
+      })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     const next = await api.submitAdvisory(
-      request(input.id, revised.preparation!.revision, false)
+      request(input.id, revised.preparation!.revision, true)
     );
     expect(next.reference).not.toBe(local.reference);
     expect(mocks.model).not.toHaveBeenCalled();
@@ -332,10 +356,9 @@ describe.skipIf(!isolated)("advisory workflow on isolated SQL", () => {
   });
   it("protects owner self-review and routes unsafe or unavailable checks to attention", async () => {
     const own = await draft(owner);
-    await actor(owner).application.submitAdvisory({
-      ...own,
-      allowAiScreening: false,
-    });
+    await actor(owner).application.submitAdvisory(own);
+    await processAdvisory();
+    mocks.model.mockClear();
     expect(await row(own.id)).toBeUndefined();
     const [record] = await sql
       .select()

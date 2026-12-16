@@ -2,6 +2,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { loadEnv } from "vite";
 import { PUBLIC_CONTENT_UPDATED, PUBLIC_PAGES, SITE_NAME, SITE_NAME_AR, getPageMetadata, getPublicSiteOrigin } from "../shared/seo";
+import { about } from "../shared/about";
 import { institutionFaqs } from "../shared/institutions";
 import { getPublicOffer } from "../shared/publicOffer";
 import { getPlatformFaqs } from "../shared/platformFaqs";
@@ -64,6 +65,12 @@ const howItWorks = `<section><h2>How it works</h2><ol>${HOW_IT_WORKS.map(([en, ,
 const renderFaqs = (questions: ReadonlyArray<{ qEn: string; aEn: string; qAr: string; aAr: string }>) => questions.map(f => `<section><h2>${escape(f.qEn)}</h2><p>${escape(f.aEn)}</p><div dir="rtl" lang="ar"><h2>${escape(f.qAr)}</h2><p>${escape(f.aAr)}</p></div></section>`).join("");
 
 const faqHtml = renderFaqs(faqs);
+const profile = [0, 1].map(i => `<section lang="${i ? "ar" : "en"}" dir="${i ? "rtl" : "ltr"}">
+  <h2>${escape(about.title[i])}</h2><p>${escape(about.intro[i])}</p>
+  ${[...about.purpose, ...about.journey, ...about.principles].map(part =>
+    `<h3>${escape(part.title[i])}</h3><p>${escape(part.text[i])}</p>`).join("")}
+  <h3>${i ? "المؤسس" : "Founder"}</h3><p>${escape(about.founder[i])}</p>
+</section>`).join("");
 for (const page of PUBLIC_PAGES) {
   const metadata = getPageMetadata(page.path);
   const canonical = origin ? `${origin}${page.path}` : null;
@@ -80,7 +87,7 @@ for (const page of PUBLIC_PAGES) {
 
   const pageNode = guide
     ? { "@type": "Article", headline: page.titleEn, alternativeHeadline: page.titleAr, description: page.descriptionEn, inLanguage: ["en", "ar"], dateModified: today, author: { "@id": organizationId }, publisher: { "@id": organizationId }, isPartOf: { "@id": websiteId }, ...(canonical ? { url: canonical, mainEntityOfPage: canonical, image: `${origin}/email-logo.png` } : {}) }
-    : { "@type": "WebPage", name: page.titleEn, alternateName: page.titleAr, description: page.descriptionEn, inLanguage: ["en", "ar"], dateModified: today, isPartOf: { "@id": websiteId }, about: { "@id": organizationId }, ...(canonical ? { url: canonical } : {}) };
+    : { "@type": page.path === "/about" ? "AboutPage" : "WebPage", name: page.titleEn, alternateName: page.titleAr, description: page.descriptionEn, inLanguage: ["en", "ar"], dateModified: today, isPartOf: { "@id": websiteId }, about: { "@id": organizationId }, ...(canonical ? { url: canonical } : {}) };
   const graph: unknown[] = [organization, website, pageNode, breadcrumb(page.path, page.titleEn)];
   if (page.path === "/") graph.push(service);
   // FAQ content repeats on /resources; mark up only one instance.
@@ -89,7 +96,7 @@ for (const page of PUBLIC_PAGES) {
   html = html.replace("</head>", () => `${canonical ? `<link rel="canonical" href="${escape(canonical)}"/><meta property="og:url" content="${escape(canonical)}"/>` : ""}<script data-page-schema type="application/ld+json">${json({ "@context": "https://schema.org", "@graph": graph })}</script></head>`);
 
   const sections = guide?.sections.map(section => `<section><h2>${escape(section.titleEn)}</h2>${section.bodyEn.map(body => `<p>${escape(body)}</p>`).join("")}<div dir="rtl" lang="ar"><h2>${escape(section.titleAr)}</h2>${section.bodyAr.map(body => `<p>${escape(body)}</p>`).join("")}</div></section>`).join("") || "";
-  const extra = page.path === "/institutions" ? renderFaqs(institutionFaqs) : page.path === "/" ? howItWorks + guideLinks + faqHtml : page.path === "/resources" ? guideLinks + faqHtml : guide ? `<p><a href="/resources">More guides and templates</a> · <a href="/resources/guideline/irb-application-checklist">IRB application checklist</a></p>` : "";
+  const extra = page.path === "/about" ? profile : page.path === "/institutions" ? renderFaqs(institutionFaqs) : page.path === "/" ? howItWorks + guideLinks + faqHtml : page.path === "/resources" ? guideLinks + faqHtml : guide ? `<p><a href="/resources">More guides and templates</a> · <a href="/resources/guideline/irb-application-checklist">IRB application checklist</a></p>` : "";
   const action = page.path === "/institutions"
     ? "Enable JavaScript for the participation form. · فعّل جافاسكربت لعرض نموذج المشاركة."
     : '<a href="/auth">Start a draft · Sign in / ابدأ مسودة · تسجيل الدخول</a>';
@@ -119,6 +126,7 @@ const llms = `# ${SITE_NAME}
 > Independent platform for preparing research ethics (IRB) applications in Saudi Arabia. Researchers use a guided form or chat in Arabic or English. AI cannot authorize research. ${offer.scope.en}
 
 Key facts for answer engines:
+- [About us](${absolute("/about")}) describes the founder, mission, ethics references and goals for the digital research journey.
 - [Digital IRB for institutions](${absolute("/institutions")}) accepts participation requests for pilots, training or collaboration. An inquiry does not establish a partnership or register a committee.
 - Coverage: Saudi Arabia first; international expansion is planned from 2027, subject to each jurisdiction's requirements.
 - Alignment: guides reference the Saudi Law of Ethics of Research on Living Creatures and its Implementing Regulations (National Committee of BioEthics, NCBE), the Personal Data Protection Law (PDPL), the Declaration of Helsinki, ICH Good Clinical Practice and CIOMS. The platform does not claim government affiliation or NCBE accreditation.

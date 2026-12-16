@@ -1,0 +1,127 @@
+import { TRPCError } from "@trpc/server";
+import {
+  and,
+  count,
+  countDistinct,
+  desc,
+  gte,
+  lt,
+  sql,
+  type SQL,
+} from "drizzle-orm";
+import { advisorySubmissions as requests } from "../../drizzle/advisorySchema";
+import { applications } from "../../drizzle/schema";
+import { getDb, reportedDecisions } from "../db";
+
+const sumIf = (condition: SQL) =>
+  sql<number>`COUNT(CASE WHEN ${condition} THEN 1 END)`.mapWith(Number);
+
+// MySQL sessions use UTC. Cut each calendar month at midnight in Riyadh.
+const riyadhOffset = 3 * 3600000;
+function monthsThrough(now: Date) {
+  const local = new Date(now.getTime() + riyadhOffset);
+  const starts = Array.from(
+    { length: 12 },
+    (_, i) =>
+      new Date(
+        Date.UTC(local.getUTCFullYear(), local.getUTCMonth() - 11 + i, 1)
+      )
+  );
+  return {
+    since: new Date(starts[0].getTime() - riyadhOffset),
+    keys: starts.map(date => date.toISOString().slice(0, 7)),
+  };
+}
+
+/** Owner-only aggregates. Never return protocol text, reviewer feedback or identifiers.
+ * A second version is another advisory request, not a second formal application. */
+export async function ownerStatistics(asOf = new Date()) {
+  const db = await getDb();
+  if (!db)
+    throw new TRPCError({
+      code: "SERVICE_UNAVAILABLE",
+      message: "Statistics are temporarily unavailable.",
+    });
+  const { since, keys } = monthsThrough(asOf);
+  const monthOf = (
+    column: typeof applications.submittedAt | typeof requests.createdAt
+  ) => sql<string>`DATE_FORMAT(DATE_ADD(${column}, INTERVAL 3 HOUR), '%Y-%m')`;
+  const formalMonth = monthOf(applications.submittedAt);
+  const requestMonth = monthOf(requests.createdAt);
+  const timed = sql`${reportedDecisions.approved} AND ${applications.approvedAt} >= ${applications.submittedAt}`;
+
+  const [[advisory], byType, formalMonths, advisoryMonths] = await Promise.all([
+    db
+      .select({
+        versions: count(),
+        applications: countDistinct(requests.applicationId),
+        processing: sumIf(sql`${requests.status} IN ('queued','running')`),
+        attention: sumIf(
+          sql`${requests.status} = 'attention' AND ${requests.feedback} IS NULL`
+        ),
+        feedback: sumIf(sql`${requests.feedback} IS NOT NULL`),
+      })
+      .from(requests)
+      .where(lt(requests.createdAt, asOf)),
+    db
+      .select({
+        type: applications.researchType,
+        total: count(),
+        approved: sumIf(reportedDecisions.approved),
+        rejected: sumIf(reportedDecisions.rejected),
+        timed: sumIf(timed),
+        seconds:
+          sql<number>`COALESCE(SUM(CASE WHEN ${timed} THEN TIMESTAMPDIFF(SECOND, ${applications.submittedAt}, ${applications.approvedAt}) END),0)`.mapWith(
+            Number
+          ),
+      })
+      .from(applications)
+      .where(lt(applications.submittedAt, asOf))
+      .groupBy(applications.researchType)
+      .orderBy(desc(count()), applications.researchType),
+    db
+      .select({
+        month: formalMonth,
+        total: count(),
+        approved: sumIf(reportedDecisions.approved),
+      })
+      .from(applications)
+      .where(
+        and(
+          gte(applications.submittedAt, since),
+          lt(applications.submittedAt, asOf)
+        )
+      )
+      .groupBy(formalMonth),
+    db
+      .select({ month: requestMonth, total: count() })
+      .from(requests)
+      .where(and(gte(requests.createdAt, since), lt(requests.createdAt, asOf)))
+      .groupBy(requestMonth),
+  ]);
+  const total = (
+    key: "total" | "approved" | "rejected" | "timed" | "seconds"
+  ) => byType.reduce((sum, row) => sum + row[key], 0);
+  const approved = total("approved");
+  const decided = approved + total("rejected");
+  const timedCount = total("timed");
+  return {
+    advisory,
+    formal: {
+      applications: total("total"),
+      approved,
+      decided,
+      averageHours: timedCount ? total("seconds") / timedCount / 3600 : null,
+      researchTypes: byType.map(({ type, total }) => ({ type, total })),
+    },
+    months: keys.map(month => {
+      const formal = formalMonths.find(row => row.month === month);
+      return {
+        month,
+        requests: advisoryMonths.find(row => row.month === month)?.total ?? 0,
+        applications: formal?.total ?? 0,
+        approved: formal?.approved ?? 0,
+      };
+    }),
+  };
+}

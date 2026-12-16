@@ -209,12 +209,12 @@ export async function notifyScreeningEscalation(applicationId: number, applicati
   for (const userId of admins) {
     const created = await notifyOnce({ userId, applicationId, type: "review_assignment", since: new Date(0),
       title: `Screening flagged items for human attention (v${applicationVersion}) | عناصر تتطلب انتباهاً بشرياً`,
-      message: "Automated screening of a new submission found items that need a reviewer's judgement. Open the application for the confidential screening summary. وجد الفحص الآلي عناصر تتطلب تقدير المراجع. افتح الطلب للاطلاع على ملخص الفحص السري." });
+      message: "Automated screening of a new submission found items that need a reviewer's judgement. Open the application to check the review assignment. وجد الفحص الآلي عناصر تتطلب تقدير المراجع. افتح الطلب للتحقّق من حالة تكليف المراجع." });
     if (!created) continue;
     await enqueueAdministrativeEmail({ userId, eventId: `submission:${applicationId}:version:${applicationVersion}:escalation:${userId}`, category: "transactional",
       subjectEn: "Screening escalation: application needs human attention", subjectAr: "تصعيد الفحص: طلب يحتاج انتباهاً بشرياً",
-      bodyEn: "Automated screening of a submitted application found items that need a reviewer's judgement. Open the platform for the confidential screening summary and assignment status. Automated findings are advisory.",
-      bodyAr: "وجد الفحص الآلي لطلب مقدّم عناصر تتطلب تقدير المراجع. افتح المنصة للاطلاع على ملخص الفحص السري وحالة التكليف. النتائج الآلية استشارية.",
+      bodyEn: "Automated screening of a submitted application found items that need a reviewer's judgement. Open the platform to check the review assignment. Automated findings are advisory.",
+      bodyAr: "وجد الفحص الآلي لطلب مقدّم عناصر تتطلب تقدير المراجع. افتح المنصة للتحقّق من حالة تكليف المراجع. النتائج الآلية استشارية.",
     }).catch(() => null);
   }
 }

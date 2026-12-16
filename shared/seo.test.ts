@@ -6,6 +6,8 @@ describe("public discovery contract", () => {
     expect(new Set(PUBLIC_PATHS).size).toBe(PUBLIC_PATHS.length);
     expect(PUBLIC_PATHS).toEqual(PUBLIC_PAGES.map(page => page.path));
     for (const path of ["/dashboard", "/auth", "/admin", "/profile", "/application/123", "/verify/IRB-SA-2026-00001", "/registry", "/unknown"]) expect(getPageMetadata(path).robots).toContain("noindex");
+    expect(getPageMetadata("/about").indexable).toBe(true);
+    expect(getPageMetadata("/statistics").indexable).toBe(false);
     expect(getPageMetadata("/resources").indexable).toBe(true);
     expect(getPageMetadata("/verify").indexable).toBe(true);
     expect(getPageMetadata("/", "ar").title).toContain("السعودية");

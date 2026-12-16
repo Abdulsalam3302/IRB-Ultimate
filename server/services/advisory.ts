@@ -41,7 +41,9 @@ import { isPlatformOwner } from "../_core/ownerAuthority";
 import { protectModelText } from "../_core/modelPrivacy";
 import { advisoryEnabled } from "./intake";
 import { listPreparationRequirements } from "./irb.validation";
-import { draftRevision, isDraft } from "./preparation";
+import { isDraft } from "./preparation";
+import { draftRevision } from "./submissionRevision";
+import type { ScreeningConsent } from "../../shared/submissionConsent";
 import {
   assessSubmissionPass,
   readSubmissionSwarm,
@@ -117,14 +119,13 @@ export async function advisoryStatus(app: Application, revision?: string) {
 let poller: AdaptivePoller | undefined;
 export async function submitAdvisory(
   userId: number,
-  input: {
-    id: number;
-    revision: string;
-    acknowledge: true;
-    allowAiScreening: boolean;
-  }
+  input: ScreeningConsent & { id: number; acknowledge: true }
 ) {
-  if (!advisoryEnabled() || input.acknowledge !== true)
+  if (
+    !advisoryEnabled() ||
+    input.acknowledge !== true ||
+    input.allowAiScreening !== true
+  )
     throw new TRPCError({ code: "PRECONDITION_FAILED" });
   const db = await database();
   const receipt = await retryWriteConflict(() =>
@@ -192,13 +193,9 @@ export async function submitAdvisory(
         )
         .map(item => item.id);
       const reference = "ADVR." + randomBytes(12).toString("hex").toUpperCase();
-      const allowAiScreening = input.allowAiScreening === true;
+      const { allowAiScreening } = input;
       const block = screeningBlock({ ...app, allowAiScreening }, "advisory");
-      const status = !allowAiScreening
-        ? "local_only"
-        : block
-          ? "attention"
-          : "queued";
+      const status = block ? "attention" : "queued";
       const createdAt = new Date(Math.floor(Date.now() / 1000) * 1000);
       await tx.insert(requests).values({
         applicationId: app.id,
@@ -216,10 +213,7 @@ export async function submitAdvisory(
         userId,
         actorRole: auditActorRole(userId),
         action: "advisory_submitted",
-        details:
-          reference +
-          " external screening " +
-          (allowAiScreening ? "authorized" : "declined"),
+        details: reference + " MiniMax screening authorized for this version.",
       });
       return applicantView(
         await latest(tx, app.id, userId, true),

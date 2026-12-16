@@ -207,7 +207,7 @@ async function main() {
   const browser = await chromium.launch({ headless: true });
 
   // Public routes (no auth)
-  const publicRoutes = ["/", "/policy", "/verify", "/resources", "/support", "/statistics", "/404"];
+  const publicRoutes = ["/", "/policy", "/verify", "/resources", "/support", "/about", "/404"];
   for (const r of publicRoutes) await visit(browser, r);
 
   // Auth + storage

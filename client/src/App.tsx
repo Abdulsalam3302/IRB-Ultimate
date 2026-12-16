@@ -48,7 +48,7 @@ const AdminEmail = lazy(() => import("./pages/AdminEmail"));
 const AdminObservability = lazy(() => import("./pages/AdminObservability"));
 const ReviewDashboard = lazy(() => import("./pages/ReviewDashboard"));
 const Profile = lazy(() => import("./pages/Profile"));
-const Statistics = lazy(() => import("./pages/Statistics"));
+const About = lazy(() => import("./pages/About"));
 const VersionHistory = lazy(() => import("./pages/VersionHistory"));
 const Registry = lazy(() => import("./pages/Registry"));
 const GuidelineDoc = lazy(() => import("./pages/GuidelineDoc"));
@@ -94,7 +94,7 @@ function Router() {
           <Route path={"/admin/observability"} component={AdminObservability} />
           <Route path={"/reviews"} component={ReviewDashboard} />
           <Route path={"/profile"} component={Profile} />
-          <Route path={"/statistics"} component={Statistics} />
+          <Route path={"/about"} component={About} />
           <Route path={"/registry"} component={Registry} />
           <Route path={"/resources/guideline/:slug"} component={GuidelineDoc} />
           <Route path={"/format/:slug"} component={FormatWizard} />

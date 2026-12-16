@@ -340,14 +340,26 @@ describe("MCP request validation and private file authorization", () => {
       openWorldHint: true,
     });
   });
-  it("preserves a separate screening choice for agent submissions, defaulting to local checks", async () => {
-    for (const allow of [undefined, true]) {
-      mocks.submit.mockResolvedValue({ success: true });
+  it("requires explicit version-bound AI authorization in both agent transports", async () => {
+    mocks.submit.mockResolvedValue({success:true});
+    const submit = (consent: Record<string,unknown>) => fetch(base+"/api/irb/applications/42/submit",{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(consent),
+    });
+    const tool = async (consent: Record<string,unknown>) => (
       await rpc({jsonrpc:"2.0", id:1, method:"tools/call", params:{
-        name:"irb_submit_application", arguments:{applicationId:42, allowAiScreening:allow}
-      }});
-      expect(mocks.submit).toHaveBeenLastCalledWith({id:42, allowAiScreening:allow===true});
+        name:"irb_submit_application", arguments:{applicationId:42, ...consent},
+      }})
+    ).json();
+    const revision="b".repeat(64);
+    for (const declined of [{}, {revision}, {revision,allowAiScreening:false}, {revision,allowAiScreening:"true"}, {allowAiScreening:true}]) {
+      expect((await submit(declined)).status).toBe(400);
+      expect(await tool(declined)).toMatchObject({error:{code:-32602}});
     }
+    expect(mocks.submit).not.toHaveBeenCalled();
+    const granted={revision,allowAiScreening:true};
+    expect((await submit(granted)).status).toBe(200);
+    await tool(granted);
+    expect(mocks.submit.mock.calls).toEqual([[{id:42,...granted}],[{id:42,...granted}]]);
   });
   it("rejects unknown properties, coercible IDs and malformed message items before mutation", async () => {
     for (const args of [

@@ -28,11 +28,12 @@ import {
   Ban, EyeOff, RotateCcw, RefreshCw, Filter, MessageSquare, LogOut
 } from "lucide-react";
 import { Logo } from "@/components/design/Logo";
+import { OwnerStatistics } from "@/components/OwnerStatistics";
 import { AiSwarmConsole } from "@/components/AiSwarmConsole";
 import { canEditApplication } from "@shared/applicationWorkflow";
 import { STATUS_LABELS, STATUS_COLORS } from "@shared/types";
 import type { ApplicationStatus } from "@shared/types";
-import { Bot } from "lucide-react";
+import { Bot, ChartColumnIncreasing } from "lucide-react";
 
 export default function AdminDashboard() {
   const { user, isAuthenticated, logout, loading } = useAuth();
@@ -107,7 +108,9 @@ export default function AdminDashboard() {
         <h1 className="text-2xl font-bold mb-6">{isAr ? "لوحة الإدارة" : "Administration Panel"}</h1>
 
         <Tabs value={section} onValueChange={tab => { setInitialFilter("all"); setSection(tab); }} dir={isAr ? "rtl" : "ltr"} className="gap-5">
-          <TabsList className="h-auto w-full flex-wrap gap-1 p-1 [&>button]:h-10">
+          <TabsList className={`h-auto w-full flex-wrap gap-1 p-1 [&>button]:min-h-10 ${isOwner
+            ? "grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 [&>button]:h-auto [&>button]:whitespace-normal"
+            : "[&>button]:h-10"}`}>
             <TabsTrigger value="overview"><BarChart3 className="h-4 w-4 me-1" /> {isAr ? "نظرة عامة" : "Overview"}</TabsTrigger>
             <TabsTrigger value="applications"><FileText className="h-4 w-4 me-1" /> {isAr ? "الطلبات" : "Applications"}</TabsTrigger>
             <TabsTrigger value="committee"><Users className="h-4 w-4 me-1" /> {isAr ? "اللجنة" : "Committee"}</TabsTrigger>
@@ -117,6 +120,7 @@ export default function AdminDashboard() {
             {isOwner && (
               <TabsTrigger value="aiswarm"><Bot className="h-4 w-4 me-1" /> {isAr ? "سرب الذكاء" : "AI Swarm"}</TabsTrigger>
             )}
+            {isOwner && <TabsTrigger value="statistics"><ChartColumnIncreasing className="h-4 w-4" /> {t("nav.statistics")}</TabsTrigger>}
           </TabsList>
 
           <TabsContent value="overview"><OperationsOverview open={setSection} filter={status => {setInitialFilter(status);setSection("applications");}} /></TabsContent>
@@ -126,6 +130,7 @@ export default function AdminDashboard() {
           {isOwner && <TabsContent value="oversight"><OwnerOversight safety={<SafetyTab />} /></TabsContent>}
           <TabsContent value="users"><UsersTab owner={isOwner} /></TabsContent>
           {isOwner && <TabsContent value="aiswarm"><AiSwarmConsole /></TabsContent>}
+          {isOwner && <TabsContent value="statistics"><OwnerStatistics /></TabsContent>}
         </Tabs>
       </div>
     </div>

@@ -309,7 +309,7 @@ let screeningPoller: AdaptivePoller | null = null;
 /** Start work on a fresh submission now instead of waiting for the idle poll. */
 export function wakeSubmissionScreeningWorker(): void { screeningPoller?.wake(); }
 
-/** Applicants see progress only. Scores, findings and outcomes stay in the confidential reviewer workspace. */
+/** Only the owner reviewing another applicant can see detailed findings. Other viewers receive progress only. */
 export function applicantScreeningView(status: Awaited<ReturnType<typeof getSubmissionScreeningStatus>>) {
   if (!status) return null;
   const active = status.status === "pending" || status.status === "running";

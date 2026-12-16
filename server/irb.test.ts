@@ -193,7 +193,7 @@ describe("application.submit", () => {
   it("rejects unauthenticated users", async () => {
     const ctx = createUnauthContext();
     const caller = appRouter.createCaller(ctx);
-    await expect(caller.application.submit({ id: 1 })).rejects.toThrow();
+    await expect(caller.application.submit({ id: 1, revision: "a".repeat(64), allowAiScreening: true })).rejects.toThrow();
   });
 });
 

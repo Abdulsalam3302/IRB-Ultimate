@@ -148,7 +148,7 @@ export function AdvisorySubmission({
   isAr: boolean;
   busy: boolean;
   pending: boolean;
-  submit: (allowAiScreening: boolean) => Promise<void>;
+  submit: (allowAiScreening: true) => Promise<void>;
 }) {
   const [acknowledged, setAcknowledged] = useState(false);
   const [consent, setConsent] = useState(false);
@@ -158,7 +158,7 @@ export function AdvisorySubmission({
       aria-labelledby="advisory-heading"
       onSubmit={event => {
         event.preventDefault();
-        if (busy || !acknowledged) return;
+        if (busy || !acknowledged || !consent) return;
         void submit(consent);
         setAcknowledged(false);
         setConsent(false);
@@ -195,6 +195,7 @@ export function AdvisorySubmission({
         <input
           id="advisory-ai-consent"
           type="checkbox"
+          required
           className="mt-1 size-4 shrink-0 accent-primary"
           autoComplete="off"
           disabled={busy}
@@ -204,13 +205,13 @@ export function AdvisorySubmission({
         <span className="space-y-1">
           <span className="block font-medium">
             {isAr
-              ? "اختياري · أسمح بالفحص الآلي عبر MiniMax"
-              : "Optional · I authorize MiniMax screening"}
+              ? "أوافق على المراجعة التلقائية عبر MiniMax لهذه النسخة"
+              : "I authorize automatic MiniMax review of this version"}
           </span>
           <span className="block text-muted-foreground">
             {isAr
-              ? "بموافقتك تبدأ المراجعة بالذكاء الاصطناعي تلقائيًا بعد اجتياز فحوص الخصوصية. قد تعالج MiniMax نص بروتوكول هذه النسخة خارج السعودية. تُستبعد حقول التواصل مع الباحث الرئيس والمرفقات والمحادثة. دون موافقتك يقتصر الفحص على المنصة."
-              : "With your consent, AI Swarm Review runs automatically after privacy checks. MiniMax may process this version’s protocol text outside Saudi Arabia. Investigator contact fields, attachments and chat are excluded. Leave this unchecked for local checks only."}
+              ? "تبدأ المراجعة بعد فحوص الخصوصية. قد تعالج MiniMax نص البروتوكول خارج السعودية. تُستبعد بيانات التواصل والمرفقات والمحادثة. يطّلع مالك المنصة وحده على نتائج الفحص التفصيلية. يمكنك حفظ المسودة أو طلب إيصال دون إرسالها للمراجعة."
+              : "AI Swarm Review starts after privacy checks. MiniMax may process the protocol text outside Saudi Arabia. Contact fields, attachments and chat are excluded. Only the platform owner sees the detailed findings. You can save your draft or get a receipt without requesting review."}
           </span>
         </span>
       </label>
@@ -218,7 +219,7 @@ export function AdvisorySubmission({
         type="submit"
         id="advisory-submit"
         className="w-full min-h-11 h-auto whitespace-normal"
-        disabled={busy || !acknowledged}
+        disabled={busy || !acknowledged || !consent}
       >
         {pending ? (
           <Loader2 aria-hidden className="animate-spin" />

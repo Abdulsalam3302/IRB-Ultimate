@@ -63,6 +63,7 @@ services:
       DATABASE_POOL_MAX: "8"
       DATABASE_QUEUE_MAX: "40"
       STAFF_MFA_REQUIRED: "true"
+      SUPABASE_AUTH_DISABLED: "true"
       DEV_LOGIN_ENABLED: "0"
       PILOT_LOGIN_ENABLED: "0"
       IRB_ISSUANCE_ENABLED: "false"
@@ -128,6 +129,7 @@ networks:
 volumes:
   primary: {}
   secondary: {}
-  certificate-cache: {}
+  certificate-cache:
+    name: ${IRB_CERTIFICATE_VOLUME:-irb-live_certificate-cache}
   certificates: {}
   config: {}

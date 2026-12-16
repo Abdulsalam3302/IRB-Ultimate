@@ -485,13 +485,13 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleEn: "How We Use Information",
         titleAr: "كيف نستخدم المعلومات",
         bodyEn: [
-          "To prepare applications, support optional AI checks and maintain activity records.",
+          "To prepare applications, keep activity records and screen submitted versions. Advisory submission requires permission for MiniMax to process the protocol text, potentially outside Saudi Arabia. You can keep a private draft without screening.",
           "Where formally authorized, to support committee review and the issuance and verification of decision records.",
           "AI assistance sends relevant request content to the model provider configured by the operator. Protocol text and chat may contain confidential information; use de-identified examples and review what you share.",
           "We measure visits to selected public pages using a temporary random page-session ID, the page path, device category and country when available. We skip application and verification pages, exclude query strings, and respect Do Not Track and Global Privacy Control. These counts use no tracking cookies or third-party analytics scripts.",
         ],
         bodyAr: [
-          "لإعداد الطلبات ودعم الفحوص الاختيارية بالذكاء الاصطناعي وحفظ سجلات النشاط.",
+          "لإعداد الطلبات وحفظ سجلات النشاط وفحص النسخ المقدمة. يتطلب الإرسال للاستشارة الموافقة على معالجة MiniMax لنص البروتوكول، وقد تتم المعالجة خارج السعودية. يمكن حفظ مسودة خاصة دون فحص.",
           "عند توفّر التفويض الرسمي، لدعم مراجعة اللجنة وإصدار سجلات القرارات والتحقق منها.",
           "ترسل المساعدة بالذكاء الاصطناعي المحتوى اللازم للطلب إلى مزود النموذج الذي يضبطه المشغل. قد تتضمن نصوص البروتوكول والمحادثة معلومات سرية؛ استخدم أمثلة منزوعة الهوية وراجع ما تشاركه.",
           "نقيس زيارات صفحات عامة محددة بمعرّف جلسة عشوائي مؤقت ومسار الصفحة وفئة الجهاز والدولة إن توفرت. نستثني صفحات الطلبات والتحقق ومعاملات الروابط، ونحترم إشارات عدم التتبع والتحكم العالمي في الخصوصية. لا نستخدم ملفات تعريف ارتباط للتتبع أو برامج تحليلات خارجية لهذا القياس.",

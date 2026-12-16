@@ -54,7 +54,8 @@ function roleForUser(openId: string): "admin" | undefined {
 }
 
 export function registerSupabaseAuthRoutes(app: Express) {
-  if (!ENV.supabaseUrl) return;
+  // Private document storage can remain enabled on native-only deployments.
+  if (!ENV.supabaseUrl || process.env.SUPABASE_AUTH_DISABLED === "true") return;
 
   console.log("[SupabaseAuth] Session bridge enabled at POST /api/auth/supabase/session");
 

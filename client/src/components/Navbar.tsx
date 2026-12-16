@@ -6,9 +6,19 @@ import { PlatformNotice } from "@/components/PlatformNotice";
 import { useT } from "@/contexts/LanguageContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { getLoginUrl } from "@/const";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Link, useLocation } from "wouter";
 import { Logo } from "@/components/design/Logo";
-import { ArrowLeft, ArrowRight, ChevronRight, Search, Sun, Moon, LogOut, LayoutDashboard } from "lucide-react";
+import { Menu, ArrowLeft, ArrowRight, ChevronRight, Search, Sun, Moon, LogOut, LayoutDashboard } from "lucide-react";
+
+const links = [
+  ["/verify","nav.verify"],
+  ["/registry","nav.registry"],
+  ["/resources","nav.resources"],
+  ["/about","nav.about"],
+  ["/disclaimer","nav.disclaimer"],
+  ["/policy","nav.policy"],
+] as const;
 
 interface NavbarProps {
   showBack?: boolean;
@@ -54,21 +64,28 @@ export function Navbar({ showBack, backTo = "/", backLabel, beforeLeave }: Navba
             </Button>
           ) : (
             <>
-              <Button variant="ghost" size="sm" onClick={() => setLocation("/verify")} className="hidden sm:inline-flex transition-apple">
-                <Search className="h-3.5 w-3.5 me-1" /> {t("nav.verify")}
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => setLocation("/registry")} className="hidden md:inline-flex transition-apple">
-                {t("nav.registry")}
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => setLocation("/resources")} className="hidden md:inline-flex transition-apple">
-                {t("nav.resources")}
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => setLocation("/disclaimer")} className="hidden lg:inline-flex transition-apple">
-                {t("nav.disclaimer")}
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => setLocation("/policy")} className="hidden xl:inline-flex transition-apple">
-                {t("nav.policy")}
-              </Button>
+              <div className="hidden xl:flex items-center">
+                {links.map(([href,label]) => (
+                  <Button key={href} variant="ghost" size="sm" asChild>
+                    <Link href={href}>
+                      {href === "/verify" && <Search className="h-3.5 w-3.5" aria-hidden />}
+                      {t(label)}
+                    </Link>
+                  </Button>
+                ))}
+              </div>
+              <DropdownMenu dir={isRtl ? "rtl" : "ltr"}>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon" className="xl:hidden size-8" aria-label={isRtl ? "قائمة التنقل" : "Navigation menu"}>
+                    <Menu className="size-5" aria-hidden />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {links.map(([href,label]) => (
+                    <DropdownMenuItem key={href} asChild><Link href={href}>{t(label)}</Link></DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
               {isAuthenticated ? (
                 <Button size="sm" className="bg-forest-900 hover:bg-forest-800 text-cream-50 shadow-sm" aria-label={t("nav.dashboard")} onClick={() => setLocation("/dashboard")}>
                   <LayoutDashboard className="h-4 w-4 sm:hidden" /><span className="hidden sm:inline">{t("nav.dashboard")}</span><ForwardArrow className="hidden sm:block h-4 w-4 ms-1" />

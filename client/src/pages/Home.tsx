@@ -37,35 +37,41 @@ export default function Home() {
   const ChevronIcon = isRtl ? ArrowLeft : ChevronRight;
 
   return (
-    <div className="min-h-screen bg-cream-50">
+    <div className="min-h-screen bg-cream-50 text-ink dark:bg-background dark:text-foreground">
       <nav className="sticky top-0 z-50 glass border-b border-forest-900/10">
-        <div className="container flex h-16 items-center justify-between gap-4">
-          <Logo size={32} />
+        <div className="container flex flex-wrap min-h-16 items-center justify-between gap-x-2 gap-y-1 py-2">
+          <Logo size={32} className={isAuthenticated ? "max-[419px]:[&>span]:hidden" : "max-[359px]:[&>span]:hidden"} />
+          <div className="order-last flex w-full items-center justify-center gap-1 border-t border-forest-900/10 pt-1 text-sm font-medium md:order-none md:w-auto md:ms-auto md:border-none md:pt-0">
+            <Link href="/verify" className="inline-flex items-center gap-1 rounded-lg px-2 py-2 hover:bg-forest-900/5 md:px-3">
+              <Search aria-hidden className="size-3.5 max-[379px]:hidden" /> {t("nav.verify")}
+            </Link>
+            <Link href="/resources" className="rounded-lg px-2 py-2 hover:bg-forest-900/5 md:px-3">
+              {t("nav.resources")}
+            </Link>
+            <Link href="/about" className="rounded-lg px-2 py-2 hover:bg-forest-900/5 md:px-3">
+              {t("nav.about")}
+            </Link>
+          </div>
           <div className="flex items-center gap-1 sm:gap-2">
             <LanguageToggle />
-            <Button variant="ghost" size="sm" onClick={() => setLocation("/verify")} className="hidden sm:inline-flex">
-              <Search className="h-3.5 w-3.5 me-1" /> {t("nav.verify")}
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setLocation("/resources")} className="hidden md:inline-flex">
-              {t("nav.resources")}
-            </Button>
             {isAuthenticated ? (
               <>
                 <Button size="sm" className="bg-forest-900 hover:bg-forest-800 text-cream-50" onClick={() => setLocation("/dashboard")}>
-                  {t("nav.dashboard")} <ChevronIcon className="h-4 w-4 ms-1" />
+                  {t("nav.dashboard")} <ChevronIcon className="size-4 max-sm:hidden" aria-hidden />
                 </Button>
                 <Button
                   variant="ghost"
                   size="sm"
                   title={t("nav.logout")}
+                  aria-label={t("nav.logout")}
                   onClick={async () => { try { await logout(); window.location.href = "/"; } catch { toast.error(isRtl ? "تعذر تأكيد تسجيل الخروج. حاول مرة أخرى." : "Sign-out could not be confirmed. Please retry."); } }}
                 >
-                  <LogOut className="h-3.5 w-3.5 me-1" /> {t("nav.logout")}
+                  <LogOut aria-hidden className="size-4" /> <span className="hidden lg:inline">{t("nav.logout")}</span>
                 </Button>
               </>
             ) : (
-              <Button size="sm" className="bg-forest-900 hover:bg-forest-800 text-cream-50" onClick={() => { window.location.href = getLoginUrl(); }}>
-                {t("nav.login")} <ChevronIcon className="h-4 w-4 ms-1" />
+              <Button size="sm" className="bg-forest-900 hover:bg-forest-800 text-cream-50" onClick={handleStartApplication}>
+                {t("nav.login")} <ChevronIcon aria-hidden className="size-4" />
               </Button>
             )}
           </div>
@@ -73,17 +79,16 @@ export default function Home() {
       </nav>
 
       {/* Hero — design v0.2 */}
-      <section className="relative grain overflow-hidden bg-gradient-to-b from-white to-[#f6faf8]">
+      <section className="relative grain after:opacity-20 overflow-hidden bg-gradient-to-b from-white to-[#f6faf8] dark:from-background dark:to-card">
         <div className="absolute -end-40 -top-20 w-[640px] h-[640px] rounded-full bg-[radial-gradient(circle,rgba(16,185,129,0.10),transparent_60%)]" />
-        <div className="container relative py-20 lg:py-28 grid lg:grid-cols-12 gap-10 items-center">
-          <div className="lg:col-span-7">
-            <Stamp>{t("hero.badge")}</Stamp>
-            <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-forest-900 leading-[1.05] mt-6">
+        <div className="container relative grid items-center gap-12 py-14 sm:py-20 lg:grid-cols-12 lg:py-28">
+          <div className="min-w-0 lg:col-span-7">
+            <Stamp className="max-sm:text-[11px] max-sm:tracking-[0.07em] rtl:tracking-normal rtl:font-sans rtl:text-sm">{t("hero.badge")}</Stamp>
+            <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-forest-900 dark:text-forest-100 leading-[1.05] rtl:leading-snug rtl:font-sans mt-6">
               {t("hero.subtitle")}
             </h1>
-            <p className="mt-6 text-lg text-ink-soft max-w-xl leading-relaxed">{t("hero.desc")}</p>
-            <p className="mt-4 max-w-xl text-sm leading-relaxed font-medium text-forest-900">{isRtl ? offer.scope.ar : offer.scope.en}</p>
-            <div className="mt-8 flex flex-col sm:flex-row gap-3">
+            <p className="mt-6 text-lg text-ink-soft dark:text-foreground max-w-xl leading-relaxed">{t("hero.desc")}</p>
+            <div className="mt-8 flex flex-col flex-wrap sm:flex-row gap-3">
               <Button size="lg" className="bg-forest-900 hover:bg-forest-800 text-cream-50 h-12 px-8" onClick={handleStartApplication}>
                 {t("hero.apply")} <ArrowIcon className="ms-2 h-5 w-5" />
               </Button>
@@ -91,11 +96,11 @@ export default function Home() {
                 <Shield className="h-4 w-4 me-2" /> {t("hero.verify")}
               </Button>
             </div>
-            <Link href="/institutions" className="mt-6 inline-flex items-center gap-2 text-forest-900 font-medium underline underline-offset-4">
+            <Link href="/institutions" className="mt-6 inline-flex items-center gap-2 text-forest-900 dark:text-forest-100 font-medium underline underline-offset-4">
               {isRtl ? "للجهات · طلب المشاركة في مبادرة Digital IRB" : "For institutions · Apply to Digital IRB"}
               <ArrowIcon aria-hidden className="h-4 w-4" />
             </Link>
-            <div className="mt-8 flex flex-wrap gap-4 text-[12.5px] text-ink-muted">
+            <div className="mt-8 flex flex-wrap gap-4 text-[12.5px] text-ink-soft dark:text-muted-foreground">
               {[t("footer.stamp.pdpl"), t("footer.stamp.nbceGuidelines"), t("footer.stamp.helsinki")].map(item => (
                 <span key={item} className="inline-flex items-center gap-1.5">
                   <Check className="h-3.5 w-3.5 text-jade-600" /> {item}
@@ -103,46 +108,36 @@ export default function Home() {
               ))}
             </div>
           </div>
-          <div className="lg:col-span-5">
-            <div className="irb-card p-8 shadow-lift relative">
-              <div className="flex items-center justify-between gap-4">
-                <h2 className="font-display text-xl font-semibold text-forest-900">
-                  {isRtl ? "قائمة تحقّق المسودة" : "Draft checklist"}
-                </h2>
-                <Logo size={36} withText={false} />
+          <figure className="min-w-0 lg:col-span-5">
+            <div className="irb-card relative shadow-lift px-6 pt-10 pb-7 sm:px-8">
+              <div className="absolute -top-4 start-2 sm:-start-3">
+                <div className="seal bg-white rtl:font-sans rtl:tracking-normal">{isRtl ? "نموذج توضيحي" : "Illustration only"}</div>
               </div>
-              <ul className="mt-5 divide-y divide-forest-900/10">
-                {[
-                  isRtl ? "سؤال البحث وأهداف الدراسة" : "Research question and objectives",
-                  isRtl ? "المنهجية واختيار المشاركين" : "Methods and participant selection",
-                  isRtl ? "الموافقة المستنيرة وتقييم المخاطر" : "Consent and risk assessment",
-                  isRtl ? "السرية وحماية البيانات" : "Confidentiality and data protection",
-                ].map(item => <li key={item} className="flex items-center gap-3 py-3 text-sm">
-                  <FileCheck aria-hidden className="h-4 w-4 shrink-0 text-jade-700" /> {item}
-                </li>)}
-              </ul>
-              <Link href="/resources/guideline/irb-application-checklist" className="mt-4 inline-flex items-center gap-2 font-medium text-forest-900 hover:underline">
-                {isRtl ? "افتح القائمة الكاملة" : "Open the full checklist"} <ArrowIcon aria-hidden className="h-4 w-4" />
-              </Link>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="font-mono text-[11px] tracking-[0.13em] rtl:tracking-normal rtl:font-sans rtl:text-sm uppercase text-ink-soft dark:text-muted-foreground">
+                    {isRtl ? "شهادة موافقة IRB — نموذج توضيحي" : "Certificate of IRB approval — sample"}
+                  </div>
+                  <div dir="ltr" className="font-display text-lg sm:text-xl font-semibold text-forest-900 dark:text-forest-100 mt-2 num">IRB-SA-XXXX-00000</div>
+                </div>
+                <Logo size={36} className="shrink-0 rounded-md bg-white" withText={false} />
+              </div>
+              <div className="hair h-px my-5" />
+              <dl className="grid grid-cols-[2fr_3fr] gap-x-3 gap-y-3 text-sm">
+                <dt className="text-ink-soft dark:text-muted-foreground">{isRtl ? "القرار" : "Decision"}</dt>
+                <dd className="text-jade-700 dark:text-jade-400 font-semibold">{isRtl ? "بانتظار المراجعة" : "Awaiting review"}</dd>
+                <dt className="text-ink-soft dark:text-muted-foreground">{isRtl ? "صاحب القرار" : "Decision maker"}</dt>
+                <dd className="text-forest-900 dark:text-forest-100 font-medium">{isRtl ? "اللجنة البشرية المختصة" : "Responsible human committee"}</dd>
+              </dl>
             </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Stat band */}
-      <section className="border-y border-forest-900/10 bg-cream-50">
-        <div className="container py-10 grid sm:grid-cols-2 lg:grid-cols-4 gap-8">
-          {[
-            [t("stats.target"), t("stats.targetDesc")],
-            [t("stats.ai"), t("stats.aiDesc")],
-            [t("stats.committee"), t("stats.committeeDesc")],
-            [t("stats.digital"), t("stats.digitalDesc")],
-          ].map(([v, sub], i) => (
-            <div key={i}>
-              <div className="font-display text-3xl font-bold text-forest-900 num">{v}</div>
-              <div className="text-[12.5px] text-ink-soft mt-1">{sub}</div>
-            </div>
-          ))}
+            <figcaption className="mt-5 text-sm text-ink-soft dark:text-muted-foreground leading-relaxed text-center px-2">
+              {offer.preparation
+                ? isRtl
+                  ? "نستقبل المسودات غير السرية للاستشارة فقط. التقديم الرسمي وإصدار الشهادات بانتظار اعتماد اللجنة."
+                  : "Advisory review is open for non-confidential drafts. Formal intake and certificate issuance await committee authorization."
+                : isRtl ? offer.scope.ar : offer.scope.en}
+            </figcaption>
+          </figure>
         </div>
       </section>
 
@@ -170,8 +165,7 @@ export default function Home() {
       {/* Features — Apple-style grid */}
       <section className="py-24">
         <div className="container">
-          <div className="text-center mb-16">
-            <Stamp className="mb-4">{t("features.title")}</Stamp>
+          <div className="text-center mb-14">
             <h2 className="text-3xl sm:text-4xl font-bold tracking-tight">{t("features.title")}</h2>
           </div>
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -200,11 +194,11 @@ export default function Home() {
         <div className="grid lg:grid-cols-12 gap-8 mb-10">
           <div className="lg:col-span-4">
             <Stamp>{t("how.title")}</Stamp>
-            <h2 className="font-display text-3xl sm:text-4xl font-bold text-forest-900 mt-4 leading-tight">
+            <h2 className="font-display text-3xl sm:text-4xl font-bold text-forest-900 dark:text-forest-100 mt-4 leading-tight">
               {isRtl ? "أربع محطات. بلا ورق." : "Four checkpoints. Zero paper."}
             </h2>
           </div>
-          <p className="lg:col-span-7 lg:col-start-6 text-ink-soft leading-relaxed self-end">
+          <p className="lg:col-span-7 lg:col-start-6 text-ink-soft dark:text-muted-foreground leading-relaxed self-end">
             {t("mission.text")}
           </p>
         </div>
@@ -219,8 +213,8 @@ export default function Home() {
                 <span className="w-10 h-10 rounded-lg bg-forest-50 text-forest-900 flex items-center justify-center">
                   <Icon className="h-5 w-5" />
                 </span>
-                <h3 className="font-display text-lg font-bold text-forest-900">{isRtl ? titleAr : titleEn}</h3>
-                <p className="text-[13.5px] text-ink-soft leading-relaxed flex-1">{isRtl ? bodyAr : bodyEn}</p>
+                <h3 className="font-display text-lg font-bold text-forest-900 dark:text-forest-100">{isRtl ? titleAr : titleEn}</h3>
+                <p className="text-[13.5px] text-ink-soft dark:text-muted-foreground leading-relaxed flex-1">{isRtl ? bodyAr : bodyEn}</p>
               </li>
             );
           })}
@@ -234,19 +228,24 @@ export default function Home() {
             <h2 className="text-3xl sm:text-4xl font-bold tracking-tight mb-5">
               {t("hero.cta.title")}
             </h2>
-            <p className="text-muted-foreground text-lg max-w-xl mx-auto mb-10 leading-relaxed">
+            <p className="text-muted-foreground text-lg max-w-xl mx-auto mb-6 leading-relaxed">
               {t("hero.cta.desc")}
             </p>
             <Button size="lg" className="bg-forest-900 hover:bg-forest-800 text-cream-50 text-base px-10 h-13 shadow-lg" onClick={handleStartApplication}>
               {t("hero.apply")} <ArrowIcon className="ms-2 h-5 w-5" />
             </Button>
+            <div className="mt-5">
+              <Link href="/resources/guideline/irb-application-checklist" className="inline-flex items-center gap-2 font-medium text-primary hover:underline">
+                {isRtl ? "افتح قائمة التحقق الكاملة" : "Open the full checklist"} <ArrowIcon aria-hidden className="h-4 w-4" />
+              </Link>
+            </div>
           </div>
         </div>
       </section>
 
       <section className="container py-16 max-w-4xl" aria-labelledby="faq-heading">
         <h2 id="faq-heading" className="text-3xl font-bold mb-6">{isRtl ? "أسئلة شائعة" : "Common questions"}</h2>
-        <div className="space-y-4">{faqs.map(faq => <details key={faq.qEn} className="rounded-xl border p-5 bg-white"><summary className="cursor-pointer font-semibold">{isRtl ? faq.qAr : faq.qEn}</summary><p className="mt-3 text-ink-soft leading-relaxed">{isRtl ? faq.aAr : faq.aEn}</p></details>)}</div>
+        <div className="space-y-4">{faqs.map(faq => <details key={faq.qEn} className="rounded-xl border p-5 bg-card"><summary className="cursor-pointer font-semibold">{isRtl ? faq.qAr : faq.qEn}</summary><p className="mt-3 text-ink-soft dark:text-muted-foreground leading-relaxed">{isRtl ? faq.aAr : faq.aEn}</p></details>)}</div>
         <p className="mt-6 text-sm"><Link href="/policy" className="underline">{t("nav.policy")}</Link> · <Link href="/resources/guideline/privacy-policy" className="underline">{t("footer.privacy")}</Link> · <Link href="/support" className="underline">{t("nav.support")}</Link></p>
       </section>
       <SiteFooter />

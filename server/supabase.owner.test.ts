@@ -90,3 +90,15 @@ describe("Supabase owner bootstrap uses subject authority", () => {
     expect(fixture.upsertUser.mock.calls[1][0]).toHaveProperty("role", "admin");
   });
 });
+
+it("can use Supabase for private files without mounting a second login provider", async () => {
+  vi.stubEnv("SUPABASE_AUTH_DISABLED", "true");
+  try {
+    const { registerSupabaseAuthRoutes } = await import("./_core/supabaseAuth");
+    const post = vi.fn();
+    registerSupabaseAuthRoutes({ post } as unknown as Express);
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

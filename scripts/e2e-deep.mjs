@@ -58,7 +58,7 @@ async function mobileSweep(browser) {
   });
   const page = await ctx.newPage();
   attach(page, findings.mobile);
-  for (const route of ["/", "/dashboard", "/admin", "/profile", "/verify", "/resources", "/support", "/statistics"]) {
+  for (const route of ["/", "/dashboard", "/admin", "/profile", "/verify", "/resources", "/support", "/about"]) {
     try {
       await page.goto(BASE + route, { waitUntil: "networkidle", timeout: 15000 });
       // Detect horizontal overflow — common bug on mobile.

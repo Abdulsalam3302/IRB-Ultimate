@@ -288,13 +288,13 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     issuingInstitution: "مؤسسة اختبار افتراضية",
     ncbeRegistrationReference: "Synthetic registration fixture",
     signatoryAuthorizationReference: "Synthetic delegation fixture",
-    signatoryVerified: true, approvalPacketVerified: true,
+    signatoryVerified: true,
   } as const;
 
   it("requires institutional activation and human quorum, then commits approval once", async () => {
     const app = await application();
     await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
-    const decide = () => db.finalizeApplicationDecision({ ...authority, applicationId: app.id, actorUserId: humans[0].id, decision: "approved", notes: "Synthetic human committee decision", minutesReference:"Test-1",round:1,independent:true,assessedCategory:"full_board" });
+    const decide = () => db.finalizeApplicationDecision({ ...authority, approvalPacketVerified: true, applicationId: app.id, actorUserId: humans[0].id, decision: "approved", notes: "Synthetic human committee decision", minutesReference:"Test-1",round:1,independent:true,assessedCategory:"full_board" });
     delete process.env.IRB_ISSUANCE_ENABLED;
     await expect(decide()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     process.env.IRB_ISSUANCE_ENABLED = "true";
@@ -342,6 +342,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     await expect(db.finalizeApplicationDecision(input)).resolves.toMatchObject({status:"rejected"});
     const record = (await db.getAuditLogByApplication(app.id)).find(row => row.action === "admin_rejected");
     expect(JSON.parse(record!.details!)).toMatchObject(authority);
+    expect(JSON.parse(record!.details!)).not.toHaveProperty("approvalPacketVerified");
     await caller(humans[0]).admin.allowResubmission({applicationId:app.id});
     await db.submitApplicationForReview(app.id,applicant.id, await permission((await db.getApplicationById(app.id))!));
     expect(await db.getApplicationById(app.id)).toMatchObject({submissionCount:2,humanDecisionAt:null,humanDecisionByUserId:null,rejectionReason:null});

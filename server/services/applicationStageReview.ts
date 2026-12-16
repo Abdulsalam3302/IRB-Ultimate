@@ -72,7 +72,7 @@ export async function evaluateStageSnapshot(
     // Give a slow twelve-field review one useful window within the existing
     // deadline. Never spend another allowance replaying it after a timeout.
     const limit = index > 0 ? 10_000 : stage === 2 ? 32_000 : 24_000;
-    const options = { timeoutMs: Math.min(limit, remaining - 5500), skipLiterature: mode === "screening" || index > 0 };
+    const options = { timeoutMs: Math.min(limit, remaining - 5500) };
     const gateway = mode === "screening" && stage === 1
       ? { ...data, principalInvestigator: "Provided, withheld for privacy", piInstitution: "Provided, withheld for privacy", piDepartment: "Provided, withheld for privacy" }
       : data;

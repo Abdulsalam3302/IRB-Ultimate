@@ -326,7 +326,13 @@ export async function exportUserData(userId: number) {
     amendments: ams,
     fileUploads: files,
     notifications: myNotifications,
-    auditTrail: myAudit,
+    // Preserve the signer's event history without exporting committee records
+    // to a personal download, even after a change in the signer's role.
+    auditTrail: myAudit.map(event =>
+      event.action === "admin_approved" || event.action === "admin_rejected"
+        ? { ...event, details: null }
+        : event
+    ),
     supportTickets: myTickets,
     chatApplicationMessages: chatTurns,
   };
@@ -686,9 +692,27 @@ export async function retractApprovedStudy(input: {
   });
 }
 
+type DecisionReferences = {
+  issuingInstitution: string;
+  ncbeRegistrationReference: string;
+  signatoryAuthorizationReference: string;
+  minutesReference: string;
+};
+
+/** Check original input before trimming. Control and direction overrides can obscure a reference. */
+export function validDecisionReferences(record: DecisionReferences) {
+  const valid = (value: string, min: number) =>
+    typeof value === "string" && value.length <= 200 && value.trim().length >= min &&
+    /[\p{L}\p{N}]/u.test(value) && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+  return valid(record.issuingInstitution, 2) &&
+    valid(record.ncbeRegistrationReference, 1) &&
+    valid(record.signatoryAuthorizationReference, 1) &&
+    valid(record.minutesReference, 5);
+}
+
 /** Final decisions require an explicitly appointed independent human signer. */
-export async function finalizeApplicationDecision(input: {
-  applicationId: number; actorUserId: number; decision: "approved" | "rejected"; notes: string; minutesReference:string; round:number; assessedCategory:NonNullable<Application["irbCategory"]>; independent:true;
+export async function finalizeApplicationDecision(input: DecisionReferences & {
+  applicationId: number; actorUserId: number; decision: "approved" | "rejected"; notes: string; round:number; assessedCategory:NonNullable<Application["irbCategory"]>; independent:true; signatoryVerified: true;
 }) {
   const dbi = await getDb();
   if (!dbi) throw new Error("Database not available");
@@ -702,7 +726,9 @@ export async function finalizeApplicationDecision(input: {
       throw new TRPCError({ code: "FORBIDDEN", message: "An independent, appointed senior committee member must record the decision." });
     }
     if (!["under_review", "pending_admin"].includes(app.status) || !app.submittedAt) throw new TRPCError({ code: "CONFLICT", message: "A decision can only be made on a submitted application awaiting human review." });
-    if (input.round!==app.submissionCount || input.assessedCategory!==app.irbCategory || !input.independent || input.minutesReference.trim().length<5 || input.notes.trim().length<20)
+    if (input.signatoryVerified !== true || !validDecisionReferences(input))
+      throw new TRPCError({code:"BAD_REQUEST",message:"Check the issuing institution, registration, signatory authorization and minutes references."});
+    if (input.round!==app.submissionCount || input.assessedCategory!==app.irbCategory || input.independent !== true || input.notes.trim().length<20)
       throw new TRPCError({code:"CONFLICT",message:"Check the review round, category and signed decision record."});
     if (!issuanceEnabled()) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Certificate issuance is disabled pending institutional authority and qualified committee activation." });
     if (input.decision === "approved") {
@@ -730,7 +756,26 @@ export async function finalizeApplicationDecision(input: {
     const irbNumber = input.decision === "approved" ? `IRB-SA-${new Date().getUTCFullYear()}-${randomBytes(10).toString("hex").toUpperCase()}` : null;
     await tx.update(applications).set({ status, irbNumber, humanDecisionAt: new Date(), humanDecisionByUserId: input.actorUserId, adminNotes: input.notes || null, approvedAt: input.decision === "approved" ? new Date() : null, rejectionReason: input.decision === "rejected" ? input.notes || "Application rejected by the human committee" : null, certificateUrl: null }).where(eq(applications.id, app.id));
     await tx.update(reviewAssignments).set({ status: "expired" }).where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "pending")));
-    await tx.insert(auditLog).values({ applicationId: app.id, userId: input.actorUserId, actorRole: auditActorRole(input.actorUserId), action: input.decision === "approved" ? "admin_approved" : "admin_rejected", details: `Independence and category confirmed. Record ${input.minutesReference}, round ${input.round}, ${input.assessedCategory}. ${input.notes}${irbNumber ? ` IRB Number: ${irbNumber}` : ""}` });
+    // These references belong only to the private decision audit, never to the
+    // application fields used in certificates, public verification or email.
+    await tx.insert(auditLog).values({
+      applicationId: app.id,
+      userId: input.actorUserId,
+      actorRole: auditActorRole(input.actorUserId),
+      action: input.decision === "approved" ? "admin_approved" : "admin_rejected",
+      details: JSON.stringify({
+        issuingInstitution: input.issuingInstitution.trim(),
+        ncbeRegistrationReference: input.ncbeRegistrationReference.trim(),
+        signatoryAuthorizationReference: input.signatoryAuthorizationReference.trim(),
+        minutesReference: input.minutesReference.trim(),
+        signatoryVerified: input.signatoryVerified,
+        independent: input.independent,
+        round: input.round,
+        assessedCategory: input.assessedCategory,
+        notes: input.notes,
+        irbNumber,
+      }),
+    });
     const [updated] = await tx.select().from(applications).where(eq(applications.id, app.id));
     return updated;
   });

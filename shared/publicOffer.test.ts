@@ -22,6 +22,20 @@ describe("public IRB offer", () => {
     if (!offer.formal) expect(offer.scope.en).toContain("Formal intake and certificates are closed");
   });
 
+  it("keeps formal intake distinct from reviewer assignment and certificate issuance", () => {
+    const offer = getPublicOffer("open");
+    expect(offer.preparation).toBe(false);
+    expect(offer.scope.en).toMatch(/accept formal applications.*may wait for reviewer assignment/);
+    expect(offer.scope.ar).toMatch(/نستقبل طلبات المراجعة الرسمية.*قيد الانتظار/);
+    expect(offer.scope.en).toMatch(/only after an authorized committee signatory records approval/);
+    expect(offer.scope.ar).toMatch(/لا تصدر شهادة الموافقة إلا بعد.*المفوّض بالتوقيع/);
+    expect(offer.steps[3][2]).toMatch(/consent.*MiniMax.*Wait for ethics approval/);
+    expect(offer.steps[3][3]).toMatch(/وافق.*MiniMax.*انتظر الموافقة الأخلاقية/);
+    const faqs = getPlatformFaqs(offer.scope);
+    expect(faqs[0]).toMatchObject({ aEn: offer.scope.en, aAr: offer.scope.ar });
+    expect(faqs.some(faq => faq.aEn.includes("in the queue after screening") && faq.aAr.includes("قائمة الانتظار بعد الفحص"))).toBe(true);
+  });
+
   it("does not advertise a turnaround in the FAQs or guides", () => {
     for (const mode of ["draft", "preparation", "open"]) {
       const offer = getPublicOffer(mode);

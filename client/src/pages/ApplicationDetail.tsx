@@ -532,7 +532,7 @@ export default function ApplicationDetail() {
               </Card>
             )}
 
-            <RelatedLiterature applicationId={app.id} />
+            <RelatedLiterature key={`literature-${app.id}`} />
 
             <Card>
               <CardHeader>

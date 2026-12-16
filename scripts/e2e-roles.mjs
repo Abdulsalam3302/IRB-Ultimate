@@ -676,11 +676,32 @@ async function senior(f) {
   const decision = ar ? "rejected" : "approved";
   const notes = "Synthetic committee decision with recorded rationale.";
   const minutesReference = "Synthetic minutes 123";
+  const authority = {
+    issuingInstitution: ar ? "مؤسسة اختبار افتراضية" : "Synthetic test institution",
+    ncbeRegistrationReference: "Synthetic registration fixture",
+    signatoryAuthorizationReference: "Synthetic signatory fixture",
+  };
   const confirm = "DECIDE-" + requestNumber;
   await form.locator('[name="category"]').selectOption("full_board");
   await form.locator('[name="decision"]').selectOption(decision);
   await form.locator('[name="reference"]').fill(minutesReference);
   await form.locator('[name="reason"]').fill(notes);
+  await form.locator('[name="confirm"]').fill(confirm);
+  await form.locator("button").click();
+  expect(
+    "institution, registration and signing authority are required",
+    !inputs("admin.finalDecision").length &&
+      (await form.locator("fieldset input:invalid").count()) === 3
+  );
+  for (const [field, value] of Object.entries(authority)) {
+    await form.locator('[name="' + field + '"]').fill(value);
+  }
+  await form.locator("button").click();
+  expect(
+    "signatory authority must be attested",
+    !inputs("admin.finalDecision").length &&
+      (await form.locator('[name="verified"]:invalid').count()) === 1
+  );
   await form.locator('[name="confirm"]').fill("DECIDE-" + appealNumber);
   await form.locator('input[type="checkbox"]').check();
   await form.locator("button").click();
@@ -701,7 +722,9 @@ async function senior(f) {
       assessedCategory: "full_board",
       notes,
       minutesReference,
+      ...authority,
       independent: true,
+      signatoryVerified: true,
       confirm,
     },
   ]);

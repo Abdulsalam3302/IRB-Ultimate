@@ -887,7 +887,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                         </p>
                       }
                     >
-                      <RelatedLiterature applicationId={app.id} />
+                      <RelatedLiterature key={app.id} />
                     </Suspense>
                   )}
                 </details>

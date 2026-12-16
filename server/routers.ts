@@ -42,6 +42,7 @@ import { appendUploadChunk, consumeUploadChunks } from "./services/uploadChunks"
 import type { TrpcContext } from "./_core/context";
 import * as emailService from "./emailService";
 import { searchLiterature } from "./literature";
+import { protectModelText } from "./_core/modelPrivacy";
 import { classifyUa, resolveCoarseGeo } from "./_core/analyticsGeo";
 import { analyticsPath } from "@shared/publicPaths";
 import { auditPage, exportReport, intakeMetrics, operationsQueue, performanceReport } from "./services/oversight";
@@ -563,8 +564,6 @@ const applicationRouter = router({
       }, app);
 
       // 3) Re-run Stage 1 review against the enhanced data.
-      // Skip literature on the post-enhance re-review — we already paid that
-      // cost (or raced it) on the applicant's prior review; shaves seconds.
       const review = await runStage1AiReview({
         researchType: app.researchType || "",
         irbCategory: app.irbCategory || "",
@@ -574,7 +573,6 @@ const applicationRouter = router({
         piDepartment: merged.piDepartment,
         fundingSource: merged.fundingSource,
         estimatedDuration: merged.estimatedDuration,
-        skipLiterature: true,
       });
 
       // 4) Persist the new review (skip if AI was unavailable).
@@ -1306,9 +1304,15 @@ const adminRouter = router({
   finalDecision: seniorProcedure.input(z.object({
     applicationId:z.number().int().positive(), round:z.number().int().positive(),
     decision:z.enum(["approved","rejected"]), notes:z.string().trim().min(20).max(4000),
-    minutesReference:z.string().trim().min(5).max(200), independent:z.literal(true),
+    issuingInstitution:z.string().min(2).max(200),
+    ncbeRegistrationReference:z.string().min(1).max(200),
+    signatoryAuthorizationReference:z.string().min(1).max(200),
+    minutesReference:z.string().min(5).max(200),
+    independent:z.literal(true), signatoryVerified:z.literal(true),
     assessedCategory:z.enum(["full_board","expedited","exempt"]), confirm:z.string().max(64)
-  }).strict()).mutation(async({ctx,input})=>{
+  }).strict().refine(record => db.validDecisionReferences(record), {
+    message: "Check the institution and decision references. Use single-line text without control characters.",
+  })).mutation(async({ctx,input})=>{
     if(input.confirm!==`DECIDE-${input.applicationId}`)throw new TRPCError({code:"BAD_REQUEST",message:"Confirmation does not match the application."});
     const decided=await db.finalizeApplicationDecision({...input,actorUserId:ctx.user.id});
     return storeDecisionCertificate(decided);
@@ -1734,47 +1738,33 @@ const amendmentsRouter = router({
 });
 
 // ─── Literature Router ─────────────────────────────────────────────────────
-// Cross-checks proposals against PubMed, ClinicalTrials.gov, Semantic Scholar,
-// OpenAlex (and Elicit when configured). Each source is queried in parallel
-// and individual failures degrade gracefully.
+// Only manually supplied public keywords can reach third-party search providers.
+// Keep the free-form API for existing clients. Browser requests use a POST body
+// so that keywords stay out of request URLs, logs and browser history.
+const publicKeywords = z.object({
+  query: z.string().trim().min(2).max(500).refine(value => {
+    try {
+      return !/[\u0000-\u001f\u007f]/.test(value) && protectModelText(value) === value;
+    } catch {
+      return false;
+    }
+  }, "Use public keywords without personal information or credentials."),
+  perSource: z.number().int().min(1).max(10).optional(),
+}).strict();
+
+function manualSearch({ input }: { input: z.infer<typeof publicKeywords> }) {
+  return searchLiterature(input.query, { perSource: input.perSource });
+}
 
 const literatureRouter = router({
-  // Free-form search — useful for the resource centre / browsing.
-  search: protectedProcedure
-    .input(
-      z.object({
-        query: z.string().min(2).max(500),
-        perSource: z.number().int().min(1).max(10).optional(),
-      })
-    )
-    .query(async ({ input }) => {
-      return searchLiterature(input.query, { perSource: input.perSource });
-    }),
+  search: protectedProcedure.input(publicKeywords).query(manualSearch),
+  searchKeywords: protectedProcedure.input(publicKeywords).mutation(manualSearch),
 
-  // Application-scoped search — owner or admin only. Builds a query
-  // from the proposal's title + objectives so it's directly relevant.
+  // Older tabs may still call this on mount. Never resolve an application ID.
   searchByApplication: protectedProcedure
     .input(z.object({ applicationId: z.number().int().positive() }))
-    .query(async ({ ctx, input }) => {
-      // The advisory permission covers the model only, never search providers.
-      if (intakeIsRestricted()) throw new TRPCError({ code: "FORBIDDEN" });
-      const app = await db.getApplicationById(input.applicationId);
-      if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-      await loadApplicationForViewer(ctx, input.applicationId);
-      const query = [app.researchTitle, app.researchObjectives]
-        .filter(Boolean)
-        .join(" — ")
-        .slice(0, 400) || (app.researchType ?? "");
-      if (query.length < 2) {
-        return {
-          query: "",
-          fetchedAt: new Date().toISOString(),
-          totals: {},
-          items: [],
-          errors: { input: "Application has no title or objectives yet" },
-        };
-      }
-      return searchLiterature(query, { perSource: 4 });
+    .query(() => {
+      throw new TRPCError({ code: "FORBIDDEN", message: "Enter public keywords to search the literature." });
     }),
 });
 

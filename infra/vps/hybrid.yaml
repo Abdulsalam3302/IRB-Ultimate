@@ -53,7 +53,7 @@ services:
       HOME: /tmp
       PORT: "3000"
       IRB_HOST: vps
-      IRB_INTAKE_MODE: preparation
+      IRB_INTAKE_MODE: open
       IRB_SYNTHETIC_PILOT: "false"
       VITE_APP_ID: irb-sa-prod
       PUBLIC_APP_URL: https://irb-sa.org
@@ -66,7 +66,7 @@ services:
       SUPABASE_AUTH_DISABLED: "true"
       DEV_LOGIN_ENABLED: "0"
       PILOT_LOGIN_ENABLED: "0"
-      IRB_ISSUANCE_ENABLED: "false"
+      IRB_ISSUANCE_ENABLED: "true"
       PUBLIC_REGISTRY_ENABLED: "false"
       ALLOW_LOCAL_STORAGE: "false"
       STORAGE_PROVIDER: supabase

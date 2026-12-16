@@ -1,6 +1,7 @@
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Route, Switch } from "wouter";
+import { ABOUT_PATHS } from "@shared/publicPaths";
 import { Suspense, lazy } from "react";
 import { Loader2 } from "lucide-react";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -95,6 +96,8 @@ function Router() {
           <Route path={"/reviews"} component={ReviewDashboard} />
           <Route path={"/profile"} component={Profile} />
           <Route path={"/about"} component={About} />
+          <Route path={ABOUT_PATHS.en} component={About} />
+          <Route path={ABOUT_PATHS.ar} component={About} />
           <Route path={"/registry"} component={Registry} />
           <Route path={"/resources/guideline/:slug"} component={GuidelineDoc} />
           <Route path={"/format/:slug"} component={FormatWizard} />

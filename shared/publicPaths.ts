@@ -1,8 +1,17 @@
+export const ABOUT_PATHS = { en: "/about-us", ar: "/ar/about-us" } as const;
+export const ABOUT_ROUTES = ["/about", ABOUT_PATHS.en, ABOUT_PATHS.ar];
+
+/** The original /about entry uses the visitor's preferred language. */
+export function aboutLanguage(path: string) {
+  if (path === ABOUT_PATHS.en) return "en";
+  if (path === ABOUT_PATHS.ar) return "ar";
+}
+
 /** Exact public routes, without bilingual page copy in the private workspace bundle. */
 export const PUBLIC_PATHS: string[] = [
   "/",
   "/resources",
-  "/about",
+  ...ABOUT_ROUTES,
   "/policy",
   "/disclaimer",
   "/institutions",

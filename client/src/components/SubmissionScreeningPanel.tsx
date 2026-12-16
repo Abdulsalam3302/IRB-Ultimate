@@ -1,3 +1,4 @@
+import { useAuth } from "@/_core/hooks/useAuth";
 import { Stage2ReviewResult } from "@/components/Stage2ReviewResult";
 import { Button } from "@/components/ui/button";
 import { reviewView } from "@/lib/aiReviewPresentation";
@@ -10,9 +11,9 @@ export type ScreeningView = {
   stage2?: unknown;
   swarm?: SubmissionSwarm;
   localChecksOnly?: boolean;
-  /** Applicants receive progress only; screening findings stay in the confidential review workspace. */
+  /** Non-owners receive progress only. */
   audience?: "applicant";
-  /** Deterministic checks that need a reviewer's attention (staff view only). */
+  /** Deterministic checks for the owner. */
   attention?: { id: string; titleEn: string; titleAr: string }[];
 };
 
@@ -40,6 +41,12 @@ export function screeningView(value: unknown): ScreeningView | null {
   )
     return null;
   const source = value as Record<string, unknown>;
+  if (source.audience === "applicant") {
+    return {
+      audience: "applicant",
+      status: source.status === "pending" || source.status === "running" ? source.status : "completed",
+    };
+  }
   return {
     status: source.status as ScreeningView["status"],
     outcome:
@@ -51,7 +58,6 @@ export function screeningView(value: unknown): ScreeningView | null {
     stage2: source.stage2,
     swarm: isSwarm(source.swarm) ? source.swarm : undefined,
     localChecksOnly: source.localChecksOnly === true,
-    audience: source.audience === "applicant" ? "applicant" : undefined,
     attention: Array.isArray(source.attention)
       ? source.attention.filter(
           (item): item is { id: string; titleEn: string; titleAr: string } =>
@@ -142,13 +148,13 @@ function ApplicantProgress({
             ? "تم استلام طلبك — الفحوص الأولية جارية"
             : "Application received — initial checks in progress"
           : isAr
-            ? "طلبك لدى لجنة المراجعة"
-            : "Your application is with the review committee"}
+            ? "تم تسجيل الطلب"
+            : "Application recorded"}
       </p>
       <p className="text-sm text-muted-foreground">
         {isAr
-          ? "لا حاجة لإعادة التقديم. هدفنا إتمام المراجعة الأولى خلال 24 ساعة للطلبات المكتملة، وسنبلغك بأي استفسار أو بالقرار عبر المنصة والبريد الإلكتروني. القرار النهائي بشري ومخوّل."
-          : "There is no need to submit again. Our target is a first review within 24 hours for complete applications, and we will notify you of any questions or the decision in the platform and by email. The final decision is made by authorized people."}
+          ? "قد يبقى الطلب في قائمة الانتظار بعد الفحص الأولي حتى يُكلَّف مراجع مؤهل. تابع حالة الطلب هنا للاطلاع على أي تعديلات مطلوبة أو قرار موثّق. لا يجيز الفحص بدء البحث."
+          : "After initial checks, an application may wait for reviewer assignment. Check the application status here for revision requests or a recorded decision. Screening does not authorize research."}
       </p>
       {active && (
         <Button
@@ -175,7 +181,8 @@ export function SubmissionScreeningPanel({
   refresh: () => void;
   refreshing: boolean;
 }) {
-  if (screening.audience === "applicant")
+  const { user, loading, error } = useAuth();
+  if (screening.audience === "applicant" || loading || error || user?.role !== "admin" || user.isOwner !== true)
     return (
       <ApplicantProgress
         screening={screening}

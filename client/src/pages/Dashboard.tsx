@@ -132,7 +132,7 @@ export default function Dashboard() {
         stage2_failed: "فشل المرحلة 2 - يحتاج مراجعة",
         submitted: preparationMode ? "جاهز للتحقق" : "جاهز للتقديم",
         under_review: "مراجعة اللجنة",
-        pending_admin: "قرار اللجنة",
+        pending_admin: "بانتظار إجراء اللجنة",
         approved: "تمت الموافقة",
         rejected: "مرفوض",
         resubmission_required: "يتطلب إعادة التقديم",
@@ -149,8 +149,8 @@ export default function Dashboard() {
       stage2_failed: "Stage 2 Failed - Needs Revision",
       submitted: preparationMode ? "Ready to check" : "Ready for Submission",
       under_review: "Committee Review",
-      pending_admin: "Committee decision",
-      approved: "Approved & Certified",
+      pending_admin: "Awaiting committee action",
+      approved: "Approved",
       rejected: "Rejected",
       resubmission_required: "Resubmission Required",
       permanently_rejected: "Permanently Rejected",
@@ -245,7 +245,7 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-background">
-      {preparationMode && <PlatformNotice />}
+      {(preparationMode || import.meta.env.VITE_IRB_INTAKE_MODE === "open") && <PlatformNotice />}
       <nav className="sticky top-0 z-50 border-b bg-background/95 backdrop-blur">
         <div className="container flex min-h-16 flex-wrap gap-2 py-2 items-center justify-between">
           <div className="flex items-center gap-3 cursor-pointer" onClick={() => setLocation("/")}>
@@ -492,7 +492,7 @@ export default function Dashboard() {
                       {/* Phase Tracker */}
                       <div className="mt-3">
                         <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
-                          <span className="font-medium">{unverified(app) ? (isAr ? "يرجى مراجعة الدعم" : "Contact support") : app.status === "submitted" && app.submittedAt ? (isAr ? "قيد المراجعة" : "In review") : getPhaseLabel(app.status)}</span>
+                          <span className="font-medium">{unverified(app) ? (isAr ? "يرجى مراجعة الدعم" : "Contact support") : app.status === "submitted" && app.submittedAt ? (isAr ? "تم استلام الطلب" : "Application received") : getPhaseLabel(app.status)}</span>
                           <span>{unverified(app) ? 0 : getStatusProgress(app.status)}%</span>
                         </div>
                         <Progress value={unverified(app) ? 0 : getStatusProgress(app.status)} className="h-1.5" />

@@ -274,7 +274,7 @@ async function fixture(lang, options = {}) {
             (url.searchParams.get("batch") === "1" ? input[index] : input)
               ?.json || {};
           let data;
-          if (name === "auth.me") data = user;
+          if (name === "auth.me") data = state.viewer ?? user;
           else if (name === "chatApplication.history") {
             data = {
               messages: [{ role: "user", content: "Synthetic first turn" }, { role: "assistant", content: "Describe your protocol" }],
@@ -404,7 +404,7 @@ async function fixture(lang, options = {}) {
               issues: [],
               recommendations: [],
             };
-          } else if (name === "aiSwarm.amOwner") data = { isOwner: false };
+          } else if (name === "aiSwarm.amOwner") data = { isOwner: state.viewer?.isOwner === true };
           else if (name === "notifications.getUnreadCount") data = 0;
           else data = [];
           return { result: { data: { json: data } } };
@@ -901,7 +901,9 @@ try {
       await f.finish("suggestion acceptance race");
     }
     {
-      const f = await fixture(lang);
+      const f = await fixture(lang, {
+        viewer: { ...user, id: 1, openId: "synthetic-owner", role: "admin", isOwner: true },
+      });
       const { page, state } = f;
       state.app.screening = { status: "pending" };
       state.app.status = "under_review";
@@ -974,16 +976,20 @@ try {
       const f = await fixture(lang);
       const { page, state } = f;
       state.app.screening = { status: "completed", audience: "applicant" };
-      state.app.status = "under_review";
+      state.app.status = "pending_admin";
       await f.navigate("/application/42");
       await page
         .getByText(
           isAr
-            ? "طلبك لدى لجنة المراجعة"
-            : "Your application is with the review committee",
+            ? "تم تسجيل الطلب"
+            : "Application recorded",
           { exact: true }
         )
         .waitFor();
+      check(
+        `${lang} screening does not imply a reviewer was assigned`,
+        (await page.getByText(isAr ? "حتى يُكلَّف مراجع مؤهل" : "may wait for reviewer assignment").count()) === 1
+      );
       check(
         `${lang} applicant sees confidential progress without screening findings`,
         (await page
@@ -993,6 +999,25 @@ try {
           (await page.locator('[data-testid="ai-review-score"]').count()) === 0
       );
       await f.finish("confidential applicant screening");
+    }
+    {
+      const f = await fixture(lang);
+      const { page, state } = f;
+      // A stale owner response must never render findings for another session.
+      state.app.status = "pending_admin";
+      state.app.screening = {
+        status: "escalated",
+        outcome: "human_review_required",
+        attention: [{ id: "private", titleEn: "OWNER_ONLY", titleAr: "OWNER_ONLY" }],
+      };
+      await f.navigate("/application/42");
+      await page.getByRole("heading", { name: isAr ? "حالة طلبك" : "Your application status", exact: true }).waitFor();
+      check(
+        `${lang} non-owner cannot see private findings in a stale response`,
+        (await page.getByText("OWNER_ONLY").count()) === 0 &&
+          (await page.locator("#submission-screening-title").count()) === 0
+      );
+      await f.finish("stale screening privacy");
     }
     {
       const f = await fixture(lang, { submissionDelay: 800 });

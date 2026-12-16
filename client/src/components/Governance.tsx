@@ -685,6 +685,7 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
               e.preventDefault();
               const data = new FormData(e.currentTarget);
               const assessedCategory = data.get("category");
+              if (!data.has("verified")) return;
               if (
                 assessedCategory !== "full_board" &&
                 assessedCategory !== "exempt" &&
@@ -698,8 +699,12 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
                   data.get("decision") === "approved" ? "approved" : "rejected",
                 assessedCategory,
                 notes: String(data.get("reason")),
+                issuingInstitution: String(data.get("issuingInstitution")),
+                ncbeRegistrationReference: String(data.get("ncbeRegistrationReference")),
+                signatoryAuthorizationReference: String(data.get("signatoryAuthorizationReference")),
                 minutesReference: String(data.get("reference")),
                 independent: true,
+                signatoryVerified: true,
                 confirm: String(data.get("confirm")),
               });
             }}
@@ -739,12 +744,32 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
                 <option value="rejected">{ar ? "رفض" : "Reject"}</option>
               </select>
             </label>
-            <label>
-              {ar
-                ? "مرجع محضر اللجنة أو التفويض"
-                : "Minutes or delegated decision reference"}
-              <Input required name="reference" minLength={5} maxLength={200} />
-            </label>
+            <fieldset className="grid gap-3 rounded-lg border p-4">
+              <legend className="px-1 font-medium">
+                {ar ? "توثيق صلاحية إصدار القرار" : "Decision authority"}
+              </legend>
+              <p className="text-muted-foreground">
+                {ar
+                  ? "تُحفظ هذه البيانات في سجل التدقيق الخاص. أدخل المراجع كما وردت في الوثائق الرسمية."
+                  : "These details stay in the private audit log. Copy each reference from the official records."}
+              </p>
+              <label>
+                {ar ? "اسم المؤسسة المُصدرة للقرار" : "Issuing institution"}
+                <Input required name="issuingInstitution" dir="auto" autoComplete="off" minLength={2} maxLength={200} />
+              </label>
+              <label>
+                {ar ? "مرجع تسجيل اللجنة لدى اللجنة الوطنية للأخلاقيات الحيوية (NCBE)" : "NCBE committee registration reference"}
+                <Input required name="ncbeRegistrationReference" dir="auto" autoComplete="off" maxLength={200} />
+              </label>
+              <label>
+                {ar ? "مرجع تفويض الموقّع على القرار" : "Signatory authorization reference"}
+                <Input required name="signatoryAuthorizationReference" dir="auto" autoComplete="off" maxLength={200} />
+              </label>
+              <label>
+                {ar ? "مرجع محضر اللجنة أو القرار المفوّض" : "Minutes or delegated decision reference"}
+                <Input required name="reference" dir="auto" autoComplete="off" minLength={5} maxLength={200} />
+              </label>
+            </fieldset>
             <label>
               {ar
                 ? "الأسباب المرسلة للباحث (٢٠ حرفًا على الأقل)"
@@ -757,10 +782,10 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
               />
             </label>
             <label className="flex gap-2">
-              <input type="checkbox" required />
+              <input name="verified" type="checkbox" required />
               {ar
-                ? "تحققت من النصاب والملف والمخاطر وتوقيع رئيس اللجنة أو المفوض ولا يوجد تعارض مصالح."
-                : "I verified the protocol, risks, required quorum and signed decision by the chair or authorized delegate. I have no conflict of interest."}
+                ? "راجعت البروتوكول والمخاطر وتحققت من النصاب وتسجيل اللجنة وتوقيع القرار. أقرّ بأن المؤسسة فوّضت رئيس اللجنة أو من ينوب عنه بتوقيع هذا القرار، ولا يوجد لديّ تعارض مصالح."
+                : "I verified the protocol, risks, required quorum, committee registration and signed decision. I confirm the institution authorized the chair or delegate to sign this decision. I have no conflict of interest."}
             </label>
             <label>
               {ar ? "لإصدار القرار اكتب" : "To issue this decision type"}{" "}

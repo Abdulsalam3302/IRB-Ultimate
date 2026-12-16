@@ -42,9 +42,9 @@ export function Navbar({ showBack, backTo = "/", backLabel, beforeLeave }: Navba
       <nav className="sticky top-0 z-50 glass border-b border-forest-900/10">
       <div className="container flex h-16 items-center justify-between gap-2 sm:gap-4">
         <Link href="/" className="transition-apple shrink-0" aria-label={t("nav.home")}>
-          <Logo size={32} className="[&>span>span]:hidden sm:[&>span>span]:block" />
+          <Logo size={32} tone={theme === "dark" ? "cream" : "forest"} className="max-[400px]:[&>span]:hidden [&>span>span]:hidden sm:[&>span>span]:block" />
         </Link>
-        <div className="flex items-center gap-1 sm:gap-2">
+        <div className="flex items-center gap-1 max-[400px]:gap-0 max-[400px]:[&>button]:px-1.5 sm:gap-2">
           {toggleTheme && (
             <Button
               variant="ghost"

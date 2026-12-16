@@ -43,6 +43,7 @@ const STRICT_ROUTES = [
   // support.create is an anonymous write; /api/export/* launches Chromium /
   // runs an LLM for proposal DOCX. Prefix match below covers all export verbs.
   "/api/trpc/literature.search",
+  "/api/trpc/literature.searchKeywords",
   "/api/trpc/support.create",
   "/api/trpc/chatApplication.sendMessage",
   "/api/trpc/application.sendChatMessage",

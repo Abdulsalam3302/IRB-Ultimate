@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { useT } from "@/contexts/LanguageContext";
-import { PUBLIC_PATHS, getWorkspaceMetadata } from "@shared/publicPaths";
+import { ABOUT_PATHS, ABOUT_ROUTES, PUBLIC_PATHS, getWorkspaceMetadata } from "@shared/publicPaths";
 
 function setMeta(attribute: "name" | "property", key: string, content: string) {
   let element = document.head.querySelector<HTMLMetaElement>(
@@ -23,6 +23,7 @@ export function RouteMetadata() {
   useEffect(() => {
     let active = true;
     const barePath = location.split(/[?#]/, 1)[0] || "/";
+    const isAbout = ABOUT_ROUTES.includes(barePath);
     const initialCanonical = document.head.querySelector<HTMLLinkElement>(
       'link[rel="canonical"]'
     );
@@ -30,7 +31,7 @@ export function RouteMetadata() {
       firstEffect.current &&
       PUBLIC_PATHS.includes(barePath) &&
       initialCanonical != null &&
-      new URL(initialCanonical.href).pathname === barePath;
+      new URL(initialCanonical.href).pathname === (isAbout ? ABOUT_PATHS[lang] : barePath);
     firstEffect.current = false;
     const apply = (
       page: ReturnType<typeof getWorkspaceMetadata>,
@@ -70,7 +71,7 @@ export function RouteMetadata() {
     // metadata clears synchronously, regardless of download availability.
     if (!keepStaticMetadata) {
       document.head
-        .querySelectorAll("script[data-page-schema]")
+        .querySelectorAll('script[data-page-schema], link[rel="alternate"][hreflang]')
         .forEach(element => element.remove());
       apply(getWorkspaceMetadata(location, lang), null);
     }
@@ -78,12 +79,28 @@ export function RouteMetadata() {
       // Static public HTML already contains full search metadata. Private pages
       // do not need to download all bilingual guide descriptions at startup.
       void import("@shared/seo")
-        .then(({ getPageMetadata, getPublicSiteOrigin }) => {
-          if (active)
-            apply(
-              getPageMetadata(location, lang),
-              getPublicSiteOrigin(import.meta.env.VITE_PUBLIC_SITE_URL)
-            );
+        .then(async ({ getPageMetadata, getPublicSiteOrigin, ABOUT_ALTERNATES, aboutGraph }) => {
+          if (!active) return;
+          const origin = getPublicSiteOrigin(import.meta.env.VITE_PUBLIC_SITE_URL);
+          apply(getPageMetadata(location, lang), origin);
+          if (!isAbout || keepStaticMetadata || !origin) return;
+          for (const [language, path] of Object.entries(ABOUT_ALTERNATES)) {
+            const link = document.createElement("link");
+            link.rel = "alternate";
+            link.hreflang = language;
+            link.href = origin + path;
+            document.head.appendChild(link);
+          }
+          const { about } = await import("@shared/about");
+          if (!active) return;
+          const schema = document.createElement("script");
+          schema.type = "application/ld+json";
+          schema.dataset.pageSchema = "";
+          schema.textContent = JSON.stringify({
+            "@context": "https://schema.org",
+            "@graph": aboutGraph(origin, lang, about.founder),
+          });
+          document.head.appendChild(schema);
         })
         .catch(() => {
           // Matching initial static metadata is retained; navigated routes stay

@@ -1,4 +1,4 @@
-# Public IRB preparation workspace
+# Public IRB application workflow
 
 As of 16 December 2026 the public domain uses the Vercel gateway in
 [infra/vps/gateway](../infra/vps/gateway/) and a TLS origin on the VPS.
@@ -9,29 +9,32 @@ MiniMax remain external dependencies. Render is suspended.
 
 ## Boundaries
 
-* Use non-confidential, de-identified drafts only. Set both IRB_INTAKE_MODE
-  and VITE_IRB_INTAKE_MODE to `preparation`. A private PREP reference records
-  a draft version only. A separate private ADVR reference records a request
-  for feedback on a complete version. Editing the draft invalidates both.
-  Prior drafts and receipts never initiate model processing. Keep certificate
-  issuance and registry publication off. An advisory
-  result cannot authorize research. Require documented institutional authority,
-  committee appointment, privacy and transfer review, tested recovery and
-  capacity sign-off before considering a change.
-* After migration 0029, check the public health response for
-  `advisorySubmission=true`, `formalSubmission=false` and
-  `certificateIssuance=false`. Setting both intake modes to `draft`
-  pauses advisory intake and processing. Existing drafts remain saved.
-* In either application flow, complete both stages, open review options and
-  acknowledge the non-confidential scope. Local checks run for every request.
-  Submission requires explicit consent for two MiniMax assessments of the protocol
-  text. Exclude contacts, chat transcripts and files. Do not send draft
-  titles to literature providers. Without consent, keep the draft or register a PREP receipt.
-  Privacy blocks, unavailable results and interrupted work need owner attention.
-  Never retry a potentially billed panel blindly or interpret an outage as a
-  rejection. The owner can open AI Swarm Review and share private feedback
-  once per current version. The applicant receives an in-app notification.
-  The owner cannot review their own request.
+* Set both IRB_INTAKE_MODE and VITE_IRB_INTAKE_MODE to `open` on the
+  public hybrid release. Set IRB_ISSUANCE_ENABLED to `true` for recorded
+  committee decisions. Verify health reports `formalSubmission=true`,
+  `certificateIssuance=true` and `advisorySubmission=false`. These flags
+  describe the software. Check the actual appointments and signed records
+  separately. Keep the public registry off. An old PREP or ADVR receipt
+  conveys no approval and never initiates a formal review.
+* Use de-identified, non-confidential protocol text. Require permission
+  for automated MiniMax screening on the exact version submitted via form
+  or chat. Without permission, save the draft. Keep contact fields,
+  attachments and chat history outside this automated assessment. Search
+  literature only on an explicit public keyword submission. Only the owner
+  can inspect detailed screening results. Check for blocked, unavailable
+  or interrupted jobs without repeating potentially billed work.
+* Without enough active qualified appointments, expect pending assignment.
+  Check the queue daily. Record appointments using institution evidence.
+  Before deciding, check the committee's registration, jurisdiction,
+  members, independence, signed minutes, quorum and signatory authority.
+  Preserve the institution and registration, minutes and authorization
+  references in the decision audit. The application validates the fields
+  and votes. It cannot verify those external documents. Only authorized
+  humans can decide. Test decisions on an isolated database.
+* To pause new decisions, disable IRB_ISSUANCE_ENABLED and recreate only
+  the app. To pause intake too, deploy matching server and browser
+  `draft` settings. Recheck public health, preserve pending submissions
+  and reconcile the queue with the committee before resuming.
 * Keep the native-only login setting and build without Supabase browser
   credentials when the project is used only for private storage. Keep the
   active IRB_CERTIFICATE_VOLUME value in the private deployment environment.
@@ -79,7 +82,7 @@ MiniMax remain external dependencies. Render is suspended.
    engine, service health, network boundaries, private mount capacity,
    credentials and socket modes, TLS, release, database and uploads.
    GitHub's Runtime readiness monitor independently checks the public route.
-5. Confirm the apex, www redirect, static resources, API, preparation boundary,
+5. Confirm the apex, www redirect, static resources, API, formal workflow flags,
    synthetic sign-in, reset, AI, private uploads and signed mail events.
    Erase test accounts and check storage deletion completion. During mail
    incidents replay only matching signed events, never the application mail.
@@ -110,10 +113,10 @@ new writes or use the synthetic pilot as a production database.
   access ends on removal. Keep the admin and owner accounts protected.
 * Filter support tickets for institutional participation requests. No request
   confers appointment, endorsement, access to applications or review authority.
-* Exercise both drafting routes, the duplicate receipt path, authentication,
+* Exercise both drafting routes, duplicate submission handling, authentication,
   private downloads, deletion and the public verifier with synthetic records.
   For formal workflows use an isolated database. Check local screening on
-  submission, separate model opt-in, owner-only details and human decisions.
+  submission, version-specific consent, owner-only details and human decisions.
 * Decode the test documents using scripts/verify-qr.py with the output
   directory from scripts/verify-document-generation.ts. Requires pdftoppm,
   Pillow and zxing-cpp. Rejection links require authentication.

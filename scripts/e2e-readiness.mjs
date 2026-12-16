@@ -74,6 +74,19 @@ try {
     await page.goto(base+'/',{waitUntil:'networkidle'});
     check('home renders a visible heading', await page.locator('h1').isVisible());
     check('no horizontal overflow on mobile', await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    for (const [path, lang, width] of [['/about-us','en',1280],['/ar/about-us','ar',320]]) {
+      await page.setViewportSize({width, height:844});
+      await page.goto(base + path + '#founder', {waitUntil:'networkidle'});
+      await page.locator('#founder img').evaluate(img => img.decode());
+      check(lang+' founder portrait and fragment', await page.locator('#founder img').evaluate(img => img.naturalWidth>0 && img.getBoundingClientRect().top < innerHeight));
+      check(lang+' institutional profile language and layout', await page.evaluate(l=>document.documentElement.lang===l && document.documentElement.scrollWidth<=innerWidth+1, lang));
+      check(lang+' public reference links', await page.locator('#standards a[href^="https://"]').count()===14);
+      const stages=page.locator('#digital li button');
+      check(lang+' eight digital stages', await stages.count()===8);
+      await stages.last().click();
+      check(lang+' interactive final stage', await stages.last().getAttribute('aria-pressed')==='true' && await page.locator('#journey-detail bdi').textContent()==='08 / 08');
+    }
+    await page.setViewportSize({width:390,height:844});
     await page.goto(base+'/auth',{waitUntil:'networkidle'});
     check('private auth route carries noindex', (await page.locator('meta[name="robots"]').getAttribute('content')).includes('noindex'));
     check('browser no uncaught runtime errors', errors.length===0);

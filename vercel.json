@@ -24,6 +24,18 @@
       "destination": "/resources/index.html"
     },
     {
+      "source": "/about",
+      "destination": "/about/index.html"
+    },
+    {
+      "source": "/about-us",
+      "destination": "/about-us/index.html"
+    },
+    {
+      "source": "/ar/about-us",
+      "destination": "/ar/about-us/index.html"
+    },
+    {
       "source": "/policy",
       "destination": "/policy/index.html"
     },

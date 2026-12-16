@@ -14,7 +14,7 @@ import { useT } from "@/contexts/LanguageContext";
 import {
   Shield, Brain, FileCheck, Users, ArrowRight,
   Target, Eye, Lightbulb, BarChart3, Globe,
-  ChevronRight, Search, ArrowLeft, Check, Scale, Zap, LogOut,
+  ChevronRight, Search, ArrowLeft, Check, Clock3, Scale, Zap, LogOut,
 } from "lucide-react";
 
 const offer = getPublicOffer(import.meta.env.VITE_IRB_INTAKE_MODE);
@@ -41,7 +41,10 @@ export default function Home() {
       <nav className="sticky top-0 z-50 glass border-b border-forest-900/10">
         <div className="container flex flex-wrap min-h-16 items-center justify-between gap-x-2 gap-y-1 py-2">
           <Logo size={32} className={isAuthenticated ? "max-[419px]:[&>span]:hidden" : "max-[359px]:[&>span]:hidden"} />
-          <div className="order-last flex w-full items-center justify-center gap-1 border-t border-forest-900/10 pt-1 text-sm font-medium md:order-none md:w-auto md:ms-auto md:border-none md:pt-0">
+          <div className="ms-auto flex items-center">
+            <LanguageToggle />
+          </div>
+          <div className="order-last flex w-full items-center justify-center gap-1 border-t border-forest-900/10 pt-1 text-sm font-medium md:order-none md:w-auto md:gap-2 md:border-none md:pt-0">
             <Link href="/verify" className="inline-flex items-center gap-1 rounded-lg px-2 py-2 hover:bg-forest-900/5 md:px-3">
               <Search aria-hidden className="size-3.5 max-[379px]:hidden" /> {t("nav.verify")}
             </Link>
@@ -53,7 +56,6 @@ export default function Home() {
             </Link>
           </div>
           <div className="flex items-center gap-1 sm:gap-2">
-            <LanguageToggle />
             {isAuthenticated ? (
               <>
                 <Button size="sm" className="bg-forest-900 hover:bg-forest-800 text-cream-50" onClick={() => setLocation("/dashboard")}>
@@ -79,11 +81,11 @@ export default function Home() {
       </nav>
 
       {/* Hero — design v0.2 */}
-      <section className="relative grain after:opacity-20 overflow-hidden bg-gradient-to-b from-white to-[#f6faf8] dark:from-background dark:to-card">
+      <section className="relative grain overflow-hidden bg-gradient-to-b from-white to-[#f6faf8] dark:from-background dark:to-card">
         <div className="absolute -end-40 -top-20 w-[640px] h-[640px] rounded-full bg-[radial-gradient(circle,rgba(16,185,129,0.10),transparent_60%)]" />
-        <div className="container relative grid items-center gap-12 py-14 sm:py-20 lg:grid-cols-12 lg:py-28">
+        <div className="container relative grid items-center gap-10 py-14 sm:py-20 lg:grid-cols-12 lg:py-28">
           <div className="min-w-0 lg:col-span-7">
-            <Stamp className="max-sm:text-[11px] max-sm:tracking-[0.07em] rtl:tracking-normal rtl:font-sans rtl:text-sm">{t("hero.badge")}</Stamp>
+            <Stamp className="max-sm:text-[11px] max-sm:tracking-[0.07em] rtl:tracking-normal rtl:font-sans rtl:text-sm dark:text-forest-100">{t("hero.badge")}</Stamp>
             <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-forest-900 dark:text-forest-100 leading-[1.05] rtl:leading-snug rtl:font-sans mt-6">
               {t("hero.subtitle")}
             </h1>
@@ -96,11 +98,7 @@ export default function Home() {
                 <Shield className="h-4 w-4 me-2" /> {t("hero.verify")}
               </Button>
             </div>
-            <Link href="/institutions" className="mt-6 inline-flex items-center gap-2 text-forest-900 dark:text-forest-100 font-medium underline underline-offset-4">
-              {isRtl ? "للجهات · طلب المشاركة في مبادرة Digital IRB" : "For institutions · Apply to Digital IRB"}
-              <ArrowIcon aria-hidden className="h-4 w-4" />
-            </Link>
-            <div className="mt-8 flex flex-wrap gap-4 text-[12.5px] text-ink-soft dark:text-muted-foreground">
+            <div className="mt-8 flex flex-wrap gap-4 text-[12.5px] text-ink-muted dark:text-muted-foreground">
               {[t("footer.stamp.pdpl"), t("footer.stamp.nbceGuidelines"), t("footer.stamp.helsinki")].map(item => (
                 <span key={item} className="inline-flex items-center gap-1.5">
                   <Check className="h-3.5 w-3.5 text-jade-600" /> {item}
@@ -109,35 +107,53 @@ export default function Home() {
             </div>
           </div>
           <figure className="min-w-0 lg:col-span-5">
-            <div className="irb-card relative shadow-lift px-6 pt-10 pb-7 sm:px-8">
-              <div className="absolute -top-4 start-2 sm:-start-3">
-                <div className="seal bg-white rtl:font-sans rtl:tracking-normal">{isRtl ? "نموذج توضيحي" : "Illustration only"}</div>
+            <div className="irb-card relative shadow-lift px-6 pt-10 pb-7 sm:p-8">
+              <div className="absolute -top-4 start-2 sm:-start-4 z-10">
+                <div className="seal dark:bg-white rtl:font-sans rtl:tracking-normal">{isRtl ? "نموذج توضيحي" : "Illustration only"}</div>
               </div>
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <div className="font-mono text-[11px] tracking-[0.13em] rtl:tracking-normal rtl:font-sans rtl:text-sm uppercase text-ink-soft dark:text-muted-foreground">
+                  <div className="font-mono text-[10.5px] tracking-[0.18em] rtl:tracking-normal rtl:font-sans rtl:text-sm uppercase text-ink-muted dark:text-muted-foreground">
                     {isRtl ? "شهادة موافقة IRB — نموذج توضيحي" : "Certificate of IRB approval — sample"}
                   </div>
-                  <div dir="ltr" className="font-display text-lg sm:text-xl font-semibold text-forest-900 dark:text-forest-100 mt-2 num">IRB-SA-XXXX-00000</div>
+                  <div dir="ltr" className="font-display text-lg sm:text-xl font-semibold text-forest-900 dark:text-forest-100 mt-1 num">IRB-SA-XXXX-00000</div>
                 </div>
                 <Logo size={36} className="shrink-0 rounded-md bg-white" withText={false} />
               </div>
               <div className="hair h-px my-5" />
-              <dl className="grid grid-cols-[2fr_3fr] gap-x-3 gap-y-3 text-sm">
-                <dt className="text-ink-soft dark:text-muted-foreground">{isRtl ? "القرار" : "Decision"}</dt>
-                <dd className="text-jade-700 dark:text-jade-400 font-semibold">{isRtl ? "بانتظار المراجعة" : "Awaiting review"}</dd>
-                <dt className="text-ink-soft dark:text-muted-foreground">{isRtl ? "صاحب القرار" : "Decision maker"}</dt>
+              <dl className="grid grid-cols-[2fr_3fr] sm:grid-cols-2 gap-y-2 text-[12.5px]">
+                <dt className="text-ink-muted dark:text-muted-foreground">{isRtl ? "القرار" : "Decision"}</dt>
+                <dd className="text-jade-700 dark:text-jade-400 font-semibold flex items-center gap-1">
+                  <Clock3 aria-hidden className="h-3.5 w-3.5" /> {isRtl ? "بانتظار المراجعة" : "Awaiting review"}
+                </dd>
+                <dt className="text-ink-muted dark:text-muted-foreground">{isRtl ? "صاحب القرار" : "Decision maker"}</dt>
                 <dd className="text-forest-900 dark:text-forest-100 font-medium">{isRtl ? "اللجنة البشرية المختصة" : "Responsible human committee"}</dd>
               </dl>
             </div>
-            <figcaption className="mt-5 text-sm text-ink-soft dark:text-muted-foreground leading-relaxed text-center px-2">
+            <figcaption className="mt-4 text-sm font-medium text-ink-soft dark:text-foreground leading-relaxed text-center px-2">
               {offer.preparation
                 ? isRtl
-                  ? "نستقبل المسودات غير السرية للاستشارة فقط. التقديم الرسمي وإصدار الشهادات بانتظار اعتماد اللجنة."
-                  : "Advisory review is open for non-confidential drafts. Formal intake and certificate issuance await committee authorization."
+                  ? "نستقبل المسودات غير السرية للاستشارة فقط إلى حين اعتماد اللجنة للتقديم الرسمي وإصدار الشهادات."
+                  : "We offer advisory review of non-confidential drafts only while formal intake and certificate issuance await committee authorization."
                 : isRtl ? offer.scope.ar : offer.scope.en}
             </figcaption>
           </figure>
+        </div>
+      </section>
+
+      <section className="border-y border-forest-900/10 bg-cream-50 dark:bg-background dark:border-border">
+        <div className="container py-10 grid sm:grid-cols-2 lg:grid-cols-4 gap-8">
+          {[
+            [t("stats.target"), t("stats.targetDesc")],
+            [t("stats.ai"), t("stats.aiDesc")],
+            [t("stats.committee"), t("stats.committeeDesc")],
+            [t("stats.digital"), t("stats.digitalDesc")],
+          ].map(([title, subtitle]) => (
+            <div key={title}>
+              <div className="font-display text-3xl font-bold text-forest-900 dark:text-forest-100 num">{title}</div>
+              <div className="text-[12.5px] text-ink-soft dark:text-muted-foreground mt-1">{subtitle}</div>
+            </div>
+          ))}
         </div>
       </section>
 
@@ -165,7 +181,8 @@ export default function Home() {
       {/* Features — Apple-style grid */}
       <section className="py-24">
         <div className="container">
-          <div className="text-center mb-14">
+          <div className="text-center mb-16">
+            <Stamp className="mb-4 dark:text-forest-100">{t("features.title")}</Stamp>
             <h2 className="text-3xl sm:text-4xl font-bold tracking-tight">{t("features.title")}</h2>
           </div>
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -193,7 +210,7 @@ export default function Home() {
       <section id="how-it-works" className="py-20 container">
         <div className="grid lg:grid-cols-12 gap-8 mb-10">
           <div className="lg:col-span-4">
-            <Stamp>{t("how.title")}</Stamp>
+            <Stamp className="dark:text-forest-100">{t("how.title")}</Stamp>
             <h2 className="font-display text-3xl sm:text-4xl font-bold text-forest-900 dark:text-forest-100 mt-4 leading-tight">
               {isRtl ? "أربع محطات. بلا ورق." : "Four checkpoints. Zero paper."}
             </h2>
@@ -228,15 +245,19 @@ export default function Home() {
             <h2 className="text-3xl sm:text-4xl font-bold tracking-tight mb-5">
               {t("hero.cta.title")}
             </h2>
-            <p className="text-muted-foreground text-lg max-w-xl mx-auto mb-6 leading-relaxed">
+            <p className="text-muted-foreground text-lg max-w-xl mx-auto mb-10 leading-relaxed">
               {t("hero.cta.desc")}
             </p>
             <Button size="lg" className="bg-forest-900 hover:bg-forest-800 text-cream-50 text-base px-10 h-13 shadow-lg" onClick={handleStartApplication}>
               {t("hero.apply")} <ArrowIcon className="ms-2 h-5 w-5" />
             </Button>
-            <div className="mt-5">
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-x-6 gap-y-3">
               <Link href="/resources/guideline/irb-application-checklist" className="inline-flex items-center gap-2 font-medium text-primary hover:underline">
                 {isRtl ? "افتح قائمة التحقق الكاملة" : "Open the full checklist"} <ArrowIcon aria-hidden className="h-4 w-4" />
+              </Link>
+              <Link href="/institutions" className="inline-flex items-center gap-2 font-medium text-primary hover:underline">
+                {isRtl ? "للجهات · طلب المشاركة في مبادرة Digital IRB" : "For institutions · Apply to Digital IRB"}
+                <ArrowIcon aria-hidden className="h-4 w-4" />
               </Link>
             </div>
           </div>

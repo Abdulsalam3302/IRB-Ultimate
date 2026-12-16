@@ -9,7 +9,8 @@ vi.mock("./_core/budget", () => ({ reserveLlmCall: mocks.reserve, inspectLlmBudg
 vi.mock("./_core/llm", () => ({ invokeLLM: mocks.model, safeJsonParse: JSON.parse }));
 vi.mock("./literature", () => ({ searchLiterature: vi.fn(async () => ({ items: [] })), formatLiteratureForPrompt: vi.fn(() => ""), buildLiteratureQuery: vi.fn(() => "synthetic") }));
 import { STAGE2_FIELDS } from "./services/irb.validation";
-import { STAGE1_REVIEW_FIELDS } from "./aiReview";
+import { STAGE1_REVIEW_FIELDS, aiAutoCompleteFields } from "./aiReview";
+import { rateScope } from "./_core/security";
 import { runApplicationStageReview } from "./services/applicationStageReview";
 import { appRouter } from "./routers";
 import { searchLiterature } from "./literature";
@@ -31,6 +32,53 @@ beforeEach(() => {
   });
   mocks.reserve.mockResolvedValue({ ok: true, userRemaining: 35, globalRemaining: 490 });
   mocks.model.mockImplementation(async params => response(assessment(params.response_format.json_schema.name === "stage1_review" ? 1 : 2)));
+});
+
+describe("literature search privacy", () => {
+  const caller = () => appRouter.createCaller({
+    user: { id: 2, role: "user" }, req: { protocol: "http", headers: {} }, res: {},
+  } as TrpcContext);
+  it.each(["open", "preparation"])("never forwards application text during %s intake", async mode => {
+    vi.stubEnv("IRB_INTAKE_MODE", mode);
+    try {
+      await expect(caller().literature.searchByApplication({ applicationId: app.id })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(mocks.get).not.toHaveBeenCalled();
+      await run(1);
+      await run(2);
+      mocks.model.mockResolvedValueOnce(response({ methodology: "Synthetic methodology." }));
+      await aiAutoCompleteFields({
+        stage: "stage2", researchTitle: app.researchTitle!, researchType: app.researchType!,
+        existingFields: { researchObjectives: app.researchObjectives! },
+      });
+      expect(mocks.model).toHaveBeenCalledTimes(3);
+      expect(searchLiterature).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+  it("only searches the submitted public keywords and keeps rate limits on both paths", async () => {
+    const api = caller().literature;
+    await api.searchKeywords({ query: "  sleep quality  ", perSource: 4 });
+    await api.search({ query: "جودة النوم" });
+    expect(searchLiterature).toHaveBeenCalledTimes(2);
+    expect(searchLiterature).toHaveBeenCalledWith("sleep quality", { perSource: 4 });
+    expect(searchLiterature).toHaveBeenCalledWith("جودة النوم", { perSource: undefined });
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(rateScope("/api/trpc/literature.searchKeywords")).toBe("strict");
+    expect(rateScope("/api/trpc/literature.search")).toBe("strict");
+  });
+  it("rejects identifiers, secrets and application fields before contacting publishers", async () => {
+    const api = caller().literature;
+    for (const input of [
+      { query: "patient id 123456" },
+      { query: "sample@example.test" },
+      { query: "رقم المريض ١٢٣٤٥" },
+      { query: "api_key = test-credential" },
+      { query: "sample", applicationId: 2 },
+    ]) {
+      await expect(api.searchKeywords(input)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await expect(api.search(input)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    expect(searchLiterature).not.toHaveBeenCalled();
+  });
 });
 
 describe("stage review outcomes and model accounting", () => {

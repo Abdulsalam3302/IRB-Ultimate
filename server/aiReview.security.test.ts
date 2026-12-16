@@ -14,8 +14,8 @@ describe("AI review trust boundary", () => {
       const error = new Error("LLM provider unavailable" + suffix);
       vi.mocked(invokeLLM).mockRejectedValueOnce(error).mockRejectedValueOnce(error);
       const data = Object.fromEntries([...fields, ...STAGE2_FIELDS].map(field => [field, "Synthetic supplied detail"])) as never;
-      const first = await runStage1AiReview(data, { skipLiterature: true });
-      const second = await runStage2AiReview(data, { skipLiterature: true });
+      const first = await runStage1AiReview(data);
+      const second = await runStage2AiReview(data);
       for (const outcome of [first, second]) {
         expect(outcome).toMatchObject({
           status: "unavailable", unavailableReason: "provider_unavailable", retryable: false,
@@ -46,7 +46,7 @@ describe("AI review trust boundary", () => {
   it("rejects a mandatory field containing unresolved generated assumptions", async () => {
     vi.mocked(invokeLLM).mockResolvedValue({ choices: [{ message: { content: JSON.stringify(review()) } }] } as never);
     const data = Object.fromEntries(fields.map(field => [field, "provided fact"])) as never;
-    const result = await runStage1AiReview({ ...data as object, researchTitle: "[MISSING — applicant must provide]", skipLiterature: true } as never);
+    const result = await runStage1AiReview({ ...data as object, researchTitle: "[MISSING — applicant must provide]" } as never);
     expect(result.passed).toBe(false);
     expect(result).toMatchObject({ status: "needs_information", score: null, issues: [{ field: "researchTitle", reason: "unresolved_placeholder" }] });
     expect(invokeLLM).not.toHaveBeenCalled();

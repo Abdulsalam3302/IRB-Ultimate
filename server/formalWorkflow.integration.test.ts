@@ -356,7 +356,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         "https://synthetic.example.invalid/verify/" + irbNumber
       );
       expect(text).not.toMatch(
-        /@example\.invalid|confidential withdrawal|private minutes/i
+        /@example\.invalid|confidential withdrawal|private minutes|private authority/i
       );
     }
 
@@ -384,12 +384,20 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       assertPdf(Buffer.from(await response.arrayBuffer()), irbNumber, status);
     }
 
+    const authority = {
+      issuingInstitution: "Private authority synthetic institution",
+      ncbeRegistrationReference: "Private authority synthetic registration",
+      signatoryAuthorizationReference: "Private authority synthetic delegation",
+      signatoryVerified: true,
+    } as const;
+
     function proposal(id: number, decision: "approved" | "rejected") {
       return {
         applicationId: id,
         round: 1,
         decision,
-        notes: "Synthetic private minutes verified.",
+        notes: "Synthetic committee rationale verified.",
+        ...authority,
         minutesReference: "Synthetic private minutes",
         independent: true,
         assessedCategory: "expedited",
@@ -505,6 +513,28 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         certificateUrl: null,
       });
       vi.stubEnv("IRB_ISSUANCE_ENABLED", "true");
+      const proposed = proposal(id, "approved");
+      const api = caller(signer).admin.finalDecision;
+      for (const field of [
+        "issuingInstitution",
+        "ncbeRegistrationReference",
+        "signatoryAuthorizationReference",
+        "minutesReference",
+        "signatoryVerified",
+      ] as const) {
+        const incomplete = { ...proposed };
+        Reflect.deleteProperty(incomplete, field);
+        await expect(api.mutate(incomplete)).rejects.toMatchObject({
+          data: { code: "BAD_REQUEST" },
+        });
+      }
+      for (const invalid of ["    ", "a".repeat(201), "test\nentry", "test\u202Eentry"]) {
+        await expect(api.mutate({ ...proposed, ncbeRegistrationReference: invalid }))
+          .rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
+      }
+      expect((await database.getAuditLogByApplication(id)).some(
+        row => row.action === "admin_approved"
+      )).toBe(false);
       const result = await decide(signer);
       expect(result).toMatchObject({
         success: true,
@@ -518,11 +548,16 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         certificateUrl: result.certificateUrl,
       });
 
-      expect(await publicApi.verifyIrb.query({ irbNumber })).toMatchObject({
+      const verification = await publicApi.verifyIrb.query({ irbNumber });
+      expect(verification).toMatchObject({
         found: true,
         retracted: false,
         hasCertificate: true,
       });
+      const applicantView = await caller(applicant).application.getById.query({ id });
+      expect(JSON.stringify([result, applicantView, verification])).not.toMatch(
+        /private minutes|private authority/i
+      );
       const approval = await publicApi.certificateDownload.mutate({
         irbNumber,
         kind: "certificate",
@@ -572,6 +607,15 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         "RETRACTED"
       );
       const audit = await database.getAuditLogByApplication(id);
+      const record = audit.find(row => row.action === "admin_approved");
+      expect(JSON.parse(record!.details!)).toMatchObject({
+        ...authority, minutesReference: proposed.minutesReference, independent: true,
+      });
+      const signerExport = await database.exportUserData(signer.id);
+      expect(signerExport.auditTrail.find(row => row.id === record!.id)).toMatchObject({
+        action: "admin_approved", details: null,
+      });
+      expect(JSON.stringify(signerExport)).not.toMatch(/private authority/i);
       expect(audit.map(row => row.action)).toEqual(
         expect.arrayContaining([
           "application_submitted",
@@ -632,7 +676,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       });
       expect(denialText).toContain("REJECTED");
       expect(denialText).not.toMatch(
-        /private minutes|@example\.invalid|APPROVED/
+        /private minutes|private authority|@example\.invalid|APPROVED/
       );
       expect(
         await publicApi.verifyIrb.query({ irbNumber: "APPLICATION-" + flagged })

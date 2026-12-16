@@ -276,10 +276,17 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     expect((await db.getApplicationById(app.id))?.status).toBe("retracted");
   });
 
+  const authority = {
+    issuingInstitution: "مؤسسة اختبار افتراضية",
+    ncbeRegistrationReference: "Synthetic registration fixture",
+    signatoryAuthorizationReference: "Synthetic delegation fixture",
+    signatoryVerified: true,
+  } as const;
+
   it("requires institutional activation and human quorum, then commits approval once", async () => {
     const app = await application();
     await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
-    const decide = () => db.finalizeApplicationDecision({ applicationId: app.id, actorUserId: humans[0].id, decision: "approved", notes: "Synthetic human committee decision", minutesReference:"Test-1",round:1,independent:true,assessedCategory:"full_board" });
+    const decide = () => db.finalizeApplicationDecision({ ...authority, applicationId: app.id, actorUserId: humans[0].id, decision: "approved", notes: "Synthetic human committee decision", minutesReference:"Test-1",round:1,independent:true,assessedCategory:"full_board" });
     delete process.env.IRB_ISSUANCE_ENABLED;
     await expect(decide()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     process.env.IRB_ISSUANCE_ENABLED = "true";
@@ -303,16 +310,25 @@ run("transactional workflow authority and privacy (isolated local database)", ()
       reviewId: reviews[i].id, userId: members.find(m => m.id === reviews[i].committeeMemberId)!.userId,
       decision: "rejected", comments: "Synthetic committee review",
     });
-    const input = { applicationId: app.id, actorUserId: humans[0].id, decision: "rejected",
+    const input = { ...authority, applicationId: app.id, actorUserId: humans[0].id, decision: "rejected",
       notes: "Synthetic documented reasons for the decision", minutesReference: "Test-2", round: 1,
       independent: true, assessedCategory: "full_board" } as const;
     await vote(0);
     await expect(db.finalizeApplicationDecision(input)).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
     await vote(1);
     await vote(2);
+    for (const invalid of [
+      { issuingInstitution: " " }, { ncbeRegistrationReference: "" },
+      { signatoryAuthorizationReference: "line\nbreak" }, { minutesReference: "a".repeat(201) },
+    ]) {
+      await expect(db.finalizeApplicationDecision({ ...input, ...invalid }))
+        .rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
     await expect(db.finalizeApplicationDecision({...input, round: 2})).rejects.toMatchObject({code:"CONFLICT"});
     await expect(db.finalizeApplicationDecision({...input, assessedCategory:"expedited"})).rejects.toMatchObject({code:"CONFLICT"});
     await expect(db.finalizeApplicationDecision(input)).resolves.toMatchObject({status:"rejected"});
+    const record = (await db.getAuditLogByApplication(app.id)).find(row => row.action === "admin_rejected");
+    expect(JSON.parse(record!.details!)).toMatchObject(authority);
     await caller(humans[0]).admin.allowResubmission({applicationId:app.id});
     await db.submitApplicationForReview(app.id,applicant.id, await permission((await db.getApplicationById(app.id))!));
     expect(await db.getApplicationById(app.id)).toMatchObject({submissionCount:2,humanDecisionAt:null,humanDecisionByUserId:null,rejectionReason:null});

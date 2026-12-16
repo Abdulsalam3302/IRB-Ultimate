@@ -1,4 +1,6 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from "react";
+import { useLocation } from "wouter";
+import { ABOUT_PATHS, aboutLanguage } from "@shared/publicPaths";
 
 export type Language = "en" | "ar";
 
@@ -25,14 +27,22 @@ export function useT() {
 }
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
-  const [lang, setLangState] = useState<Language>(() => {
+  const [location, navigate] = useLocation();
+  const pageLanguage = aboutLanguage(location);
+  const [preferredLanguage, setLangState] = useState<Language>(() => {
     try { return localStorage.getItem("irb-lang") === "ar" ? "ar" : "en"; }
     catch { return "en"; }
   });
+  // Opening a shared link should not overwrite a saved preference. Only
+  // choosing a language changes it, including on the original /about page.
+  const lang = pageLanguage ?? preferredLanguage;
 
   const setLang = (newLang: Language) => {
     setLangState(newLang);
     try { localStorage.setItem("irb-lang", newLang); } catch { /* storage unavailable */ }
+    if (pageLanguage && pageLanguage !== newLang) {
+      navigate(ABOUT_PATHS[newLang] + window.location.search + window.location.hash);
+    }
   };
 
   const dir = lang === "ar" ? "rtl" : "ltr";
@@ -68,7 +78,7 @@ const en: Record<string, string> = {
   "nav.verify": "Verify IRB",
   "nav.registry": "Public Registry",
   "nav.resources": "Resources",
-  "nav.about": "About us",
+  "nav.about": "About Us",
   "nav.support": "Support",
   "nav.policy": "Policy",
   "nav.disclaimer": "Disclaimer",
@@ -113,8 +123,8 @@ const en: Record<string, string> = {
   // Hero
   "hero.badge": "Digital research ethics · Saudi Arabia",
   "hero.title": "Institutional Review Board",
-  "hero.subtitle": "Research ethics workflows, without the paperwork",
-  "hero.desc": "Prepare clear research applications, organize your documents, and follow every review step in one place. AI helps identify gaps while the responsible human committee retains decision authority.",
+  "hero.subtitle": "IRB approval in Saudi Arabia — guided, fast and fully digital",
+  "hero.desc": "Apply in Arabic or English by guided form or chat, get instant feedback before you submit, and follow your review online. Screening starts when you submit. We aim to complete initial checks within 24 hours for complete applications. An authorized committee makes the ethics decision.",
   "hero.apply": "Prepare an application",
   "hero.verify": "Verify an IRB Certificate",
   "hero.learnMore": "Learn More",
@@ -122,12 +132,12 @@ const en: Record<string, string> = {
   "hero.cta.desc": "Start a structured application and review your protocol, consent materials, and responsibilities before submission.",
 
   // Stats
-  "stats.target": "Two languages",
-  "stats.targetDesc": "Arabic and English",
+  "stats.target": "24-hour target",
+  "stats.targetDesc": "Initial checks for complete applications",
   "stats.ai": "AI-Powered",
   "stats.aiDesc": "Preparation assistance",
-  "stats.committee": "Two ways to start",
-  "stats.committeeDesc": "Guided form or chat",
+  "stats.committee": "Human review",
+  "stats.committeeDesc": "Accountable decisions",
   "stats.digital": "100% Digital",
   "stats.digitalDesc": "Paperless Process",
 
@@ -146,13 +156,13 @@ const en: Record<string, string> = {
   "features.title": "Platform Features",
   "features.ai.title": "AI Pre-Screening",
   "features.ai.desc": "Identify missing information and potential ethics concerns for researcher correction and human review.",
-  "features.fast.title": "Check for gaps",
-  "features.fast.desc": "See which sections need attention before sharing your protocol with your institution.",
+  "features.fast.title": "Rapid Processing",
+  "features.fast.desc": "Guided preparation and status tracking help reduce repeated work. Approval timing and outcomes are not guaranteed.",
   "features.secure.title": "Controlled access",
   "features.secure.desc": "Role-based access and activity records support responsible handling of application information. Use de-identified research content.",
   "features.digital.title": "Digital Certificates",
   "features.digital.desc": "Generate draft documents and access verifiable records for authorized decisions. Drafts do not grant ethics approval.",
-  "features.analytics.title": "Platform analytics",
+  "features.analytics.title": "Real-time Analytics",
   "features.analytics.desc": "The platform owner can track submission trends, progress and response times.",
   "features.vision.title": "Saudi research resources",
   "features.vision.desc": "Preparation resources reference Saudi research ethics requirements and international guidance. Your committee determines the applicable requirements.",
@@ -542,8 +552,8 @@ const ar: Record<string, string> = {
   // Hero
   "hero.badge": "أخلاقيات البحث رقمياً · السعودية",
   "hero.title": "لجنة أخلاقيات البحث العلمي",
-  "hero.subtitle": "إجراءات أخلاقيات البحث، من الورق إلى المنصة",
-  "hero.desc": "أعدّ طلباً بحثياً واضحاً ونظّم مستنداتك وتابع مراحل المراجعة في مكان واحد. يساعد الذكاء الاصطناعي على اكتشاف النواقص، وتبقى صلاحية القرار لدى اللجنة البشرية المختصة.",
+  "hero.subtitle": "موافقة أخلاقيات البحث في السعودية — موجّهة وسريعة ورقمية بالكامل",
+  "hero.desc": "قدّم بالعربية أو الإنجليزية عبر نموذج موجّه أو محادثة، واحصل على ملاحظات فورية قبل التقديم، وتابع مراجعة طلبك إلكترونياً. يبدأ الفحص فور التقديم، ونستهدف إتمام الفحوص الأولية للطلبات المكتملة خلال 24 ساعة. تتخذ اللجنة المخوّلة القرار الأخلاقي.",
   "hero.apply": "إعداد طلب",
   "hero.verify": "التحقق من شهادة IRB",
   "hero.learnMore": "اعرف المزيد",
@@ -551,12 +561,12 @@ const ar: Record<string, string> = {
   "hero.cta.desc": "ابدأ طلباً منظماً وراجع بروتوكولك ومستندات الموافقة المستنيرة ومسؤولياتك قبل التقديم.",
 
   // Stats
-  "stats.target": "لغتان",
-  "stats.targetDesc": "العربية والإنجليزية",
+  "stats.target": "هدف 24 ساعة",
+  "stats.targetDesc": "للفحوص الأولية للطلبات المكتملة",
   "stats.ai": "ذكاء اصطناعي",
   "stats.aiDesc": "مساعدة في الإعداد",
-  "stats.committee": "طريقتان للبدء",
-  "stats.committeeDesc": "نموذج موجّه أو محادثة",
+  "stats.committee": "مراجعة بشرية",
+  "stats.committeeDesc": "قرارات مسؤولة",
   "stats.digital": "100% رقمي",
   "stats.digitalDesc": "بدون ورق",
 
@@ -575,13 +585,13 @@ const ar: Record<string, string> = {
   "features.title": "مميزات المنصة",
   "features.ai.title": "فحص مسبق بالذكاء الاصطناعي",
   "features.ai.desc": "اكتشاف المعلومات الناقصة والمخاوف الأخلاقية المحتملة لاستكمالها وعرضها على المراجعة البشرية.",
-  "features.fast.title": "تحقّق من النواقص",
-  "features.fast.desc": "تعرّف على الأقسام التي تحتاج إلى استكمال قبل مشاركة بروتوكولك مع مؤسستك.",
+  "features.fast.title": "معالجة سريعة",
+  "features.fast.desc": "يساعد الإعداد الموجه وتتبع الحالة على تقليل العمل المتكرر، دون ضمان مدة محددة للموافقة أو نتيجتها.",
   "features.secure.title": "وصول منضبط",
   "features.secure.desc": "تدعم صلاحيات الوصول وسجلات النشاط التعامل المسؤول مع معلومات الطلبات. استخدم محتوى بحثياً منزوع الهوية.",
   "features.digital.title": "شهادات رقمية",
   "features.digital.desc": "أنشئ مسودات المستندات واطلع على سجلات القرارات المخولة القابلة للتحقق. المسودات لا تمنح موافقة أخلاقية.",
-  "features.analytics.title": "تحليلات المنصة",
+  "features.analytics.title": "تحليلات لحظية",
   "features.analytics.desc": "يمكن لمالك المنصة متابعة اتجاهات تقديم الطلبات ومراحل معالجتها وأوقات الاستجابة.",
   "features.vision.title": "موارد للبحوث السعودية",
   "features.vision.desc": "تستند موارد الإعداد إلى متطلبات أخلاقيات البحث السعودية والإرشادات الدولية. وتحدد لجنتك المتطلبات المنطبقة على الدراسة.",

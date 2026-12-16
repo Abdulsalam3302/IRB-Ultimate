@@ -10,54 +10,87 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { trpc } from "@/lib/trpc";
 import { useLocation } from "wouter";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
 import { Navbar } from "@/components/Navbar";
 import { NotificationCenter } from "@/components/NotificationCenter";
-import { Clock, CheckCircle, XCircle, Loader2, Eye, Timer } from "lucide-react";
+import { CheckCircle, XCircle, Loader2, Eye, Timer } from "lucide-react";
 
 export default function ReviewDashboard() {
-  const { user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated, loading, error, refresh } = useAuth();
   const [, setLocation] = useLocation();
   const { lang } = useT();
   const isAr = lang === "ar";
   const profile = trpc.governance.profile.useQuery(undefined, { enabled: isAuthenticated, retry:false });
-  const authorized = user?.role === "admin" || !!profile.data?.appointed;
+  const authorized = isAuthenticated && !loading && !error && !profile.isError && (user?.role === "admin" || !!profile.data?.appointed);
   const senior = user?.role === "admin" || profile.data?.level==="senior";
   const [confirmed,setConfirmed] = useState<Record<number,boolean>>({});
   const needsMfa = Boolean(user?.staffMfaRequired && user.authLevel !== "aal2");
 
-  const { data: pendingReviews, isLoading: pendingLoading, refetch: refetchPending } = trpc.review.myPendingReviews.useQuery(undefined, { enabled: authorized && !needsMfa });
-  const { data: allReviews, isLoading: allLoading, refetch: refetchAll } = trpc.review.myAllReviews.useQuery(undefined, { enabled: authorized && !needsMfa });
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(tick);
+  }, []);
+  const options = { enabled: authorized && !needsMfa, retry: false, refetchInterval: 60_000 };
+  const pending = trpc.review.myPendingReviews.useQuery(undefined, options);
+  const history = trpc.review.myAllReviews.useQuery(undefined, options);
+  const deadline = (review: { expiresAt: Date }) => new Date(review.expiresAt).getTime();
+  const active = (pending.data ?? []).filter(r => r.status === "pending" && deadline(r) > now)
+    .sort((a, b) => deadline(a) - deadline(b));
+  const soon = active.filter(r => deadline(r) - now <= 4 * 3600000);
+  const recommended = (history.data ?? []).filter(r =>
+    (r.status === "approved" || r.status === "rejected") && (!r.expiresAt || deadline(r) > now));
+  const reload = () => {
+    setNow(Date.now());
+    void pending.refetch();
+    void history.refetch();
+  };
+  const failure = (retry: () => unknown) => (
+    <div role="alert" className="flex items-center justify-center flex-wrap gap-3 py-8">
+      {isAr ? "تعذّر تحميل البيانات." : "Could not load data."}
+      <Button variant="outline" onClick={() => retry()}>{isAr ? "إعادة المحاولة" : "Retry"}</Button>
+    </div>
+  );
+  const spinner = <div role="status" className="flex justify-center py-12"><Loader2 aria-hidden className="h-8 w-8 animate-spin text-primary" /><span className="sr-only">{isAr ? "جار التحميل" : "Loading"}</span></div>;
+  const count = (query: { isError: boolean; isLoading: boolean }, value: number) =>
+    query.isError || query.isLoading ? "—" : value;
   const [comments, setComments] = useState<Record<number, string>>({});
 
   const submitReview = trpc.review.submitReview.useMutation({
-    onSuccess: (data) => {
-      toast.success(isAr ? `تم تقديم المراجعة. الموافقات: ${data.approvals}` : `Review submitted. Approvals: ${data.approvals}, Rejections: ${data.rejections}`);
-      refetchPending(); refetchAll();
+    onSuccess: (_, { reviewId }) => {
+      toast.success(isAr ? "تم تسجيل توصيتك." : "Your recommendation was recorded.");
+      setComments(current => ({ ...current, [reviewId]: "" }));
+      setConfirmed(current => ({ ...current, [reviewId]: false }));
+      reload();
     },
     onError: (e) => toast.error(e.message),
   });
 
+  if (loading) return spinner;
+  if (error) return failure(refresh);
   if (!isAuthenticated) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <Card className="max-w-md"><CardContent className="py-8 text-center">
+          <Button className="mb-3" onClick={() => setLocation("/auth")}>{isAr ? "تسجيل الدخول" : "Sign in"}</Button>
           <p className="text-muted-foreground">{isAr ? "يرجى تسجيل الدخول للوصول إلى المراجعات." : "Please sign in to access reviews."}</p>
         </CardContent></Card>
       </div>
     );
   }
 
+  if (profile.isError) return failure(profile.refetch);
   if (!authorized) return <><Navbar/><main role="status" className="container py-12">
-    {profile.isLoading ? "…" : profile.isError ? (isAr?"تعذر التحقق من الصلاحيات":"Could not verify your access") : (isAr?"يلزم تعيين ساري المفعول في اللجنة.":"An active committee appointment is required.")}
+    {profile.isLoading ? spinner : (isAr?"يلزم تعيين ساري المفعول في اللجنة.":"An active committee appointment is required.")}
   </main></>;
   if (needsMfa) return <StaffMfaNotice />;
 
   const getTimeRemaining = (expiresAt: Date) => {
-    const diff = new Date(expiresAt).getTime() - Date.now();
+    const diff = new Date(expiresAt).getTime() - now;
     if (diff <= 0) return isAr ? "منتهي" : "Expired";
+    if (diff < 60000) return isAr ? "أقل من دقيقة متبقية" : "Less than a minute remaining";
     const hours = Math.floor(diff / 3600000);
     const mins = Math.floor((diff % 3600000) / 60000);
     return isAr ? `${hours} ساعة ${mins} دقيقة متبقية` : `${hours}h ${mins}m remaining`;
@@ -67,15 +100,32 @@ export default function ReviewDashboard() {
     <div className="min-h-screen bg-background">
       <Navbar />
       <div className="container py-8 max-w-4xl mx-auto">
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex items-center flex-wrap gap-3 justify-between mb-6">
           <h1 className="text-2xl font-bold">{isAr ? "لوحة مراجعة اللجنة" : "Committee Review Panel"}</h1>
-          <NotificationCenter />
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="outline" onClick={reload} disabled={pending.isFetching || history.isFetching}>
+              {isAr ? "تحديث" : "Refresh"}
+            </Button>
+            <NotificationCenter />
+          </div>
         </div>
 
+        <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6">
+          {[
+            [isAr ? "بانتظار توصيتك" : "Awaiting your recommendation", count(pending, active.length)],
+            [isAr ? "تستحق خلال ٤ ساعات" : "Due within 4 hours", count(pending, soon.length)],
+            [isAr ? "توصياتي للتكليفات السارية" : "Recommendations on active cases", count(history, recommended.length)],
+          ].map(([label, value]) => (
+            <div key={label} className="rounded-xl border p-4 flex items-center justify-between gap-2 sm:block">
+              <dt className="text-sm text-muted-foreground">{label}</dt>
+              <dd className="font-semibold text-2xl tabular-nums">{value}</dd>
+            </div>
+          ))}
+        </dl>
         <Tabs defaultValue="pending" className="space-y-6">
           <TabsList className="flex flex-wrap h-auto w-fit max-w-full">
-            <TabsTrigger value="pending">{isAr ? "قيد الانتظار" : "Pending"} ({pendingReviews?.length || 0})</TabsTrigger>
-            <TabsTrigger value="history">{isAr ? "السجل" : "History"} ({allReviews?.length || 0})</TabsTrigger>
+            <TabsTrigger value="pending">{isAr ? "قيد الانتظار" : "Pending"} ({count(pending, active.length)})</TabsTrigger>
+            <TabsTrigger value="history">{isAr ? "السجل" : "History"} ({count(history, recommended.length)})</TabsTrigger>
             {senior && <TabsTrigger value="decisions">{isAr?"القرارات والتظلمات":"Decisions & appeals"}</TabsTrigger>}
             {senior && <TabsTrigger value="appointment">{isAr?"التعيينات":"Appointments"}</TabsTrigger>}
           </TabsList>
@@ -83,9 +133,7 @@ export default function ReviewDashboard() {
           {senior && <TabsContent value="appointment"><AppointmentSearch admin={user?.role==="admin"}/></TabsContent>}
 
           <TabsContent value="pending">
-            {pendingLoading ? (
-              <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>
-            ) : !pendingReviews?.length ? (
+            {pending.isLoading ? spinner : pending.isError ? failure(pending.refetch) : !active?.length ? (
               <Card><CardContent className="py-12 text-center">
                 <CheckCircle className="h-12 w-12 text-muted-foreground/30 mx-auto mb-4" />
                 <h3 className="text-lg font-semibold mb-2">{isAr ? "لا توجد مراجعات معلقة" : "No Pending Reviews"}</h3>
@@ -93,11 +141,11 @@ export default function ReviewDashboard() {
               </CardContent></Card>
             ) : (
               <div className="space-y-4">
-                {pendingReviews.map((review: any) => (
-                  <Card key={review.id} className="border-yellow-100">
+                {active.map((review) => (
+                  <Card key={review.id} className={deadline(review) - now <= 4 * 3600000 ? "border-amber-400" : ""}>
                     <CardContent className="py-5">
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="min-w-0">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                        <div className="min-w-0 [overflow-wrap:anywhere]">
                           <h3 className="font-semibold">{review.application?.researchTitle || `Application #${review.applicationId}`}</h3>
                           <div className="flex items-center gap-3 mt-1 text-xs text-muted-foreground flex-wrap">
                             <span>{review.application?.principalInvestigator}</span>
@@ -106,13 +154,13 @@ export default function ReviewDashboard() {
                               <Badge variant="outline" className="text-xs">{review.application.researchType.replace(/_/g, " ")}</Badge>
                             )}
                           </div>
-                          <div className="flex items-center gap-3 mt-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-3 mt-2 text-xs">
                             {review.application?.stage1AiScore != null && <span>{isAr ? "المرحلة 1:" : "AI Stage 1:"} <strong>{review.application.stage1AiScore}/100</strong></span>}
                             {review.application?.stage2AiScore != null && <span>{isAr ? "المرحلة 2:" : "AI Stage 2:"} <strong>{review.application.stage2AiScore}/100</strong></span>}
                           </div>
                           <div className="flex items-center gap-2 mt-2">
                             <Timer className="h-3 w-3 text-yellow-600" />
-                            <span className="text-xs text-yellow-600 font-medium">{getTimeRemaining(review.expiresAt)}</span>
+                            <span className="text-xs text-amber-800 dark:text-amber-300 font-medium">{getTimeRemaining(review.expiresAt)}</span>
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -121,7 +169,7 @@ export default function ReviewDashboard() {
                           </Button>
                           <Dialog>
                             <DialogTrigger asChild><Button size="sm">{isAr ? "مراجعة" : "Review"}</Button></DialogTrigger>
-                            <DialogContent>
+                            <DialogContent className="max-h-[90dvh] overflow-y-auto [overflow-wrap:anywhere]">
                               <DialogHeader><DialogTitle>{isAr ? "تقديم المراجعة" : "Submit Review"}</DialogTitle></DialogHeader>
                               <div className="space-y-4 pt-2">
                                 <div className="p-3 rounded-lg bg-muted/50">
@@ -133,7 +181,7 @@ export default function ReviewDashboard() {
                                   <Textarea maxLength={4000} placeholder={isAr ? "قدم ملاحظاتك أو مخاوفك..." : "Provide feedback or concerns..."} value={comments[review.id] || ""} onChange={(e) => setComments({ ...comments, [review.id]: e.target.value })} rows={4} />
                                 </div>
                                 <label className="flex gap-2 text-sm"><input type="checkbox" checked={!!confirmed[review.id]} onChange={e=>setConfirmed({...confirmed,[review.id]:e.target.checked})}/>{isAr?"راجعت الطلب ولا يوجد تعارض مصالح.":"I reviewed this protocol and have no conflict of interest."}</label>
-                                <div className="flex flex-wrap gap-3">
+                                <div className="flex flex-col sm:flex-row gap-3">
                                   <Button className="flex-1" onClick={() => submitReview.mutate({ reviewId: review.id, decision: "approved", comments: comments[review.id], independent:true })} disabled={submitReview.isPending||!confirmed[review.id]||(comments[review.id]?.trim().length??0)<10}>
                                     <CheckCircle className="h-4 w-4 me-2" /> {isAr ? "أوصي بالقبول" : "Recommend approval"}
                                   </Button>
@@ -154,29 +202,27 @@ export default function ReviewDashboard() {
           </TabsContent>
 
           <TabsContent value="history">
-            {allLoading ? (
-              <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>
-            ) : !allReviews?.length ? (
-              <Card><CardContent className="py-12 text-center text-muted-foreground">{isAr ? "لا يوجد سجل مراجعات." : "No review history."}</CardContent></Card>
+            {history.isLoading ? spinner : history.isError ? failure(history.refetch) : !recommended?.length ? (
+              <Card><CardContent className="py-12 text-center text-muted-foreground">{isAr ? "لا توجد توصيات على التكليفات السارية." : "No recommendations on active assignments."}</CardContent></Card>
             ) : (
               <div className="space-y-3">
-                {allReviews.map((review: any) => (
+                {recommended.map((review) => (
                   <Card key={review.id}>
                     <CardContent className="py-4">
                       <div className="flex items-center justify-between">
-                        <div>
+                        <div className="min-w-0 [overflow-wrap:anywhere]">
                           <p className="font-medium text-sm">{review.application?.researchTitle || `App #${review.applicationId}`}</p>
-                          <div className="flex items-center gap-2 mt-1">
+                          <div className="flex flex-wrap items-center gap-2 mt-1">
                             <Badge variant="outline" className={`text-xs capitalize ${
                               review.status === "approved" ? "border-emerald-200 text-emerald-700" :
                               review.status === "rejected" ? "border-red-200 text-red-700" :
-                              review.status === "expired" ? "border-gray-200 text-gray-500" :
                               "border-yellow-200 text-yellow-700"
                             }`}>
                               {review.status === "approved" && <CheckCircle className="h-3 w-3 me-1" />}
                               {review.status === "rejected" && <XCircle className="h-3 w-3 me-1" />}
-                              {review.status === "expired" && <Clock className="h-3 w-3 me-1" />}
-                              {review.status}
+                              {review.status === "approved"
+                                ? (isAr ? "توصية بالقبول" : "Recommended approval")
+                                : (isAr ? "توصية بالرفض" : "Recommended rejection")}
                             </Badge>
                             <span className="text-xs text-muted-foreground">
                               {review.respondedAt ? new Date(review.respondedAt).toLocaleString() : (isAr ? "لم يتم الرد" : "No response")}

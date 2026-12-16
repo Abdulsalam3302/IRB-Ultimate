@@ -1,3 +1,4 @@
+import { issuanceEnabled } from "./intake";
 import { TRPCError } from "@trpc/server";
 import {
   and,
@@ -154,17 +155,15 @@ export async function assignDirectoryNumbers(onlyUserId?: number) {
       .limit(300);
     if (!rows.length) return 0;
     let next = sequence.nextNumber;
-    await tx
-      .insert(directory)
-      .values(
-        rows.map(row => ({
-          userId: row.id,
-          memberNumber:
-            ownerSubject && row.openId === ownerSubject && row.role === "admin"
-              ? 1
-              : next++,
-        }))
-      );
+    await tx.insert(directory).values(
+      rows.map(row => ({
+        userId: row.id,
+        memberNumber:
+          ownerSubject && row.openId === ownerSubject && row.role === "admin"
+            ? 1
+            : next++,
+      }))
+    );
     await tx
       .update(directorySequence)
       .set({ nextNumber: next })
@@ -187,6 +186,11 @@ export const appointmentInput = z
   .object({
     userId: id,
     isSenior: z.boolean().default(false),
+    expectedSeat: z
+      .object({ id, isSenior: z.boolean() })
+      .strict()
+      .nullable()
+      .optional(),
     qualificationReference: z.string().trim().min(10).max(2000),
     title: z.string().trim().max(128).optional(),
     specialization: z.string().trim().max(255).optional(),
@@ -227,10 +231,19 @@ export async function appoint(
       .limit(1)
       .for("update");
     if (!actor.admin && seat) throw forbidden();
+    if (seat && target.role === "admin" && seat.isSenior && !input.isSenior)
+      throw forbidden();
+    const { expectedSeat, ...appointment } = input;
+    if (
+      expectedSeat !== undefined &&
+      (expectedSeat?.id !== seat?.id ||
+        expectedSeat?.isSenior !== seat?.isSenior)
+    )
+      throw conflict();
     if (seat && qualified(seat) && seat.isSenior === input.isSenior)
       throw conflict();
     const values = {
-      ...input,
+      ...appointment,
       isActive: true,
       appointedAt: new Date(),
       appointedByUserId: actorId,
@@ -244,14 +257,16 @@ export async function appoint(
     const seatId =
       seat?.id ??
       (await tx.insert(committeeMembers).values(values))[0].insertId;
-    await tx
-      .insert(auditLog)
-      .values({
-        userId: actorId,
-        actorRole: auditActorRole(actorId),
-        action: input.isSenior ? "senior_appointed" : "committee_member_added",
-        details: `Account #${input.userId}, appointment #${seatId}`,
-      });
+    await tx.insert(auditLog).values({
+      userId: actorId,
+      actorRole: auditActorRole(actorId),
+      action: input.isSenior
+        ? "senior_appointed"
+        : seat?.isSenior && qualified(seat)
+          ? "senior_changed_to_committee"
+          : "committee_member_added",
+      details: `Account #${input.userId}, appointment #${seatId}`,
+    });
     return { id: seatId };
   });
 }
@@ -300,14 +315,12 @@ export async function permitRevision(actorId: number, applicationId: number) {
       .update(applications)
       .set(revisionFields)
       .where(eq(applications.id, app.id));
-    await tx
-      .insert(auditLog)
-      .values({
-        applicationId,
-        userId: actorId,
-        actorRole: "admin",
-        action: "resubmission_allowed",
-      });
+    await tx.insert(auditLog).values({
+      applicationId,
+      userId: actorId,
+      actorRole: "admin",
+      action: "resubmission_allowed",
+    });
     return { success: true };
   });
 }
@@ -447,7 +460,7 @@ export const governanceRouter = router({
       memberNumber: entry?.memberNumber,
       phone: entry?.phone,
       appointed: qualified(seat),
-      issuanceEnabled: process.env.IRB_ISSUANCE_ENABLED === "true",
+      issuanceEnabled: issuanceEnabled(),
     };
   }),
   setPhone: protectedProcedure
@@ -472,13 +485,11 @@ export const governanceRouter = router({
           .update(directory)
           .set({ phone })
           .where(eq(directory.userId, ctx.user.id));
-        await tx
-          .insert(auditLog)
-          .values({
-            userId: ctx.user.id,
-            actorRole: auditActorRole(ctx.user.id),
-            action: "directory_contact_changed",
-          });
+        await tx.insert(auditLog).values({
+          userId: ctx.user.id,
+          actorRole: auditActorRole(ctx.user.id),
+          action: "directory_contact_changed",
+        });
       });
       return { success: true };
     }),
@@ -497,6 +508,11 @@ export const governanceRouter = router({
           memberNumber: directory.memberNumber,
           seat: committeeMembers.id,
           isSenior: committeeMembers.isSenior,
+          isQualified:
+            sql<number>`CASE WHEN ${committeeMembers.appointedAt} IS NOT NULL
+            AND CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10
+            THEN 1 ELSE 0 END`.mapWith(Number),
+          role: users.role,
         })
         .from(users)
         .leftJoin(directory, eq(directory.userId, users.id))
@@ -513,7 +529,12 @@ export const governanceRouter = router({
             sql`${users.openId} NOT LIKE 'digital-reviewer:%'`,
             ctx.user.role !== "admin"
               ? and(eq(users.role, "user"), isNull(committeeMembers.id))
-              : undefined,
+              : or(
+                  eq(users.role, "user"),
+                  isPlatformOwner(ctx.user)
+                    ? eq(users.id, ctx.user.id)
+                    : undefined
+                ),
             or(
               sql`LOCATE(${q},LOWER(${users.name}))>0`,
               sql`LOCATE(${q},LOWER(${users.email}))>0`,
@@ -525,13 +546,11 @@ export const governanceRouter = router({
         )
         .orderBy(users.id)
         .limit(20);
-      await db
-        .insert(auditLog)
-        .values({
-          userId: ctx.user.id,
-          actorRole: auditActorRole(ctx.user.id),
-          action: "committee_directory_search",
-        });
+      await db.insert(auditLog).values({
+        userId: ctx.user.id,
+        actorRole: auditActorRole(ctx.user.id),
+        action: "committee_directory_search",
+      });
       return matches;
     }),
   cases: seniorProcedure.query(async ({ ctx }) => {
@@ -618,26 +637,22 @@ export const governanceRouter = router({
           )
           .for("update");
         if (prior) throw conflict();
-        await tx
-          .insert(appeals)
-          .values({
-            applicationId: app.id,
-            submissionCount: input.round,
-            applicantId: ctx.user.id,
-            grounds: input.grounds,
-            originalSignerId: app.humanDecisionByUserId,
-            decisionAt: app.humanDecisionAt,
-            originalReason: app.rejectionReason ?? "",
-          });
-        await tx
-          .insert(auditLog)
-          .values({
-            applicationId: app.id,
-            userId: ctx.user.id,
-            actorRole: auditActorRole(ctx.user.id),
-            action: "appeal_filed",
-            details: `Round ${input.round}`,
-          });
+        await tx.insert(appeals).values({
+          applicationId: app.id,
+          submissionCount: input.round,
+          applicantId: ctx.user.id,
+          grounds: input.grounds,
+          originalSignerId: app.humanDecisionByUserId,
+          decisionAt: app.humanDecisionAt,
+          originalReason: app.rejectionReason ?? "",
+        });
+        await tx.insert(auditLog).values({
+          applicationId: app.id,
+          userId: ctx.user.id,
+          actorRole: auditActorRole(ctx.user.id),
+          action: "appeal_filed",
+          details: `Round ${input.round}`,
+        });
         return { success: true };
       });
     }),
@@ -715,27 +730,23 @@ export const governanceRouter = router({
             .update(applications)
             .set(revisionFields)
             .where(eq(applications.id, app.id));
-        await tx
-          .insert(auditLog)
-          .values({
-            applicationId: app.id,
-            userId: ctx.user.id,
-            actorRole: auditActorRole(ctx.user.id),
-            action: `appeal_${input.outcome}`,
-            details: `Appeal #${item.id}. Independence declared.`,
-          });
-        await tx
-          .insert(notifications)
-          .values({
-            userId: app.applicantId,
-            applicationId: app.id,
-            type: "general",
-            title: "Appeal reviewed | نتيجة التظلم",
-            message:
-              input.outcome === "upheld"
-                ? "Decision upheld. Open your application for reasons. | تم تأييد القرار. راجع أسباب القرار في طلبك."
-                : "Reopened for revision and fresh review. | أعيد فتح الطلب للتعديل والمراجعة من جديد.",
-          });
+        await tx.insert(auditLog).values({
+          applicationId: app.id,
+          userId: ctx.user.id,
+          actorRole: auditActorRole(ctx.user.id),
+          action: `appeal_${input.outcome}`,
+          details: `Appeal #${item.id}. Independence declared.`,
+        });
+        await tx.insert(notifications).values({
+          userId: app.applicantId,
+          applicationId: app.id,
+          type: "general",
+          title: "Appeal reviewed | نتيجة التظلم",
+          message:
+            input.outcome === "upheld"
+              ? "Decision upheld. Open your application for reasons. | تم تأييد القرار. راجع أسباب القرار في طلبك."
+              : "Reopened for revision and fresh review. | أعيد فتح الطلب للتعديل والمراجعة من جديد.",
+        });
         return { success: true };
       });
     }),

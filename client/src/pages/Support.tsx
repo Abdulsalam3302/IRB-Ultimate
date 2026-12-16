@@ -19,7 +19,7 @@ import {
 import { Navbar } from "@/components/Navbar";
 import { useT } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
-import { useLocation } from "wouter";
+import { Link, useLocation } from "wouter";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import {
@@ -125,6 +125,9 @@ export default function Support() {
             {t("support.title")}
           </h1>
           <p className="text-muted-foreground">{t("support.desc")}</p>
+          <Link href="/institutions" className="mt-4 inline-block underline text-primary">
+            {lang === "ar" ? "طلب المشاركة المؤسسية في Digital IRB" : "Apply for Digital IRB institutional participation"}
+          </Link>
         </div>
 
         <Card>

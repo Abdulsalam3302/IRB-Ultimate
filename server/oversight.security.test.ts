@@ -297,6 +297,13 @@ describe.skipIf(!process.env.DATABASE_URL)(
         ).resolves.toBeInstanceOf(Array);
         const dashboard = await authenticated(owner).admin.operations();
         expect(dashboard.queue.length).toBeLessThanOrEqual(8);
+        expect(dashboard.supervision).toMatchObject({visits: expect.any(Number), mailIssues:expect.any(Number)});
+        expect((await authenticated("fixture:other").admin.operations()).supervision).toBeNull();
+        const totals = await authenticated(owner).admin.stats();
+        expect(totals.unverifiedDecisions).toBeGreaterThanOrEqual(3);
+        const publication = await db.getPublicStats();
+        expect(publication.totalApplications).toBeLessThanOrEqual(totals.total);
+        expect(publication.totalApproved).toBeLessThanOrEqual(totals.approved);
         expect(dashboard.pendingAdmin).toEqual(expect.any(Number));
       } finally {
         await database

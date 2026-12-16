@@ -35,6 +35,7 @@ const Policy = lazy(() => import("./pages/Policy"));
 const Disclaimer = lazy(() => import("./pages/Disclaimer"));
 const VerifyIRB = lazy(() => import("./pages/VerifyIRB"));
 const Resources = lazy(() => import("./pages/Resources"));
+const Institutions = lazy(() => import("./pages/Institutions"));
 const Support = lazy(() => import("./pages/Support"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Declaration = lazy(() => import("./pages/Declaration"));
@@ -79,6 +80,7 @@ function Router() {
           {/* QR codes on certificates deep-link to /verify/<irb-number> */}
           <Route path={"/verify/:irbNumber"} component={VerifyIRB} />
           <Route path={"/resources"} component={Resources} />
+          <Route path={"/institutions"} component={Institutions} />
           <Route path={"/support"} component={Support} />
           <Route path={"/dashboard"} component={Dashboard} />
           <Route path={"/chat-apply"} component={ChatApplication} />

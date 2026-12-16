@@ -8,11 +8,12 @@ import { Separator } from "@/components/ui/separator";
 import { Navbar } from "@/components/Navbar";
 import { useT } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
-  Shield, Search, CheckCircle, XCircle, Download,
-  Loader2, Calendar, Building, User, FileText, Award, Users, Ban, AlertTriangle
+  Search, CheckCircle, XCircle, Download,
+  Loader2, Calendar, Building, User, FileText, Award, Ban, AlertTriangle
 } from "lucide-react";
+import { checkedCertificatePath, verificationNumber } from "@shared/verification";
 import { RESEARCH_TYPE_LABELS } from "@shared/types";
 import type { ResearchType } from "@shared/types";
 import { SiteFooter } from "@/components/design/SiteFooter";
@@ -24,6 +25,7 @@ export default function VerifyIRB() {
   const [searchValue, setSearchValue] = useState("");
   const [submittedValue, setSubmittedValue] = useState<string | null>(null);
   const searchTriggered = submittedValue !== null;
+  const searchRevision = useRef(0);
 
   // Honour deep links: /verify?n=IRB-2026-001 (Registry, emails) AND
   // /verify/IRB-SA-2026-00123 (the QR code printed on certificates).
@@ -33,14 +35,11 @@ export default function VerifyIRB() {
     const pathMatch = window.location.pathname.match(/^\/verify\/([^/]+)$/);
     let pathValue = "";
     try { pathValue = pathMatch ? decodeURIComponent(pathMatch[1]) : ""; } catch { /* malformed URL */ }
-    const cleaned = (params.get("n") || params.get("irb") || pathValue).trim().toUpperCase();
-    if (/^[A-Z0-9-]{3,80}$/.test(cleaned)) {
-      setSearchValue(cleaned);
-      setSubmittedValue(cleaned);
-    } else {
-      setSearchValue("");
-      setSubmittedValue(null);
-    }
+    // A query parameter must not override the number printed in the QR path.
+    const cleaned = verificationNumber(pathMatch ? pathValue : params.get("n") || params.get("irb") || "");
+    searchRevision.current++;
+    setSearchValue(cleaned ?? "");
+    setSubmittedValue(cleaned);
   }, [location]);
 
   const { data: result, isFetching: isLoading, error, refetch } = trpc.verify.verifyIrb.useQuery(
@@ -48,20 +47,33 @@ export default function VerifyIRB() {
     { enabled: submittedValue !== null, retry: false, staleTime: 0 }
   );
 
-  const certDownload = trpc.verify.certificateDownload.useMutation({
-    onSuccess: (data) => {
-      try {
-        const url = new URL(data.url, window.location.origin);
-        if (url.origin !== window.location.origin || !url.pathname.startsWith("/api/export/certificate/")) throw new Error("Invalid download address");
-        window.location.assign(url.href);
-      } catch { toast.error(isAr ? "تعذر فتح رابط الشهادة" : "Could not open the certificate download"); }
-    },
-    onError: () => toast.error(isAr ? "تعذر تنزيل الشهادة. أعد المحاولة لاحقاً." : "Certificate download is unavailable. Please retry later."),
-  });
+  const certDownload = trpc.verify.certificateDownload.useMutation();
+  const download = (irbNumber: string, kind: "certificate" | "retraction") => {
+    const revision = searchRevision.current;
+    // Per-call handlers are discarded on unmount. Editing or repeating a
+    // lookup must also invalidate a response that is still in flight.
+    certDownload.mutate({ irbNumber, kind }, {
+      onSuccess: ({ url }) => {
+        if (revision !== searchRevision.current) return;
+        try {
+          window.location.assign(checkedCertificatePath(irbNumber, url));
+        } catch {
+          toast.error(isAr ? "تعذر فتح رابط الشهادة" : "Could not open the certificate download");
+        }
+      },
+      onError: () => {
+        if (revision !== searchRevision.current) return;
+        // The approval may have been withdrawn since the original lookup.
+        void refetch();
+        toast.error(isAr ? "تعذر تنزيل الشهادة. تحقق من الحالة الحالية." : "Certificate download is unavailable. Check the current status.");
+      },
+    });
+  };
 
   const handleSearch = () => {
-    const value = searchValue.trim().toUpperCase();
-    if (!/^[A-Z0-9-]{3,80}$/.test(value)) return;
+    const value = verificationNumber(searchValue);
+    if (!value) return;
+    searchRevision.current++;
     setSearchValue(value);
     if (value === submittedValue) void refetch();
     else setSubmittedValue(value);
@@ -94,12 +106,12 @@ export default function VerifyIRB() {
                 spellCheck={false}
                 placeholder={t("verify.placeholder")}
                 value={searchValue}
-                onChange={(e) => { setSearchValue(e.target.value); setSubmittedValue(null); }}
+                onChange={(e) => { searchRevision.current++; setSearchValue(e.target.value); setSubmittedValue(null); }}
                 onKeyDown={handleKeyDown}
                 className="text-base h-12 font-mono"
                 dir="ltr"
               />
-              <Button size="lg" className="h-12 px-6" onClick={handleSearch} disabled={isLoading || !/^[A-Za-z0-9-]{3,80}$/.test(searchValue.trim())}>
+              <Button size="lg" className="h-12 px-6" onClick={handleSearch} disabled={isLoading || !verificationNumber(searchValue)}>
                 {isLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Search className="h-5 w-5 me-1" />}
                 {isLoading ? t("verify.searching") : t("verify.button")}
               </Button>
@@ -176,12 +188,7 @@ export default function VerifyIRB() {
                           size="lg"
                           variant="destructive"
                           disabled={certDownload.isPending}
-                          onClick={() =>
-                            certDownload.mutate({
-                              irbNumber: result.irbNumber!,
-                              kind: "retraction",
-                            })
-                          }
+                          onClick={() => download(result.irbNumber!, "retraction")}
                         >
                           {certDownload.isPending ? (
                             <Loader2 className="h-5 w-5 me-2 animate-spin" />
@@ -277,12 +284,7 @@ export default function VerifyIRB() {
                         <Button
                           size="lg"
                           disabled={certDownload.isPending}
-                          onClick={() =>
-                            certDownload.mutate({
-                              irbNumber: result.irbNumber!,
-                              kind: "certificate",
-                            })
-                          }
+                          onClick={() => download(result.irbNumber!, "certificate")}
                         >
                           {certDownload.isPending ? (
                             <Loader2 className="h-5 w-5 me-2 animate-spin" />

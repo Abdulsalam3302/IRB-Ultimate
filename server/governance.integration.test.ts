@@ -300,6 +300,135 @@ describe.skipIf(!process.env.DATABASE_URL)(
       ).toBe(false);
     });
 
+    it("tracks promotion, demotion and revocation in both directories and rejects stale edits", async () => {
+      const target = await account("managed");
+      const admin = caller(owner).admin;
+      const list = async () =>
+        (await admin.allUsers()).find(r => r.id === target.id)!;
+      const profile = () => caller(target).governance.profile();
+      const reference = "Synthetic independent appointment log, entry 42";
+      const first = await admin.addCommitteeMember({
+        ...seat(target, false),
+        expectedSeat: null,
+        qualificationReference: reference,
+      });
+      expect(await list()).toMatchObject({
+        level: "committee",
+        seat: first.id,
+        isQualified: true,
+        role: "user",
+      });
+      await expect(
+        admin.addCommitteeMember({ ...seat(target), expectedSeat: null })
+      ).rejects.toMatchObject(conflict);
+      const junior = { id: first.id, isSenior: false };
+      const seniorSeat = { id: first.id, isSenior: true };
+      await admin.addCommitteeMember({ ...seat(target), expectedSeat: junior });
+      expect(await list()).toMatchObject({
+        level: "senior",
+        seat: first.id,
+        role: "user",
+      });
+      expect(await profile()).toMatchObject({
+        level: "senior",
+        appointed: true,
+      });
+      await expect(
+        admin.removeCommitteeMember({ id: first.id, expectedSenior: false })
+      ).rejects.toMatchObject(conflict);
+      await admin.addCommitteeMember({
+        ...seat(target, false),
+        expectedSeat: seniorSeat,
+      });
+      expect(await profile()).toMatchObject({
+        level: "committee",
+        appointed: true,
+      });
+      await expect(caller(target).governance.pending()).rejects.toMatchObject(
+        forbidden
+      );
+      expect(
+        (await admin.allCommitteeMembers()).find(r => r.id === first.id)
+      ).toMatchObject({ isActive: true, isSenior: false, userRole: "user" });
+      const [review] = await db.insert(reviewAssignments).values({
+        applicationId: (await rejected()).applicationId,
+        committeeMemberId: first.id,
+        status: "pending",
+        expiresAt: new Date(Date.now() + 3600000),
+      });
+      await admin.removeCommitteeMember({
+        id: first.id,
+        expectedSenior: false,
+      });
+      expect(await list()).toMatchObject({
+        level: "user",
+        seat: null,
+        isQualified: false,
+        role: "user",
+      });
+      expect(await profile()).toMatchObject({
+        level: "user",
+        appointed: false,
+      });
+      const [expired] = await db
+        .select()
+        .from(reviewAssignments)
+        .where(eq(reviewAssignments.id, review.insertId));
+      expect(expired.status).toBe("expired");
+      await expect(
+        admin.removeCommitteeMember({ id: first.id })
+      ).rejects.toMatchObject(conflict);
+      const second = await admin.addCommitteeMember({
+        ...seat(target),
+        expectedSeat: null,
+      });
+      expect(second.id).not.toBe(first.id);
+      await expect(
+        admin.addCommitteeMember({
+          ...seat(target, false),
+          expectedSeat: seniorSeat,
+        })
+      ).rejects.toMatchObject(conflict);
+      const events = (
+        await db.select().from(auditLog).where(eq(auditLog.userId, owner.id))
+      ).filter(event =>
+        event.details?.startsWith(
+          `Account #${target.id}, appointment #${first.id}`
+        )
+      );
+      expect(events.map(event => event.action).sort()).toEqual([
+        "committee_member_added",
+        "committee_member_removed",
+        "senior_appointed",
+        "senior_changed_to_committee",
+      ]);
+      expect(JSON.stringify(events)).not.toContain(reference);
+    });
+
+    it("protects administrator appointments from self-demotion and removal by another administrator", async () => {
+      const second = await account("admin2", "admin");
+      const [ownerSeat] = await db
+        .select()
+        .from(committeeMembers)
+        .where(eq(committeeMembers.userId, owner.id));
+      for (const actor of [owner, second]) {
+        await expect(
+          caller(actor).admin.removeCommitteeMember({ id: ownerSeat.id })
+        ).rejects.toMatchObject(forbidden);
+        await expect(
+          caller(actor).admin.addCommitteeMember(seat(owner, false))
+        ).rejects.toMatchObject(forbidden);
+      }
+      expect(await caller(owner).governance.profile()).toMatchObject({
+        level: "admin",
+        appointed: true,
+        memberNumber: 1,
+      });
+      expect(
+        await caller(second).governance.search({ query: owner.email! })
+      ).toEqual([]);
+    });
+
     it("accepts one appeal per signed rejection, blocks duplicates and refuses a bypass through revisions", async () => {
       const request = await rejected();
       await expect(
@@ -328,15 +457,13 @@ describe.skipIf(!process.env.DATABASE_URL)(
     it("recuses applicant, signer and original voter, then permits one independent reopening without issuing approval", async () => {
       const request = await rejected(2);
       const { applicationId } = request;
-      await db
-        .insert(reviewAssignments)
-        .values({
-          applicationId,
-          committeeMemberId: voterSeat,
-          status: "rejected",
-          respondedAt: new Date(),
-          expiresAt: new Date(Date.now() + 3600000),
-        });
+      await db.insert(reviewAssignments).values({
+        applicationId,
+        committeeMemberId: voterSeat,
+        status: "rejected",
+        respondedAt: new Date(),
+        expiresAt: new Date(Date.now() + 3600000),
+      });
       const readStudy = (actor: User) =>
         caller(actor).application.getById({ id: applicationId });
       const queued = async (actor: User) =>

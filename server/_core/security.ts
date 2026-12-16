@@ -25,6 +25,7 @@ const STRICT_ROUTES = [
   "/api/trpc/application.uploadFile",
   "/api/trpc/application.uploadChunk",
   "/api/trpc/application.submit",
+  "/api/trpc/application.registerPreparation",
   "/api/trpc/governance.search",
   "/api/trpc/governance.appeal",
   "/api/trpc/system.aiStatus",

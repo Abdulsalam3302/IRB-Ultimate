@@ -6,7 +6,7 @@ import { invokeLLM } from "../_core/llm";
 import { reserveLlmCall } from "../_core/budget";
 import { consumeRateLimit } from "../_core/requestLimits";
 import { fenceUserData } from "../aiReview";
-import { listMissingRequirements } from "./irb.validation";
+import { applicantChecklist } from "./irb.validation";
 import type { InsertApplication } from "../../drizzle/schema";
 
 export const CHAT_MAX_MESSAGES = 16;
@@ -240,7 +240,7 @@ export async function chatApplicationTurn(input: {
       userId: input.userId,
       content: reply,
     });
-    return { reply, updatesApplied: [], missing: listMissingRequirements(app), withheld: sensitive || risk !== "none" };
+    return { reply, updatesApplied: [], missing: applicantChecklist(app), withheld: sensitive || risk !== "none" };
   }
 
   const fields = [...ALLOWED_STRING_KEYS, "researchType"] as const;
@@ -250,7 +250,7 @@ export async function chatApplicationTurn(input: {
       const value = redactSecrets(String(app[key] ?? ""));
       return [key, omitFromModel(value) ? "[withheld]" : value];
     })),
-    missing: listMissingRequirements(app).filter(key => fields.some(field => field === key)),
+    missing: applicantChecklist(app).filter(key => fields.some(field => field === key)),
   });
 
   let reply =
@@ -344,6 +344,6 @@ export async function chatApplicationTurn(input: {
   return {
     reply: cleanReply,
     updatesApplied: Object.keys(patch),
-    missing: refreshed ? listMissingRequirements(refreshed) : [],
+    missing: refreshed ? applicantChecklist(refreshed) : [],
   };
 }

@@ -91,6 +91,8 @@ const server = await createServer({
     dedupe: ["react", "react-dom"],
   },
   server: {
+    // A fixture must never navigate away because a different route was edited.
+    hmr: false,
     host: "127.0.0.1",
     port: 0,
     fs: { strict: true, allow: [root, output], deny: ["**/.env*", "**/.*"] },
@@ -105,6 +107,8 @@ const candidate = {
   email: "candidate@example.invalid",
   seat: null,
   isSenior: null,
+  role: "user",
+  isQualified: false,
 };
 const contact = "+12025550123";
 const timestamp = "2026-01-01T00:00:00.000Z";
@@ -124,6 +128,7 @@ const mutations = new Set([
   "governance.resolve",
   "review.submitReview",
   "admin.addCommitteeMember",
+  "admin.removeCommitteeMember",
   "admin.finalDecision",
 ]);
 const lists = new Set([
@@ -167,6 +172,12 @@ async function fixture(lang, level, scenario, options = {}) {
     phone: null,
   };
   const calls = [];
+  let member = {
+    ...candidate,
+    level: "user",
+    createdAt: timestamp,
+    lastSignedIn: timestamp,
+  };
   const errors = [];
   const label = lang + " " + (owner ? "owner" : level) + " ";
   const expect = (name, condition) => check(label + name, condition);
@@ -219,18 +230,87 @@ async function fixture(lang, level, scenario, options = {}) {
           pendingAdmin: 0,
           overdue: 0,
           tickets: 0,
+          institutions: 0,
+          accounts: 2,
+          appeals: 0,
+          team: {
+            appointed: member.seat ? 1 : 0,
+            senior: member.isSenior ? 1 : 0,
+          },
+          scope: {
+            intake: "preparation",
+            formalSubmission: false,
+            certificateIssuance: false,
+          },
+          supervision: owner
+            ? { visits: 3, views: 6, mailIssues: 0, escalated: 0, receipts: 1 }
+            : null,
           queue: [],
         };
       case "admin.stats":
-        return { total: 0, approved: 0, pending: 0, rejected: 0 };
+        return {
+          total: 1,
+          drafts: 1,
+          revisions: 0,
+          archived: 0,
+          unverifiedDecisions: 0,
+          approved: 0,
+          pending: 0,
+          rejected: 0,
+          retracted: 0,
+          submissions: 0,
+          chatbot: 0,
+          traditional: 1,
+          avgProcessingDays: null,
+        };
       case "governance.profile":
         return profile;
       case "governance.setPhone":
         profile.phone = input.phone || null;
         break;
       case "governance.search":
-        return [candidate];
+        return [member];
+      case "admin.allUsers":
+        return [
+          { ...user, level: "admin", memberNumber: 1, lastSignedIn: timestamp },
+          member,
+        ];
+      case "admin.allCommitteeMembers":
+        return member.seat
+          ? [
+              {
+                id: member.seat,
+                userId: member.id,
+                userName: member.name,
+                userEmail: member.email,
+                userRole: "user",
+                isActive: true,
+                isSenior: member.isSenior,
+                isQualified: true,
+                totalAssignments: 0,
+                totalResponses: 0,
+                totalApprovals: 0,
+                totalRejections: 0,
+              },
+            ]
+          : [];
       case "admin.addCommitteeMember":
+        member = {
+          ...member,
+          seat: 918,
+          isSenior: input.isSenior,
+          isQualified: true,
+          level: input.isSenior ? "senior" : "committee",
+        };
+        break;
+      case "admin.removeCommitteeMember":
+        member = {
+          ...member,
+          seat: null,
+          isSenior: null,
+          isQualified: false,
+          level: "user",
+        };
         break;
       case "application.getById":
         return app(input.id);
@@ -544,6 +624,7 @@ async function appointment(f) {
   assert.deepEqual(inputs("admin.addCommitteeMember"), [
     {
       userId: candidate.id,
+      expectedSeat: null,
       isSenior: admin,
       qualificationReference: reference,
       specialization: "Bioethics",
@@ -670,7 +751,7 @@ async function admin(f) {
   await f.finish(appointmentCalls);
 }
 async function owner(f) {
-  const { page, visit, expect } = f;
+  const { page, visit, expect, ar, inputs } = f;
   await visit("/profile");
   await tab(page, "activity").click();
   await page.getByText("#1", { exact: true }).first().waitFor();
@@ -680,7 +761,73 @@ async function owner(f) {
     (await tab(page, "oversight").isVisible()) &&
       (await tab(page, "aiswarm").isVisible())
   );
-  await f.finish([]);
+  await tab(page, "users").click();
+  const row = page.locator("tbody tr").filter({ hasText: candidate.email });
+  const ownerRow = page
+    .locator("tbody tr")
+    .filter({ hasText: "admin@example.invalid" });
+  await ownerRow.waitFor();
+  expect("owner is protected", !(await ownerRow.locator("button").count()));
+  const dialog = page.getByRole("dialog");
+  const level = dialog.locator("select[name=level]");
+  const role = ar ? "تغيير الدور" : "Change role";
+  const action = page.getByRole("button", { name: role, exact: true });
+  const complete = async (value, choices) => {
+    await action.click();
+    assert.deepEqual(
+      await level
+        .locator("option")
+        .evaluateAll(items => items.map(item => item.value)),
+      choices
+    );
+    await level.selectOption(value);
+    if (value === "user") {
+      const confirmation = dialog.locator("input[name=confirmRemoval]");
+      await dialog.locator("form button").click();
+      expect(
+        "removal requires confirmation",
+        !inputs("admin.removeCommitteeMember").length
+      );
+      await confirmation.check();
+    } else {
+      await dialog.locator("input[name=reference]").fill(reference);
+    }
+    await dialog.locator("form button").click();
+    await dialog.waitFor({ state: "detached" });
+  };
+  await complete("committee", ["", "committee", "senior"]);
+  await row
+    .getByText(ar ? "عضو لجنة" : "Committee member", { exact: true })
+    .waitFor();
+  await complete("senior", ["", "senior", "user"]);
+  await row
+    .getByText(ar ? "عضو لجنة أول" : "Senior committee member", { exact: true })
+    .waitFor();
+  await tab(page, "committee").click();
+  await complete("committee", ["", "committee", "user"]);
+  await tab(page, "users").click();
+  await row
+    .getByText(ar ? "عضو لجنة" : "Committee member", { exact: true })
+    .waitFor();
+  await complete("user", ["", "senior", "user"]);
+  await row.getByText(ar ? "مقدم طلب" : "Applicant", { exact: true }).waitFor();
+  assert.deepEqual(
+    inputs("admin.addCommitteeMember").map(x => x.expectedSeat),
+    [null, { id: 918, isSenior: false }, { id: 918, isSenior: true }]
+  );
+  assert.deepEqual(inputs("admin.removeCommitteeMember"), [
+    { id: 918, expectedSenior: false },
+  ]);
+  expect(
+    "users and committee tabs promote, demote and remove without stale roles",
+    true
+  );
+  await f.finish([
+    "admin.addCommitteeMember",
+    "admin.addCommitteeMember",
+    "admin.addCommitteeMember",
+    "admin.removeCommitteeMember",
+  ]);
 }
 
 try {

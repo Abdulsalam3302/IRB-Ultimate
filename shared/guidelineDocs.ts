@@ -27,11 +27,11 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleAr: "الإجابة المختصرة",
         bodyEn: [
           "Research involving people, their identifiable data or their biological samples in Saudi Arabia needs review by an institutional research ethics committee (IRB) registered under the National Committee of BioEthics (NCBE) before it starts, as required by the Law of Ethics of Research on Living Creatures and its Implementing Regulations.",
-          "On this platform you prepare the application in guided steps, check its quality instantly, and submit it for review by qualified human reviewers. Screening starts the moment you submit, and the service target is a first review within 24 hours for complete applications.",
+          "Use this platform to prepare a non-confidential draft and check for gaps. Confirm the formal submission route and review timeline with your institution.",
         ],
         bodyAr: [
           "تحتاج البحوث التي تشمل أشخاصاً أو بياناتهم القابلة للتعريف أو عيناتهم الحيوية في السعودية إلى مراجعة لجنة أخلاقيات بحث مؤسسية (IRB) مسجلة لدى اللجنة الوطنية للأخلاقيات الحيوية قبل البدء، وفق نظام أخلاقيات البحث على المخلوقات الحية ولائحته التنفيذية.",
-          "تُعدّ طلبك في المنصة عبر خطوات موجّهة، وتتحقق من جودته فوراً، ثم تقدّمه لمراجعين بشريين مؤهلين. يبدأ الفحص فور التقديم، وهدف الخدمة إتمام المراجعة الأولى خلال 24 ساعة للطلبات المكتملة.",
+          "استخدم المنصة لإعداد مسودة غير سرية والتحقق من النواقص. تأكّد من طريقة التقديم الرسمي ومدة المراجعة لدى مؤسستك.",
         ],
       },
       {
@@ -65,11 +65,11 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleAr: "الخطوة 3 — اكتب البروتوكول (أو استخدم المساعد بالمحادثة)",
         bodyEn: [
           "Complete twelve protocol sections: objectives, methodology, sample size, target population, inclusion and exclusion criteria, data collection, informed consent, risks, benefits, confidentiality and conflict of interest.",
-          "Prefer a conversation? The chat application asks one question at a time and fills the same sections for you to review. Optional AI feedback suggests improvements; it never invents facts or approvals.",
+          "The chat assistant asks one question at a time. Check its suggestions against your protocol. AI can make mistakes and cannot approve research.",
         ],
         bodyAr: [
           "أكمل اثني عشر قسماً في البروتوكول: الأهداف والمنهجية وحجم العينة والفئة المستهدفة ومعايير الإدراج والاستبعاد وجمع البيانات والموافقة المستنيرة والمخاطر والفوائد والسرية وتعارض المصالح.",
-          "تفضّل المحادثة؟ يطرح التقديم بالمحادثة سؤالاً واحداً في كل مرة ويملأ الأقسام نفسها لتراجعها. تقترح ملاحظات الذكاء الاصطناعي الاختيارية تحسينات دون اختلاق حقائق أو موافقات.",
+          "يطرح مساعد المحادثة سؤالاً واحداً في كل مرة. طابق اقتراحاته مع بروتوكولك. قد يخطئ الذكاء الاصطناعي ولا يملك صلاحية الموافقة على البحث.",
         ],
       },
       {
@@ -77,23 +77,23 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleAr: "الخطوة 4 — تحقّق من الجودة ثم قدّم",
         bodyEn: [
           "Before submitting, the platform shows which required items are missing and gives instant quality tips on the points committees most often return applications for: a clear primary objective, a justified sample size, complete consent, safeguards for vulnerable groups, a PDPL-aligned data protection plan and risks with mitigation.",
-          "Tips never block submission. Addressing them usually means fewer questions and a faster decision.",
+          "Submit through the channel designated by your institution. A draft or receipt alone does not initiate committee review.",
         ],
         bodyAr: [
           "قبل التقديم تعرض المنصة العناصر المطلوبة الناقصة، وتقدّم نصائح جودة فورية في أكثر النقاط التي تعيد اللجان الطلبات بسببها: هدف رئيس واضح، وحجم عينة مبرر، وموافقة مكتملة، وضمانات للفئات المستضعفة، وخطة حماية بيانات متوافقة مع نظام حماية البيانات الشخصية، ومخاطر مع إجراءات تخفيفها.",
-          "لا تمنع النصائح التقديم، لكن معالجتها تعني عادة أسئلة أقل وقراراً أسرع.",
+          "قدّم طلبك عبر القناة التي تحددها مؤسستك. لا تبدأ مراجعة اللجنة بمجرد إعداد المسودة أو الحصول على إيصال.",
         ],
       },
       {
         titleEn: "Step 5 — Review and decision",
         titleAr: "الخطوة 5 — المراجعة والقرار",
         bodyEn: [
-          "After submission the application is screened and assigned to independent, appointed reviewers with a 24-hour review window. Lapsed assignments are renewed or reassigned automatically, and administrators are alerted if the 24-hour target is missed.",
-          "You are notified in the platform and by email if reviewers ask questions and when a decision is recorded. Every decision is made by authorized people; automated checks never approve research. Issued records can be checked on the Verify page.",
+          "After formal submission, the responsible committee assesses the application and may request changes or additional information.",
+          "Wait for its documented decision before starting research. If the committee uses this platform to issue a record, use the Verify page to check its current status.",
         ],
         bodyAr: [
-          "بعد التقديم يُفحص الطلب ويُحال إلى مراجعين مستقلين معيّنين بمهلة مراجعة 24 ساعة. تُجدَّد التكليفات المنتهية أو يُعاد إسنادها تلقائياً، ويُنبَّه المسؤولون إذا تجاوز الطلب هدف 24 ساعة.",
-          "يصلك إشعار في المنصة وبالبريد الإلكتروني إذا طرح المراجعون أسئلة وعند تسجيل القرار. تصدر جميع القرارات عن أشخاص مخولين، ولا يعتمد الفحص الآلي أي بحث. يمكن التحقق من السجلات الصادرة عبر صفحة التحقق.",
+          "بعد التقديم الرسمي تقيّم اللجنة المختصة الطلب وقد تطلب تعديلات أو معلومات إضافية.",
+          "انتظر القرار الموثّق قبل بدء البحث. إذا أصدرت اللجنة سجلاً عبر هذه المنصة، فاستخدم صفحة التحقق لمعرفة حالته الحالية.",
         ],
       },
     ],
@@ -194,10 +194,10 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleEn: "How this platform handles it",
         titleAr: "كيف تتعامل المنصة مع ذلك",
         bodyEn: [
-          "Full board requests are assigned to more reviewers than expedited or exempt requests. Automated screening highlights items that need a reviewer's judgement, and every final decision is recorded by an authorized person.",
+          "Automated checks can flag potential concerns. The responsible committee determines which review pathway applies.",
         ],
         bodyAr: [
-          "تُحال طلبات المراجعة الكاملة إلى عدد أكبر من المراجعين مقارنة بالطلبات المسرّعة أو المعفاة. يبرز الفحص الآلي العناصر التي تحتاج تقدير المراجع، ويسجل شخص مخول كل قرار نهائي.",
+          "قد يكشف الفحص الآلي ملاحظات محتملة. تحدد اللجنة المختصة مسار المراجعة المناسب.",
         ],
       },
     ],
@@ -485,16 +485,16 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleEn: "How We Use Information",
         titleAr: "كيف نستخدم المعلومات",
         bodyEn: [
-          "To process IRB applications, conduct AI-assisted pre-screening, and facilitate committee review.",
-          "To issue and verify IRB certificates and maintain regulatory audit trails.",
+          "To prepare applications, support optional AI checks and maintain activity records.",
+          "Where formally authorized, to support committee review and the issuance and verification of decision records.",
           "AI assistance sends relevant request content to the model provider configured by the operator. Protocol text and chat may contain confidential information; use de-identified examples and review what you share.",
-          "Browser analytics is disabled by default. If the operator enables first-party public page counts, only approved public path names are recorded; application and verification routes are excluded. Third-party analytics scripts are not loaded in the workspace.",
+          "We measure visits to selected public pages using a temporary random page-session ID, the page path, device category and country when available. We skip application and verification pages, exclude query strings, and respect Do Not Track and Global Privacy Control. These counts use no tracking cookies or third-party analytics scripts.",
         ],
         bodyAr: [
-          "لمعالجة طلبات IRB، وإجراء الفحص المسبق بمساعدة الذكاء الاصطناعي، وتسهيل مراجعة اللجنة.",
-          "لإصدار شهادات IRB والتحقق منها والحفاظ على سجلات التدقيق التنظيمية.",
+          "لإعداد الطلبات ودعم الفحوص الاختيارية بالذكاء الاصطناعي وحفظ سجلات النشاط.",
+          "عند توفّر التفويض الرسمي، لدعم مراجعة اللجنة وإصدار سجلات القرارات والتحقق منها.",
           "ترسل المساعدة بالذكاء الاصطناعي المحتوى اللازم للطلب إلى مزود النموذج الذي يضبطه المشغل. قد تتضمن نصوص البروتوكول والمحادثة معلومات سرية؛ استخدم أمثلة منزوعة الهوية وراجع ما تشاركه.",
-          "تُعطل تحليلات المتصفح افتراضياً. عند تفعيل المشغل إحصاء زيارات الصفحات العامة، تُسجل أسماء المسارات المسموحة فقط وتُستثنى مسارات الطلبات والتحقق. لا تُحمّل برامج تحليلات خارجية في مساحة العمل.",
+          "نقيس زيارات صفحات عامة محددة بمعرّف جلسة عشوائي مؤقت ومسار الصفحة وفئة الجهاز والدولة إن توفرت. نستثني صفحات الطلبات والتحقق ومعاملات الروابط، ونحترم إشارات عدم التتبع والتحكم العالمي في الخصوصية. لا نستخدم ملفات تعريف ارتباط للتتبع أو برامج تحليلات خارجية لهذا القياس.",
         ],
       },
       {

@@ -1,3 +1,4 @@
+import { APP_VERSION } from "@shared/const";
 import { useState, type ReactNode } from "react";
 import {
   BarChart3,
@@ -86,10 +87,18 @@ function Metric({ label, value }: { label: string; value?: string | number }) {
   );
 }
 
-export function OperationsOverview({ open }: { open: (tab: string) => void }) {
+export function OperationsOverview({
+  open,
+  filter,
+}: {
+  open: (tab: string) => void;
+  filter: (status: string) => void;
+}) {
   const l = useLanguage();
   const [, visit] = useLocation();
-  const stats = trpc.admin.stats.useQuery();
+  const stats = trpc.admin.stats.useQuery(undefined, {
+    refetchInterval: 60_000,
+  });
   const queue = trpc.admin.operations.useQuery(undefined, {
     refetchInterval: 60_000,
   });
@@ -98,17 +107,46 @@ export function OperationsOverview({ open }: { open: (tab: string) => void }) {
     void queue.refetch();
   };
   const data = queue.data;
+  const totals = stats.data;
+  const pulse = data?.supervision;
+  const decisions = totals ? totals.approved + totals.rejected : 0;
+  const cells = [
+    ["all", l("All applications", "جميع الطلبات"), totals?.total],
+    [
+      "preparing",
+      l("Drafts in progress", "مسودات قيد الإعداد"),
+      totals?.drafts,
+    ],
+    ["waiting", l("Awaiting decision", "بانتظار القرار"), totals?.pending],
+    [
+      "revisions",
+      l("Returned for revision", "معادة للتعديل"),
+      totals?.revisions,
+    ],
+    [
+      "valid_approved",
+      l("Current approvals", "الموافقات السارية"),
+      totals?.approved,
+    ],
+    ["valid_rejected", l("Rejections", "الطلبات المرفوضة"), totals?.rejected],
+    [
+      "valid_retracted",
+      l("Retractions", "الموافقات المسحوبة"),
+      totals?.retracted,
+    ],
+    ["hidden", l("Archived", "المؤرشفة"), totals?.archived],
+  ] as const;
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold">
-            {l("Review workload", "عبء المراجعة")}
+            {l("Platform overview", "نظرة عامة على المنصة")}
           </h2>
           <p className="text-sm text-muted-foreground">
             {l(
-              "Submitted applications awaiting a human decision. The queue refreshes every minute.",
-              "الطلبات المقدمة بانتظار قرار بشري. تتحدث القائمة كل دقيقة."
+              "All applications and recorded decisions. Select a count to open its records.",
+              "جميع الطلبات والقرارات المسجلة. اختر أي عدد لعرض سجلاته."
             )}
           </p>
         </div>
@@ -121,9 +159,260 @@ export function OperationsOverview({ open }: { open: (tab: string) => void }) {
           <RefreshCw className="size-4" /> {l("Refresh", "تحديث")}
         </Button>
       </div>
+      {stats.isError ? (
+        <ReadError retry={refresh} />
+      ) : (
+        <section className="space-y-3">
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+            {cells.map(([id, label, value]) => (
+              <button
+                key={id}
+                onClick={() => filter(id)}
+                className="group rounded-xl border bg-card px-4 py-3 text-start transition-colors hover:border-primary/60 hover:bg-primary/5 focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                <span className="flex items-center justify-between text-sm text-muted-foreground">
+                  {label}
+                  <span
+                    aria-hidden
+                    className="ms-1 text-primary rtl:rotate-180"
+                  >
+                    →
+                  </span>
+                </span>
+                <span className="mt-1 block text-2xl font-semibold tabular-nums">
+                  {value ?? "—"}
+                </span>
+              </button>
+            ))}
+          </div>
+          {totals && (
+            <div className="rounded-xl border bg-muted/30 px-4 py-3 text-sm">
+              <div className="flex flex-wrap gap-x-6 gap-y-2">
+                <span>
+                  {l("Submitted at least once", "قُدّمت مرة على الأقل")}{" "}
+                  <b>{totals.submissions}</b>
+                </span>
+                <span>
+                  {l("Traditional", "النموذج")} <b>{totals.traditional}</b>
+                </span>
+                <span>
+                  {l("Chat", "المحادثة")} <b>{totals.chatbot}</b>
+                </span>
+                <span>
+                  {l(
+                    "Approval share of active approvals and rejections",
+                    "نسبة القبول من الموافقات السارية والطلبات المرفوضة"
+                  )}{" "}
+                  <b>
+                    {decisions
+                      ? Math.round((100 * totals.approved) / decisions) + "%"
+                      : "—"}
+                  </b>
+                </span>
+                <span>
+                  {l("Mean days to approval", "متوسط الأيام حتى الموافقة")}{" "}
+                  <b>{totals.avgProcessingDays?.toFixed(1) ?? "—"}</b>
+                </span>
+              </div>
+              {!!totals.unverifiedDecisions && (
+                <button
+                  className="mt-2 font-medium underline"
+                  onClick={() => filter("unverified")}
+                >
+                  {l(
+                    `Check ${totals.unverifiedDecisions} records without full decision evidence. Excluded from decision totals.`,
+                    `راجع ${totals.unverifiedDecisions} من السجلات التي تفتقر إلى توثيق القرار. استُبعدت من إجماليات القرارات.`
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
       {queue.isError ? (
         <ReadError retry={refresh} />
       ) : (
+        data && (
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card className="gap-3">
+              <CardHeader>
+                <CardTitle>
+                  {l("People and requests", "الأعضاء والطلبات")}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <dl className="grid grid-cols-2 gap-2">
+                  <Metric
+                    label={l("User accounts", "حسابات المستخدمين")}
+                    value={data.accounts}
+                  />
+                  <Metric
+                    label={l("Appointed members", "الأعضاء المعيّنون")}
+                    value={data.team?.appointed}
+                  />
+                  <Metric
+                    label={l("Senior members", "الأعضاء الأوائل")}
+                    value={data.team?.senior}
+                  />
+                  <Metric
+                    label={l("Pending appeals", "التظلمات المعلقة")}
+                    value={data.appeals}
+                  />
+                </dl>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => open("users")}>
+                    {l("Manage roles", "إدارة الصلاحيات")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => open("committee")}
+                  >
+                    {l("Committee", "اللجنة")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => visit("/reviews")}
+                  >
+                    {l("Reviewer desk", "مكتب المراجع")}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="gap-3">
+              <CardHeader>
+                <CardTitle>
+                  {l("Service status", "حالة الخدمات")} ·{" "}
+                  <bdi>v{APP_VERSION}</bdi>
+                </CardTitle>
+                <CardDescription>
+                  {l("Refreshes every minute", "تحديث كل دقيقة")} ·{" "}
+                  {new Date(queue.dataUpdatedAt).toLocaleTimeString(
+                    l("en-GB", "ar-SA"),
+                    { timeZone: "Asia/Riyadh" }
+                  )}{" "}
+                  {l("Riyadh", "الرياض")}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4 text-sm">
+                {data.scope && (
+                  <div className="space-y-1">
+                    <p>
+                      {l("Formal intake", "استقبال الطلبات الرسمية")} ·{" "}
+                      <strong>
+                        {data.scope.formalSubmission
+                          ? l("Open", "متاح")
+                          : l("Closed", "مغلق")}
+                      </strong>
+                    </p>
+                    <p>
+                      {l("Certificate issuance", "إصدار الشهادات")} ·{" "}
+                      <strong>
+                        {data.scope.certificateIssuance
+                          ? l("Enabled", "مفعّل")
+                          : l("Closed", "مغلق")}
+                      </strong>
+                    </p>
+                    {data.scope.intake === "preparation" && (
+                      <p>
+                        {l(
+                          "Private draft receipts are available.",
+                          "إيصالات المسودات الخاصة متاحة."
+                        )}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {pulse && (
+                  <>
+                    <p>
+                      {l("Past 7 days", "آخر ٧ أيام")} ·{" "}
+                      {l("Mail issues", "مشكلات البريد")}{" "}
+                      <b>{pulse.mailIssues}</b> ·{" "}
+                      {l("Screenings escalated", "فحوص محوّلة للمراجعة")}{" "}
+                      <b>{pulse.escalated}</b>
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        onClick={() => visit("/admin/observability")}
+                      >
+                        {l("Check AI and scanners", "فحص الذكاء والماسحات")}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => open("aiswarm")}
+                      >
+                        {l("AI Swarm", "سرب الذكاء")}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => visit("/admin/email")}
+                      >
+                        {l("Email", "البريد")}
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        )
+      )}
+      {pulse && (
+        <section className="rounded-xl border bg-card p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold">
+              {l(
+                "Public reach and engagement · 7 days",
+                "الوصول والتفاعل · آخر ٧ أيام"
+              )}
+            </h3>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => open("oversight")}
+            >
+              {l("Conversion, audit and reports", "التحويل والتدقيق والتقارير")}
+            </Button>
+          </div>
+          <dl className="grid grid-cols-2 gap-2 md:grid-cols-4">
+            <Metric
+              label={l("Recorded visits", "الزيارات المسجلة")}
+              value={pulse.visits}
+            />
+            <Metric
+              label={l("Public pageviews", "مشاهدات الصفحات العامة")}
+              value={pulse.views}
+            />
+            <Metric
+              label={l("Drafts pre-registered", "المسودات المسجلة أوليًا")}
+              value={pulse.receipts}
+            />
+            <Metric
+              label={l(
+                "Institution requests open now",
+                "طلبات المؤسسات المفتوحة الآن"
+              )}
+              value={data?.institutions}
+            />
+          </dl>
+          <button
+            className="text-sm font-medium text-primary underline"
+            onClick={() => open("tickets")}
+          >
+            {l(
+              "Review institutional requests and support tickets",
+              "مراجعة طلبات المؤسسات وتذاكر الدعم"
+            )}
+          </button>
+        </section>
+      )}
+      <h3 className="font-semibold">{l("Review workload", "عبء المراجعة")}</h3>
+      {!queue.isError && (
         <>
           <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Metric
@@ -208,24 +497,6 @@ export function OperationsOverview({ open }: { open: (tab: string) => void }) {
             </CardContent>
           </Card>
         </>
-      )}
-      {stats.isError ? (
-        <ReadError retry={refresh} />
-      ) : (
-        <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
-          <span>
-            {l("All records", "جميع السجلات")}{" "}
-            <strong>{stats.data?.total ?? "—"}</strong>
-          </span>
-          <span>
-            {l("Submitted at least once", "قُدِّمت مرة على الأقل")}{" "}
-            <strong>{stats.data?.submissions ?? "—"}</strong>
-          </span>
-          <span>
-            {l("Current approvals", "الموافقات الحالية")}{" "}
-            <strong>{stats.data?.approved ?? "—"}</strong>
-          </span>
-        </div>
       )}
     </div>
   );
@@ -324,6 +595,12 @@ function IntakeMetrics() {
               {l(
                 `${metrics.submitted} of ${metrics.starts} applications started in this period have been submitted. Resubmissions count once.`,
                 `قُدّم ${metrics.submitted} من أصل ${metrics.starts} طلبًا بدأ خلال هذه الفترة. لا تتكرر الطلبات المعاد تقديمها.`
+              )}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {l(
+                `${metrics.preRegistered} distinct drafts received a private pre-registration receipt during this period. These receipts are excluded from formal submission counts.`,
+                `حصلت ${metrics.preRegistered} مسودة مختلفة على إيصال تسجيل أولي خاص خلال الفترة، ولا تُحتسب الإيصالات ضمن الطلبات الرسمية.`
               )}
             </p>
             {metrics.channels.map(row => (

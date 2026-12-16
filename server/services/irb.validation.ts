@@ -1,3 +1,4 @@
+import { preparationEnabled } from "./intake";
 import { canEditApplication } from "../../shared/applicationWorkflow";
 import type { Application } from "../../drizzle/schema";
 
@@ -48,6 +49,17 @@ export function listMissingRequirements(app: Application): string[] {
   // must never prevent a complete protocol from reaching a human committee.
 
   return missing;
+}
+
+// A preparation receipt never records a training credential, participant
+// consent or a formal submission. Keep full declarations mandatory for review.
+export function listPreparationRequirements(app: Application) {
+  return listMissingRequirements(app).filter(key => !key.startsWith("declaration_"));
+}
+
+/** Only the applicant-facing checklist can omit formal declarations. */
+export function applicantChecklist(app: Application) {
+  return preparationEnabled() ? listPreparationRequirements(app) : listMissingRequirements(app);
 }
 
 export function validateApplicationReadiness(app: Application): {

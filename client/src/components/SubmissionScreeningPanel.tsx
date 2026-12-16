@@ -9,13 +9,14 @@ export type ScreeningView = {
   stage1?: unknown;
   stage2?: unknown;
   swarm?: SubmissionSwarm;
+  localChecksOnly?: boolean;
   /** Applicants receive progress only; screening findings stay in the confidential review workspace. */
   audience?: "applicant";
   /** Deterministic checks that need a reviewer's attention (staff view only). */
   attention?: { id: string; titleEn: string; titleAr: string }[];
 };
 
-function isSwarm(value: unknown): value is SubmissionSwarm {
+export function isSwarm(value: unknown): value is SubmissionSwarm {
   if (!value || typeof value !== "object") return false;
   return swarmPasses.every(pass => {
     const panel = (value as SubmissionSwarm)[pass];
@@ -49,6 +50,7 @@ export function screeningView(value: unknown): ScreeningView | null {
     stage1: source.stage1,
     stage2: source.stage2,
     swarm: isSwarm(source.swarm) ? source.swarm : undefined,
+    localChecksOnly: source.localChecksOnly === true,
     audience: source.audience === "applicant" ? "applicant" : undefined,
     attention: Array.isArray(source.attention)
       ? source.attention.filter(
@@ -63,7 +65,7 @@ export function screeningView(value: unknown): ScreeningView | null {
   };
 }
 
-function SwarmFindings({ swarm, isAr }: { swarm: SubmissionSwarm; isAr: boolean }) {
+export function SwarmFindings({ swarm, isAr }: { swarm: SubmissionSwarm; isAr: boolean }) {
   const language = isAr ? 1 : 0;
   const items = swarmPasses.flatMap(pass => {
     const panel = swarm[pass];
@@ -233,8 +235,11 @@ export function SubmissionScreeningPanel({
           </ul>
         </div>
       )}
-      {screening.swarm && <SwarmFindings swarm={screening.swarm} isAr={isAr} />}
-      {[1, 2].map(stage => {
+      {screening.localChecksOnly && <p className="text-sm">{isAr
+        ? "لم يُصرح بالفحص الخارجي. أُجريت الفحوص المحلية ويستمر الطلب في مسار المراجعة البشرية."
+        : "External screening was not authorized. Local checks ran and the submission remains with human reviewers."}</p>}
+      {!screening.localChecksOnly && screening.swarm && <SwarmFindings swarm={screening.swarm} isAr={isAr} />}
+      {!screening.localChecksOnly && [1, 2].map(stage => {
         const result = stage === 1 ? screening.stage1 : screening.stage2;
         return result ? (
           <details key={stage}>

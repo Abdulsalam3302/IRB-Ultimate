@@ -10,6 +10,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
+import { isSwarm, SwarmFindings } from "./SubmissionScreeningPanel";
+import { useAuth } from "@/_core/hooks/useAuth";
 import {
   Bot, ShieldCheck, ShieldX, Loader2, Users, AlertTriangle,
   CheckCircle2, XCircle, Scale, Lock, FlaskConical,
@@ -223,6 +225,7 @@ function PanelCard({ report }: { report: PanelReport }) {
 }
 
 export function AiSwarmConsole() {
+  const { user } = useAuth();
   const { lang } = useT();
   const isAr = lang === "ar";
   const [selectedAppId, setSelectedAppId] = useState<string>("");
@@ -259,13 +262,13 @@ export function AiSwarmConsole() {
     onError: (e) => toast.error(e.message),
   });
 
-  // Eligible: anything past the gateway stage with a title.
+  // Eligibility and consent are checked again against the immutable version.
   const eligibleApps = useMemo(
     () =>
       (applications ?? []).filter(
-        a => a.researchTitle && !["draft", "declaration_pending"].includes(a.status),
+        a => a.submittedAt && a.applicantId !== user?.id && ["under_review", "pending_admin"].includes(a.status),
       ),
-    [applications],
+    [applications, user?.id],
   );
 
   // Group history rows by runGroup so panel 1 + 2 of one invocation render together.
@@ -294,8 +297,8 @@ export function AiSwarmConsole() {
           </CardTitle>
           <CardDescription>
             {isAr
-              ? "تُفحص كل نسخة جديدة تلقائياً عبر مسارين في ستة مجالات. تظهر النتائج في الطلب للمراجعين المخولين. يمكنك هنا طلب تدقيق إضافي. القرار النهائي للجنة المخولة."
-              : "Each new submission gets two automatic checks across six domains. Authorized reviewers can see the findings in the application. Request an additional audit here if needed. The authorized committee makes the final decision."}
+              ? "تُفحص الطلبات المقدمة رسميًا محليًا. عند توفر موافقة الباحث، تفحص خدمة MiniMax ستة مجالات عبر مسارين استشاريين. تظهر النتائج التفصيلية للمالك فقط. القرار النهائي للجنة المخولة."
+              : "Formal submissions receive local checks. With the applicant’s permission, MiniMax checks six domains in two passes. Only the owner can see detailed findings. The authorized committee makes the decision."}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -326,8 +329,8 @@ export function AiSwarmConsole() {
                   <AlertDialogTitle>{isAr ? "تشغيل تدقيق السرب المزدوج؟" : "Run the dual-panel swarm audit?"}</AlertDialogTitle>
                   <AlertDialogDescription>
                     {isAr
-                      ? "سيُحجز ١٤ استدعاءً من رصيدك اليومي لتدقيق إضافي. لن يصدر قرار أو شهادة تلقائياً."
-                      : "This additional audit reserves 14 calls from your daily allowance. It cannot issue an ethics decision or certificate."}
+                      ? "يستخدم التدقيق الإضافي استدعاءين على الأكثر من رصيدك اليومي بموافقة الباحث. لن يصدر قرار أو شهادة تلقائيًا."
+                      : "This additional audit uses up to two calls from your daily allowance and requires the applicant’s permission. It cannot issue a decision or certificate."}
                     {budget && (
                       <span className="mt-2 block text-xs">
                         {isAr ? "المتبقي اليوم:" : "Remaining today:"} {Math.max(0, budget.userLimit - budget.userUsed)} {isAr ? "استدعاء" : "calls"}
@@ -358,8 +361,8 @@ export function AiSwarmConsole() {
               <Progress value={undefined as unknown as number} className="animate-pulse" />
               <p className="text-xs text-muted-foreground">
                 {isAr
-                  ? "في كل مسار ستة تحليلات آلية وتقرير ملخّص. لا تمثل النتائج أصواتاً بشرية."
-                  : "Each pass includes six AI analyses and a summary. No human votes are recorded."}
+                  ? "تُراجع ستة مجالات في كل مسار. لا تمثل النتائج أصواتًا بشرية."
+                  : "Each pass covers six domains. No human votes are recorded."}
               </p>
             </div>
           )}
@@ -410,6 +413,15 @@ export function AiSwarmConsole() {
                       </CardContent></Card>
                     );
                   }
+                  try {
+                    const current = JSON.parse(row.report || "{}");
+                    if (isSwarm(current.swarm)) {
+                      return <div key={row.id} className="lg:col-span-2">
+                        <p className="mb-2 text-sm">{isAr ? "نسخة الطلب" : "Submission version"} {current.version}</p>
+                        <SwarmFindings swarm={current.swarm} isAr={isAr} />
+                      </div>;
+                    }
+                  } catch { /* Render the legacy error state below. */ }
                   const report = parseReport(row.report);
                   return report
                     ? <PanelCard key={row.id} report={report} />

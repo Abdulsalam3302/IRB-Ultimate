@@ -13,6 +13,7 @@ import { getLoginUrl } from "@/const";
 import { useT } from "@/contexts/LanguageContext";
 import { NotificationCenter } from "@/components/NotificationCenter";
 import { LanguageToggle } from "@/components/LanguageToggle";
+import { PlatformNotice } from "@/components/PlatformNotice";
 import { Logo } from "@/components/design/Logo";
 import {
   Plus, FileText, Clock, CheckCircle, XCircle, ArrowRight,
@@ -22,6 +23,15 @@ import {
 } from "lucide-react";
 import { STATUS_LABELS, STATUS_COLORS, RESEARCH_TYPE_LABELS } from "@shared/types";
 import type { ApplicationStatus, ResearchType } from "@shared/types";
+import { canEditApplication } from "@shared/applicationWorkflow";
+
+const preparationMode = import.meta.env.VITE_IRB_INTAKE_MODE === "preparation";
+
+function applicationBucket(app: Parameters<typeof canEditApplication>[0] & { recordedDecision?: string | null }) {
+  if (canEditApplication(app)) return "drafts";
+  if (app.submittedAt && ["submitted", "under_review", "pending_admin"].includes(app.status)) return "active";
+  return app.recordedDecision;
+}
 
 export default function Dashboard() {
   const { user, loading, isAuthenticated, logout } = useAuth();
@@ -30,14 +40,15 @@ export default function Dashboard() {
   const isAr = lang === "ar";
   const membership = trpc.governance.profile.useQuery(undefined, { enabled:isAuthenticated, retry:false });
 
-  const { data: applications, isLoading: appsLoading, refetch } = trpc.application.myApplications.useQuery(
+  const { data: applications, isLoading: appsLoading, isError: loadFailed, refetch } = trpc.application.myApplications.useQuery(
     undefined,
     { enabled: isAuthenticated, refetchInterval: 30000 }
   );
 
   const createApp = trpc.application.create.useMutation({
+    onError: () => toast.error(isAr ? "تعذر إنشاء المسودة. حدّث قائمة الطلبات وأعد المحاولة." : "Could not create the draft. Refresh your applications and try again."),
     onSuccess: (data) => {
-      setLocation(`/apply/${data.id}/declaration`);
+      setLocation(`/apply/${data.id}/${preparationMode ? "stage1" : "declaration"}`);
     },
   });
 
@@ -47,16 +58,14 @@ export default function Dashboard() {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterBucket, setFilterBucket] = useState<"all" | "active" | "approved" | "drafts" | "rejected" | "retracted">("all");
 
+  type ApplicationRow = NonNullable<typeof applications>[number];
+  const unverified = (app: ApplicationRow) => !app.recordedDecision &&
+    ["approved", "rejected", "permanently_rejected", "retracted"].includes(app.status);
   const filteredApplications = useMemo(() => {
     if (!applications) return [];
     const q = searchQuery.trim().toLowerCase();
     return applications.filter(a => {
-      // bucket filter
-      if (filterBucket === "active" && !["under_review", "pending_admin", "submitted"].includes(a.status)) return false;
-      if (filterBucket === "approved" && a.status !== "approved") return false;
-      if (filterBucket === "drafts" && !["draft", "declaration_pending", "stage1_pending", "stage1_failed", "stage2_pending", "stage2_failed"].includes(a.status)) return false;
-      if (filterBucket === "rejected" && !["rejected", "permanently_rejected"].includes(a.status)) return false;
-      if (filterBucket === "retracted" && a.status !== "retracted") return false;
+      if (filterBucket !== "all" && applicationBucket(a) !== filterBucket) return false;
       // search
       if (!q) return true;
       const haystack = [
@@ -121,7 +130,7 @@ export default function Dashboard() {
         stage1_failed: "فشل المرحلة 1 - يحتاج مراجعة",
         stage2_pending: "مراجعة AI - المرحلة 2",
         stage2_failed: "فشل المرحلة 2 - يحتاج مراجعة",
-        submitted: "جاهز للتقديم",
+        submitted: preparationMode ? "جاهز للتحقق" : "جاهز للتقديم",
         under_review: "مراجعة اللجنة",
         pending_admin: "قرار اللجنة",
         approved: "تمت الموافقة",
@@ -138,7 +147,7 @@ export default function Dashboard() {
       stage1_failed: "Stage 1 Failed - Needs Revision",
       stage2_pending: "AI Review - Stage 2",
       stage2_failed: "Stage 2 Failed - Needs Revision",
-      submitted: "Ready for Submission",
+      submitted: preparationMode ? "Ready to check" : "Ready for Submission",
       under_review: "Committee Review",
       pending_admin: "Committee decision",
       approved: "Approved & Certified",
@@ -149,12 +158,14 @@ export default function Dashboard() {
     return map[status] || status;
   };
 
-  const getActionButton = (app: any) => {
+  const getActionButton = (app: ApplicationRow) => {
+    if (unverified(app)) return <Button size="sm" variant="outline" onClick={() => setLocation("/support")}>{isAr ? "اتصل بالدعم" : "Contact support"}</Button>;
+    if (app.status === "submitted" && app.submittedAt) return <Button size="sm" variant="outline" onClick={() => setLocation(`/application/${app.id}`)}>{isAr ? "عرض" : "View"}</Button>;
     switch (app.status) {
       case "draft":
         return (
-          <Button size="sm" onClick={() => setLocation(`/apply/${app.id}/declaration`)}>
-            {isAr ? "بدء الإقرار" : "Start Declaration"} <ArrowRight className="h-3 w-3 ms-1" />
+          <Button size="sm" onClick={() => setLocation(`/apply/${app.id}/${preparationMode ? "stage1" : "declaration"}`)}>
+            {preparationMode ? (isAr ? "إعداد المسودة" : "Prepare draft") : (isAr ? "بدء الإقرار" : "Start Declaration")} <ArrowRight className="h-3 w-3 ms-1" />
           </Button>
         );
       case "declaration_pending":
@@ -163,6 +174,7 @@ export default function Dashboard() {
             {isAr ? "متابعة المرحلة 1" : "Continue Stage 1"} <ArrowRight className="h-3 w-3 ms-1" />
           </Button>
         );
+      case "stage1_pending":
       case "stage1_failed":
         return (
           <Button size="sm" onClick={() => setLocation(`/apply/${app.id}/stage1`)}>
@@ -179,7 +191,9 @@ export default function Dashboard() {
       case "submitted":
         return (
           <Button size="sm" onClick={() => setLocation(`/apply/${app.id}/submit`)}>
-            {isAr ? "تقديم للمراجعة" : "Submit for Review"} <ArrowRight className="h-3 w-3 ms-1" />
+            {preparationMode
+              ? isAr ? "حالة التسجيل الأولي" : "Pre-registration status"
+              : isAr ? "تقديم للمراجعة" : "Submit for Review"} <ArrowRight className="h-3 w-3 ms-1" />
           </Button>
         );
       case "resubmission_required":
@@ -222,22 +236,23 @@ export default function Dashboard() {
 
   const stats = {
     total: applications?.length || 0,
-    approved: applications?.filter(a => a.status === "approved").length || 0,
-    pending: applications?.filter(a => ["under_review", "pending_admin", "submitted"].includes(a.status)).length || 0,
-    drafts: applications?.filter(a => ["draft", "declaration_pending", "stage1_pending", "stage1_failed", "stage2_pending", "stage2_failed"].includes(a.status)).length || 0,
-    rejected: applications?.filter(a => a.status === "rejected" || a.status === "permanently_rejected").length || 0,
-    retracted: applications?.filter(a => a.status === "retracted").length || 0,
+    approved: applications?.filter(a => applicationBucket(a) === "approved").length || 0,
+    pending: applications?.filter(a => applicationBucket(a) === "active").length || 0,
+    drafts: applications?.filter(a => applicationBucket(a) === "drafts").length || 0,
+    rejected: applications?.filter(a => applicationBucket(a) === "rejected").length || 0,
+    retracted: applications?.filter(a => applicationBucket(a) === "retracted").length || 0,
   };
 
   return (
     <div className="min-h-screen bg-background">
+      {preparationMode && <PlatformNotice />}
       <nav className="sticky top-0 z-50 border-b bg-background/95 backdrop-blur">
-        <div className="container flex h-16 items-center justify-between">
+        <div className="container flex min-h-16 flex-wrap gap-2 py-2 items-center justify-between">
           <div className="flex items-center gap-3 cursor-pointer" onClick={() => setLocation("/")}>
             <Logo size={32} />
             <span className="font-display font-bold text-lg hidden sm:inline">{isAr ? "لوحة التحكم" : "Dashboard"}</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" size="sm" onClick={() => setLocation("/verify")}>
               <Search className="h-3.5 w-3.5 me-1" /> {t("nav.verify")}
             </Button>
@@ -270,12 +285,12 @@ export default function Dashboard() {
 
       <div className="container py-8 max-w-5xl mx-auto">
         {/* Header */}
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex flex-wrap gap-3 items-center justify-between mb-6">
           <div>
             <h1 className="text-2xl font-bold">{isAr ? "طلباتي" : "My Applications"}</h1>
             <p className="text-muted-foreground mt-1">{isAr ? "تتبع وإدارة طلبات IRB الخاصة بك في الوقت الفعلي" : "Track and manage your IRB applications in real-time"}</p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button variant="ghost" size="sm" onClick={() => refetch()}>
               <RefreshCw className="h-3.5 w-3.5 me-1" /> {isAr ? "تحديث" : "Refresh"}
             </Button>
@@ -290,6 +305,10 @@ export default function Dashboard() {
           </div>
         </div>
 
+        {loadFailed && <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border p-4">
+          {isAr ? "تعذّر تحديث طلباتك. قد تكون القائمة غير مكتملة." : "Could not refresh your applications. This list may be incomplete."}
+          <Button variant="outline" onClick={() => refetch()}>{isAr ? "إعادة المحاولة" : "Retry"}</Button>
+        </div>}
         {/* Stats Cards */}
         {applications && applications.length > 0 && (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
@@ -348,11 +367,11 @@ export default function Dashboard() {
             <div className="flex gap-1.5 flex-wrap">
               {[
                 { key: "all", label: isAr ? "الكل" : "All", count: applications.length },
-                { key: "active", label: isAr ? "نشطة" : "In review", count: applications.filter(a => ["under_review","pending_admin","submitted"].includes(a.status)).length },
-                { key: "approved", label: isAr ? "معتمدة" : "Approved", count: applications.filter(a => a.status === "approved").length },
-                { key: "drafts", label: isAr ? "مسودات" : "Drafts", count: applications.filter(a => ["draft","declaration_pending","stage1_pending","stage1_failed","stage2_pending","stage2_failed"].includes(a.status)).length },
-                { key: "rejected", label: isAr ? "مرفوضة" : "Rejected", count: applications.filter(a => ["rejected","permanently_rejected"].includes(a.status)).length },
-                { key: "retracted", label: isAr ? "مسحوبة" : "Retracted", count: applications.filter(a => a.status === "retracted").length },
+                { key: "active", label: isAr ? "نشطة" : "In review", count: stats.pending },
+                { key: "approved", label: isAr ? "معتمدة" : "Approved", count: stats.approved },
+                { key: "drafts", label: isAr ? "مسودات" : "Drafts", count: stats.drafts },
+                { key: "rejected", label: isAr ? "مرفوضة" : "Rejected", count: stats.rejected },
+                { key: "retracted", label: isAr ? "مسحوبة" : "Retracted", count: stats.retracted },
               ].map(b => (
                 <button
                   key={b.key}
@@ -373,7 +392,7 @@ export default function Dashboard() {
         )}
 
         {/* Applications List */}
-        {appsLoading ? (
+        {loadFailed && !applications ? null : appsLoading ? (
           <div className="grid gap-4">
             {[1, 2, 3].map(i => (
               <Card key={i} className="overflow-hidden">
@@ -400,7 +419,7 @@ export default function Dashboard() {
             <CardContent className="py-16 text-center">
               <FileText className="h-12 w-12 text-muted-foreground/50 mx-auto mb-4" />
               <h3 className="text-lg font-semibold mb-2">{isAr ? "لا توجد طلبات بعد" : "No Applications Yet"}</h3>
-              <p className="text-muted-foreground mb-6">{isAr ? "ابدأ أول طلب IRB لبدء عملية المراجعة." : "Start your first IRB application to begin the review process."}</p>
+              <p className="text-muted-foreground mb-6">{isAr ? "أنشئ مسودة لإعداد طلبك الأول." : "Create a draft to prepare your first application."}</p>
               <Button onClick={() => createApp.mutate()} disabled={createApp.isPending}>
                 <Plus className="h-4 w-4 me-2" /> {isAr ? "إنشاء طلب" : "Create Application"}
               </Button>
@@ -427,22 +446,26 @@ export default function Dashboard() {
               <Card key={app.id} className="hover:shadow-md transition-shadow group">
                 <CardContent className="py-5">
                   <div className="flex items-start gap-4">
-                    <div className="mt-1 shrink-0">{getStatusIcon(app.status)}</div>
+                    <div className="mt-1 shrink-0">{unverified(app) ? <AlertTriangle className="size-5 text-amber-600" /> : getStatusIcon(app.status)}</div>
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-4 mb-2">
+                      <div className="flex flex-col sm:flex-row items-start justify-between gap-4 mb-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 mb-1 flex-wrap">
                             <h3 className="font-semibold truncate text-base">
                               {app.researchTitle || `${isAr ? "طلب" : "Application"} #${app.id}`}
                             </h3>
-                            {app.irbNumber && (
+                            {app.recordedDecision && app.irbNumber && (
                               <Badge variant="outline" className="font-mono text-xs border-primary text-primary">{app.irbNumber}</Badge>
                             )}
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
-                            <Badge className={`text-xs ${STATUS_COLORS[app.status as ApplicationStatus] || "bg-gray-100 text-gray-700"}`}>
-                              {STATUS_LABELS[app.status as ApplicationStatus] || app.status}
-                            </Badge>
+                            {unverified(app)
+                              ? <Badge variant="outline">{isAr ? "يلزم التحقق من السجل" : "Record needs verification"}</Badge>
+                              : app.status === "submitted"
+                                ? <Badge variant="outline">{app.submittedAt ? (isAr ? "قُدّم للمراجعة" : "Submitted for review") : getPhaseLabel(app.status)}</Badge>
+                                : <Badge className={`text-xs ${STATUS_COLORS[app.status as ApplicationStatus] || "bg-gray-100 text-gray-700"}`}>
+                                    {isAr ? getPhaseLabel(app.status) : STATUS_LABELS[app.status as ApplicationStatus] || app.status}
+                                  </Badge>}
                             {app.researchType && (
                               <span className="text-xs text-muted-foreground">
                                 {RESEARCH_TYPE_LABELS[app.researchType as ResearchType] || app.researchType.replace(/_/g, " ")}
@@ -456,22 +479,29 @@ export default function Dashboard() {
                             )}
                           </div>
                         </div>
-                        <div className="shrink-0">{getActionButton(app)}</div>
+                        <div className="flex shrink-0 flex-wrap sm:flex-col sm:items-end gap-2">
+                          {getActionButton(app)}
+                          {preparationMode && canEditApplication(app) && !app.submittedAt && app.status !== "submitted" && (
+                            <Button variant="outline" size="sm" onClick={() => setLocation(`/apply/${app.id}/submit`)}>
+                              {isAr ? "حالة التسجيل الأولي" : "Pre-registration status"}
+                            </Button>
+                          )}
+                        </div>
                       </div>
 
                       {/* Phase Tracker */}
                       <div className="mt-3">
                         <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
-                          <span className="font-medium">{getPhaseLabel(app.status)}</span>
-                          <span>{getStatusProgress(app.status)}%</span>
+                          <span className="font-medium">{unverified(app) ? (isAr ? "يرجى مراجعة الدعم" : "Contact support") : app.status === "submitted" && app.submittedAt ? (isAr ? "قيد المراجعة" : "In review") : getPhaseLabel(app.status)}</span>
+                          <span>{unverified(app) ? 0 : getStatusProgress(app.status)}%</span>
                         </div>
-                        <Progress value={getStatusProgress(app.status)} className="h-1.5" />
+                        <Progress value={unverified(app) ? 0 : getStatusProgress(app.status)} className="h-1.5" />
                       </div>
 
                       {/* AI Scores */}
-                      {(app.stage1AiScore !== null || app.stage2AiScore !== null) && (
+                      {(app.stage1AiScore != null || app.stage2AiScore != null) && (
                         <div className="flex items-center gap-4 mt-3">
-                          {app.stage1AiScore !== null && (
+                          {app.stage1AiScore != null && (
                             <div className="flex items-center gap-1.5 text-xs">
                               <Brain className="h-3 w-3 text-primary" />
                               <span className="text-muted-foreground">{isAr ? "المرحلة 1:" : "Stage 1:"}</span>
@@ -480,7 +510,7 @@ export default function Dashboard() {
                               </span>
                             </div>
                           )}
-                          {app.stage2AiScore !== null && (
+                          {app.stage2AiScore != null && (
                             <div className="flex items-center gap-1.5 text-xs">
                               <Brain className="h-3 w-3 text-primary" />
                               <span className="text-muted-foreground">{isAr ? "المرحلة 2:" : "Stage 2:"}</span>
@@ -496,7 +526,7 @@ export default function Dashboard() {
                       {app.status === "under_review" && (
                         <div className="mt-3 p-2.5 rounded-lg bg-purple-50 border border-purple-100 text-xs text-purple-700 flex items-center gap-2">
                           <Users className="h-3.5 w-3.5 shrink-0" />
-                          <span>{isAr ? "يتم مراجعة طلبك من قبل اللجنة. لدى المراجعين 24 ساعة للرد." : "Your application is being reviewed by the committee. Reviewers have 24 hours to respond."}</span>
+                          <span>{isAr ? "تراجع اللجنة طلبك حالياً." : "Your application is being reviewed by the committee."}</span>
                         </div>
                       )}
                       {app.status === "pending_admin" && (
@@ -513,7 +543,7 @@ export default function Dashboard() {
                           </span>
                         </div>
                       )}
-                      {app.status === "approved" && (
+                      {app.recordedDecision === "approved" && (
                         <div className="mt-3 p-2.5 rounded-lg bg-emerald-50 border border-emerald-100 text-xs text-emerald-700 flex items-center gap-2">
                           <CheckCircle className="h-3.5 w-3.5 shrink-0" />
                           <span>

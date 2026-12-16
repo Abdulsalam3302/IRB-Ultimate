@@ -1,10 +1,10 @@
-# IRB Saudi Arabia 2.7.0 · Review candidate
+# IRB Saudi Arabia 2.8.0 · Application preparation
 
 **Public deployment, December 2026.** Follow the [hybrid operations guide](docs/hybrid-operations.md) for the active VPS and Vercel route. Render instructions describe the previous deployment.
 
 [Public site](https://irb-sa.org) · [Linux pilot and storage migration](infra/vps/README.md) · [Review guide, registration checklist and release steps](docs/release-2.7.0.md) · [Previous release](docs/release-2.6.md)
 
-IRB Saudi Arabia (repository: IRB Ultimate) is a bilingual Arabic/English research ethics workflow platform being prepared for a controlled Saudi Arabia pilot. It supports protocol drafting, advisory AI checks, qualified human committee review, decision records, and public verification of eligible decisions.
+IRB Saudi Arabia (repository: IRB Ultimate) is a bilingual Arabic/English research ethics workflow platform with public preparation and private versioned receipts in Saudi Arabia. The live preparation service excludes formal intake and issuance. It supports protocol drafting, advisory AI checks, qualified human committee review, decision records, and public verification of eligible decisions.
 
 **The software does not confer IRB registration, government endorsement, institutional authority, or international recognition.** Approval and issuance remain disabled by default (`IRB_ISSUANCE_ENABLED=false`). A qualified, authorized human committee must make final decisions. Planned global expansion in 2027 requires validation for each jurisdiction and institution; recognition is not activated by the calendar.
 
@@ -19,7 +19,7 @@ IRB Saudi Arabia (repository: IRB Ultimate) is a bilingual Arabic/English resear
 - Protects confidential screening results. Applicants see progress while assigned reviewers can inspect findings and deterministic checks.
 - Helps applicants exceed the minimum with instant, bilingual pre-submission quality tips and a coaching chat assistant.
 - Runs a 24-hour first-review service standard: 24-hour assignment windows, due-soon reminders, automatic renewal/reassignment of lapsed assignments (least-loaded independent reviewer first) and administrator escalation, with measured results in Observability.
-- Exposes public information for search/answer engines and read-only browser WebMCP tools and authenticated server MCP workflow tools (including draft edits and submission). Automation receives no authority to approve research or bypass authentication.
+- Exposes public information for search/answer engines and read-only browser WebMCP tools and authenticated server MCP workflow tools (including draft edits and, only when authorized, submission). Automation receives no authority to approve research or bypass authentication.
 
 ## Runtime and local setup
 

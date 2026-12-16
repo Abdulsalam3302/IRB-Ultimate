@@ -1,4 +1,4 @@
-# Public IRB draft workspace
+# Public IRB preparation workspace
 
 As of 16 December 2026 the public domain uses the Vercel gateway in
 [infra/vps/gateway](../infra/vps/gateway/) and a TLS origin on the VPS.
@@ -9,8 +9,9 @@ MiniMax remain external dependencies. Render is suspended.
 
 ## Boundaries
 
-* Use synthetic drafts only. Keep IRB_INTAKE_MODE and VITE_IRB_INTAKE_MODE at
-  draft. Keep certificate issuance and registry publication off. An advisory
+* Use non-confidential, de-identified drafts only. Set both IRB_INTAKE_MODE
+  and VITE_IRB_INTAKE_MODE to `preparation`. A private PREP reference records
+  a draft version only. Editing the content invalidates the receipt. Keep certificate issuance and registry publication off. An advisory
   result cannot authorize research. Require documented institutional authority,
   committee appointment, privacy and transfer review, tested recovery and
   capacity sign-off before considering a change.
@@ -56,7 +57,7 @@ MiniMax remain external dependencies. Render is suspended.
    engine, service health, network boundaries, private mount capacity,
    credentials and socket modes, TLS, release, database and uploads.
    GitHub's Runtime readiness monitor independently checks the public route.
-5. Confirm the apex, www redirect, static resources, API, draft-only gate,
+5. Confirm the apex, www redirect, static resources, API, preparation boundary,
    synthetic sign-in, reset, AI, private uploads and signed mail events.
    Erase test accounts and check storage deletion completion. During mail
    incidents replay only matching signed events, never the application mail.
@@ -74,3 +75,23 @@ the gateway back only to a compatible gateway build. Keep signed callbacks
 on the canonical domain. The former Render deployment predates the intake
 guard. Do not reactivate it as a shortcut. Never roll back live tables over
 new writes or use the synthetic pilot as a production database.
+
+
+## Release checks for 2.8
+
+* Build the public image with VITE_PUBLIC_ANALYTICS_ENABLED=1. Verify a public
+  page view, the DNT/GPC exclusions and no events on private or verification
+  routes. Visits represent in-memory page sessions. They can include reloads.
+* Open the owner overview and compare the waiting queue with applications.
+  Legacy decisions missing provenance have a separate count. Check both
+  promotion and removal against isolated accounts only. Verify reviewer
+  access ends on removal. Keep the admin and owner accounts protected.
+* Filter support tickets for institutional participation requests. No request
+  confers appointment, endorsement, access to applications or review authority.
+* Exercise both drafting routes, the duplicate receipt path, authentication,
+  private downloads, deletion and the public verifier with synthetic records.
+  For formal workflows use an isolated database. Check local screening on
+  submission, separate model opt-in, owner-only details and human decisions.
+* Decode the test documents using scripts/verify-qr.py with the output
+  directory from scripts/verify-document-generation.ts. Requires pdftoppm,
+  Pillow and zxing-cpp. Rejection links require authentication.

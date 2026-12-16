@@ -70,6 +70,21 @@ describe("document export access boundaries", () => {
     expect(response.headers.get("x-robots-tag")).toContain("noindex");
     expect(renderCertificateArtifact).toHaveBeenCalledWith(expect.objectContaining({ redactForPublic: true, applicantName: null, applicantEmail: null }));
   });
+  it("rechecks an old public download link and renders only the current withdrawal", async () => {
+    const decision = { id: 7, applicantId: 10, status: "approved", irbNumber: "IRB-TEST-2026-001",
+      humanDecisionByUserId: 99, humanDecisionAt: new Date("2026-01-01"), approvedAt: new Date("2026-01-01") };
+    vi.mocked(db.getApplicationByIrbNumber)
+      .mockResolvedValueOnce(decision as never)
+      .mockResolvedValueOnce({ ...decision, status: "retracted", retractedByUserId: 95,
+        retractedAt: new Date("2026-01-02") } as never);
+    const link = `${await endpoint()}/api/export/public-certificate/${decision.irbNumber}`;
+    expect((await fetch(link)).status).toBe(200);
+    expect((await fetch(link)).status).toBe(200);
+    expect(renderCertificateArtifact).toHaveBeenCalledTimes(2);
+    expect(renderCertificateArtifact).toHaveBeenLastCalledWith(expect.objectContaining({
+      redactForPublic: true, app: expect.objectContaining({ status: "retracted" }),
+    }));
+  });
   it("never exposes an old automated approval as a public certificate", async () => {
     vi.mocked(db.getApplicationByIrbNumber).mockResolvedValue({ id: 7, status: "approved", irbNumber: "IRB-TEST-2026-001", humanDecisionByUserId: null, humanDecisionAt: null } as never);
     expect((await fetch(`${await endpoint()}/api/export/public-certificate/IRB-TEST-2026-001`)).status).toBe(404);

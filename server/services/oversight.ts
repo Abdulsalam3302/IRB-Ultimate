@@ -1,3 +1,8 @@
+import { operationalScope } from "./intake";
+import { institutionPrefix } from "../../shared/institutions";
+import { appeals } from "../../drizzle/governanceSchema";
+import { applicationScreeningJobs } from "../../drizzle/screeningSchema";
+import { PREPARATION_ACTION } from "./preparation";
 import { TRPCError } from "@trpc/server";
 import {
   and,
@@ -9,7 +14,6 @@ import {
   inArray,
   isNull,
   lt,
-  or,
   sql,
 } from "drizzle-orm";
 import {
@@ -17,12 +21,19 @@ import {
   applications,
   auditLog,
   committeeMembers,
+  emailOutbox,
   supportTickets,
   users,
   type AuditLogEntry,
 } from "../../drizzle/schema";
 import { ANALYTICS_PATHS } from "../../shared/publicPaths";
-import { getDb, getApplicationStats, reportedDecisions } from "../db";
+import {
+  getDb,
+  getApplicationStats,
+  reportedDecisions,
+  awaitingDecision,
+  activeAccount,
+} from "../db";
 
 async function database() {
   const db = await getDb();
@@ -35,21 +46,17 @@ async function database() {
 }
 
 /** No protocol text, contact details or research titles in dashboard queries. */
-export async function operationsQueue() {
+export async function operationsQueue(owner = false) {
   const db = await database();
-  const awaiting = and(
-    inArray(applications.status, [
-      "under_review",
-      "pending_admin",
-      "submitted",
-    ]),
-    sql`${applications.submittedAt} IS NOT NULL`,
-    or(
-      isNull(applications.humanDecisionAt),
-      lt(applications.humanDecisionAt, applications.submittedAt)
-    )
-  );
-  const [[summary], queue, [tickets]] = await Promise.all([
+  const [
+    [summary],
+    queue,
+    [tickets],
+    [team],
+    [accounts],
+    [pendingAppeals],
+    supervision,
+  ] = await Promise.all([
     db
       .select({
         pendingAdmin: sql<number>`COUNT(CASE WHEN ${applications.status} = 'pending_admin' THEN 1 END)`,
@@ -57,7 +64,7 @@ export async function operationsQueue() {
         overdue: sql<number>`COUNT(CASE WHEN ${applications.submittedAt} <= DATE_SUB(NOW(), INTERVAL 24 HOUR) THEN 1 END)`,
       })
       .from(applications)
-      .where(awaiting),
+      .where(awaitingDecision),
     db
       .select({
         id: applications.id,
@@ -69,20 +76,114 @@ export async function operationsQueue() {
           ),
       })
       .from(applications)
-      .where(awaiting)
+      .where(awaitingDecision)
       .orderBy(applications.submittedAt, applications.id)
       .limit(8),
     db
-      .select({ total: count() })
+      .select({
+        total: count(),
+        institutions:
+          sql<number>`COUNT(CASE WHEN ${supportTickets.category} = 'other' AND ${supportTickets.subject} LIKE ${institutionPrefix + "%"} THEN 1 END)`.mapWith(
+            Number
+          ),
+      })
       .from(supportTickets)
       .where(inArray(supportTickets.status, ["open", "in_progress"])),
+    db
+      .select({
+        appointed: countDistinct(committeeMembers.userId),
+        senior:
+          sql<number>`COUNT(DISTINCT CASE WHEN ${committeeMembers.isSenior} = 1 THEN ${committeeMembers.userId} END)`.mapWith(
+            Number
+          ),
+      })
+      .from(committeeMembers)
+      .innerJoin(users, eq(users.id, committeeMembers.userId))
+      .where(
+        and(
+          activeAccount,
+          eq(committeeMembers.isActive, true),
+          sql`${committeeMembers.appointedAt} IS NOT NULL AND CHAR_LENGTH(TRIM(${committeeMembers.qualificationReference})) >= 10`
+        )
+      ),
+    db.select({ total: count() }).from(users).where(activeAccount),
+    db
+      .select({ total: count() })
+      .from(appeals)
+      .where(eq(appeals.outcome, "pending")),
+    owner ? ownerSummary(db) : null,
   ]);
   return {
     pendingAdmin: Number(summary.pendingAdmin),
     pendingReview: Number(summary.pendingReview),
     overdue: Number(summary.overdue),
     tickets: tickets.total,
+    institutions: tickets.institutions,
+    team,
+    accounts: accounts.total,
+    appeals: pendingAppeals.total,
+    scope: operationalScope(),
+    supervision,
     queue,
+  };
+}
+
+// A seven-day summary for the owner only. Never expose a protocol, user,
+// error body, visitor ID, secret or recipient through this endpoint.
+async function ownerSummary(db: Awaited<ReturnType<typeof database>>) {
+  const since = new Date(Date.now() - 7 * 86_400_000);
+  const [[traffic], [mail], [screening], [receipts]] = await Promise.all([
+    db
+      .select({
+        visits: countDistinct(analyticsEvents.sessionId),
+        views: count(),
+      })
+      .from(analyticsEvents)
+      .where(
+        and(
+          gte(analyticsEvents.createdAt, since),
+          eq(analyticsEvents.eventType, "pageview"),
+          inArray(analyticsEvents.path, ANALYTICS_PATHS)
+        )
+      ),
+    db
+      .select({ issues: count() })
+      .from(emailOutbox)
+      .where(
+        and(
+          gte(emailOutbox.createdAt, since),
+          inArray(emailOutbox.status, [
+            "failed",
+            "unknown",
+            "bounced",
+            "complained",
+          ])
+        )
+      ),
+    db
+      .select({ escalated: count() })
+      .from(applicationScreeningJobs)
+      .where(
+        and(
+          gte(applicationScreeningJobs.createdAt, since),
+          eq(applicationScreeningJobs.status, "escalated")
+        )
+      ),
+    db
+      .select({ drafts: countDistinct(auditLog.applicationId) })
+      .from(auditLog)
+      .where(
+        and(
+          gte(auditLog.createdAt, since),
+          eq(auditLog.action, PREPARATION_ACTION)
+        )
+      ),
+  ]);
+  return {
+    ...traffic,
+    mailIssues: mail.issues,
+    escalated: screening.escalated,
+    receipts: receipts.drafts,
   };
 }
 
@@ -91,7 +192,7 @@ export async function operationsQueue() {
 export async function intakeMetrics(days: 7 | 30 | 90, asOf = new Date()) {
   const db = await database();
   const since = new Date(asOf.getTime() - days * 86_400_000);
-  const [channels, [traffic]] = await Promise.all([
+  const [channels, [traffic], [receipts]] = await Promise.all([
     db
       .select({
         channel: applications.intakeChannel,
@@ -122,6 +223,16 @@ export async function intakeMetrics(days: 7 | 30 | 90, asOf = new Date()) {
           lt(analyticsEvents.createdAt, asOf)
         )
       ),
+    db
+      .select({ total: countDistinct(auditLog.applicationId) })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.action, PREPARATION_ACTION),
+          gte(auditLog.createdAt, since),
+          lt(auditLog.createdAt, asOf)
+        )
+      ),
   ]);
   const starts = channels.reduce((total, row) => total + row.starts, 0);
   const submitted = channels.reduce((total, row) => total + row.submitted, 0);
@@ -129,6 +240,7 @@ export async function intakeMetrics(days: 7 | 30 | 90, asOf = new Date()) {
     since,
     asOf,
     ...traffic,
+    preRegistered: receipts.total,
     channels,
     starts,
     submitted,
@@ -199,8 +311,7 @@ export async function performanceReport(input: {
             Number
           ),
         pending:
-          sql<number>`COUNT(CASE WHEN ${applications.status} IN ('submitted','under_review','pending_admin')
-        AND ${applications.submittedAt} IS NOT NULL THEN 1 END)`.mapWith(
+          sql<number>`COUNT(CASE WHEN ${awaitingDecision} THEN 1 END)`.mapWith(
             Number
           ),
         timed:

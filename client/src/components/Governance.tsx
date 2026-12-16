@@ -89,27 +89,246 @@ export function DirectoryProfile() {
   );
 }
 
+export type AppointmentTarget = {
+  id: number;
+  name: string | null;
+  email: string | null;
+  seat: number | null;
+  isSenior: boolean | null;
+  isQualified: boolean | number;
+  role: string;
+};
+
+function roleError(error: { data?: { code?: string } | null }, ar: boolean) {
+  switch (error.data?.code) {
+    case "CONFLICT":
+      return ar
+        ? "تغيّر التعيين. حدّث القائمة واختر الحساب من جديد."
+        : "The appointment changed. Refresh the list and select the account again.";
+    case "BAD_REQUEST":
+      return ar
+        ? "تحقّق من بيانات التعيين والمرجع."
+        : "Check the appointment details and reference.";
+    case "UNAUTHORIZED":
+    case "FORBIDDEN":
+      return ar
+        ? "تحقق من صلاحياتك ومن جلسة تسجيل الدخول."
+        : "Check your authorization and sign-in session.";
+    default:
+      return ar
+        ? "تعذّر تأكيد التغيير. حدّث القائمة للتحقق قبل إعادة المحاولة."
+        : "Could not confirm the change. Refresh the list before retrying.";
+  }
+}
+
+export function AppointmentForm({
+  person,
+  admin,
+  done,
+}: {
+  person: AppointmentTarget;
+  admin: boolean;
+  done: () => void;
+}) {
+  const ar = useArabic();
+  const utils = trpc.useUtils();
+  const [level, setLevel] = useState(admin ? "" : "committee");
+  const [error, setError] = useState("");
+  const active = Boolean(person.seat && person.isQualified);
+  const current = active ? (person.isSenior ? "senior" : "committee") : "user";
+  const removing = level === "user";
+  const applied = async () => {
+    await Promise.all([
+      utils.governance.profile.invalidate(),
+      ...(admin
+        ? [
+            utils.admin.allCommitteeMembers.invalidate(),
+            utils.admin.allUsers.invalidate(),
+            utils.admin.auditPage.invalidate(),
+            utils.admin.operations.invalidate(),
+          ]
+        : []),
+    ]);
+    toast.success(
+      removing
+        ? ar
+          ? "أُلغيت صلاحيات اللجنة. بقي حساب الباحث متاحًا."
+          : "Committee access removed. Applicant access is preserved."
+        : ar
+          ? "تم توثيق التعيين"
+          : "Appointment recorded"
+    );
+    done();
+  };
+  const failed = (e: Parameters<typeof roleError>[0]) => {
+    setError(roleError(e, ar));
+    if (admin && e.data?.code === "CONFLICT") {
+      void utils.admin.allUsers.invalidate();
+      void utils.admin.allCommitteeMembers.invalidate();
+    }
+  };
+  const add = trpc.admin.addCommitteeMember.useMutation({
+    onSuccess: applied,
+    onError: failed,
+  });
+  const remove = trpc.admin.removeCommitteeMember.useMutation({
+    onSuccess: applied,
+    onError: failed,
+  });
+  const pending = add.isPending || remove.isPending;
+  const choices = ["committee", "senior"].filter(l => l !== current);
+  if (person.seat && person.role !== "admin") choices.push("user");
+  if (person.role === "admin" && active)
+    return <p>{ar ? "حساب إداري محمي" : "Protected administrator account"}</p>;
+  return (
+    <form
+      className="space-y-3 text-sm break-words"
+      onSubmit={e => {
+        e.preventDefault();
+        if (pending || !choices.includes(level)) return;
+        setError("");
+        const data = new FormData(e.currentTarget);
+        if (removing) {
+          if (admin && person.seat && data.get("confirmRemoval") === "on")
+            remove.mutate({
+              id: person.seat,
+              expectedSenior: !!person.isSenior,
+            });
+          return;
+        }
+        const qualificationReference = String(
+          data.get("reference") || ""
+        ).trim();
+        if (qualificationReference.length < 10) {
+          setError(
+            ar
+              ? "أدخل مرجعًا موثقًا من ١٠ أحرف على الأقل."
+              : "Enter a verified reference of at least 10 characters."
+          );
+          return;
+        }
+        add.mutate({
+          userId: person.id,
+          expectedSeat: person.seat
+            ? { id: person.seat, isSenior: !!person.isSenior }
+            : null,
+          isSenior: admin && level === "senior",
+          qualificationReference,
+          specialization:
+            String(data.get("specialization") || "").trim() || undefined,
+          institution:
+            String(data.get("institution") || "").trim() || undefined,
+        });
+      }}
+    >
+      <h3 className="font-semibold">
+        {person.name} · <bdi>{person.email}</bdi>
+      </h3>
+      <p>
+        {ar ? "الدور الحالي" : "Current role"} ·{" "}
+        {levelLabel(person.role === "admin" ? "admin" : current, ar)}
+      </p>
+      <fieldset disabled={pending} className="grid gap-3">
+        {admin && (
+          <label>
+            {ar ? "الدور الجديد" : "New role"}
+            <select
+              name="level"
+              required
+              value={level}
+              onChange={e => {
+                setLevel(e.target.value);
+                setError("");
+              }}
+              className="block border bg-background rounded-md p-2 w-full"
+            >
+              <option value="" disabled>
+                {ar ? "اختر الدور" : "Select role"}
+              </option>
+              {choices.map(l => (
+                <option key={l} value={l}>
+                  {levelLabel(l, ar)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {removing ? (
+          <label className="flex gap-2 items-start">
+            <input
+              type="checkbox"
+              name="confirmRemoval"
+              required
+              className="mt-1 shrink-0"
+            />
+            {ar
+              ? "أؤكد إنهاء صلاحيات اللجنة وإلغاء التكليفات المعلّقة. يحتفظ الباحث بطلباته."
+              : "I confirm removal of committee access and pending assignments. The applicant keeps their applications."}
+          </label>
+        ) : (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label>
+                {ar ? "التخصص (اختياري)" : "Specialization (optional)"}
+                <Input name="specialization" maxLength={255} />
+              </label>
+              <label>
+                {ar ? "الجهة (اختياري)" : "Institution (optional)"}
+                <Input name="institution" maxLength={255} />
+              </label>
+            </div>
+            <label>
+              {ar
+                ? "مرجع التعيين والمؤهلات والتدريب الموثق"
+                : "Reference for verified appointment, qualifications and training"}
+              <Input
+                name="reference"
+                required
+                minLength={10}
+                maxLength={2000}
+              />
+              <span className="text-xs text-muted-foreground">
+                {ar
+                  ? "أدخل مرجع السجل المعتمد (١٠ أحرف على الأقل). لا تدرج بيانات شخصية."
+                  : "Use the authorized record reference, at least 10 characters. Omit personal details."}
+              </span>
+            </label>
+          </>
+        )}
+        {error && (
+          <p role="alert" className="text-destructive">
+            {error}
+          </p>
+        )}
+        <Button
+          variant={removing ? "destructive" : "default"}
+          disabled={pending}
+        >
+          {pending
+            ? ar
+              ? "جارٍ الحفظ…"
+              : "Saving…"
+            : removing
+              ? ar
+                ? "إلغاء صلاحيات اللجنة"
+                : "Remove committee access"
+              : ar
+                ? "تأكيد التعيين"
+                : "Confirm appointment"}
+        </Button>
+      </fieldset>
+    </form>
+  );
+}
+
 export function AppointmentSearch({ admin = false }: { admin?: boolean }) {
-  const ar = useArabic(),
-    utils = trpc.useUtils();
+  const ar = useArabic();
   const [query, setQuery] = useState("");
   const [chosen, choose] = useState<number>();
-  const search = trpc.governance.search.useMutation({ onError: problem });
-  const person = search.data?.find(m => m.id === chosen);
-  const add = trpc.admin.addCommitteeMember.useMutation({
-    onError: problem,
-    onSuccess: () => {
-      toast.success(ar ? "تم توثيق التعيين" : "Appointment recorded");
-      choose(undefined);
-      setQuery("");
-      search.reset();
-      void utils.governance.profile.invalidate();
-      if (admin) {
-        void utils.admin.allCommitteeMembers.invalidate();
-        void utils.admin.allUsers.invalidate();
-      }
-    },
+  const search = trpc.governance.search.useMutation({
+    onError: e => toast.error(roleError(e, ar)),
   });
+  const person = search.data?.find(m => m.id === chosen);
   return (
     <Card>
       <CardContent className={block}>
@@ -121,7 +340,7 @@ export function AppointmentSearch({ admin = false }: { admin?: boolean }) {
           onSubmit={e => {
             e.preventDefault();
             choose(undefined);
-            search.mutate({ query });
+            search.mutate({ query: query.trim() });
           }}
         >
           <label className="grow">
@@ -135,7 +354,7 @@ export function AppointmentSearch({ admin = false }: { admin?: boolean }) {
               maxLength={320}
               required
               value={query}
-              disabled={search.isPending || add.isPending}
+              disabled={search.isPending}
               onChange={e => {
                 setQuery(e.target.value);
                 choose(undefined);
@@ -145,9 +364,7 @@ export function AppointmentSearch({ admin = false }: { admin?: boolean }) {
           </label>
           <Button
             variant="outline"
-            disabled={
-              query.trim().length < 3 || search.isPending || add.isPending
-            }
+            disabled={query.trim().length < 3 || search.isPending}
           >
             {ar ? "بحث" : "Search"}
           </Button>
@@ -163,82 +380,33 @@ export function AppointmentSearch({ admin = false }: { admin?: boolean }) {
             key={m.id}
             className="w-full text-start rounded-lg p-3 border hover:bg-muted aria-pressed:bg-muted"
             aria-pressed={m.id === chosen}
-            disabled={add.isPending}
             onClick={() => choose(m.id)}
           >
             <bdi>#{m.memberNumber ?? "—"}</bdi> · <strong>{m.name}</strong>{" "}
             <bdi>{m.email}</bdi> ·{" "}
             {levelLabel(
-              m.seat ? (m.isSenior ? "senior" : "committee") : "user",
+              m.role === "admin"
+                ? "admin"
+                : m.isQualified
+                  ? m.isSenior
+                    ? "senior"
+                    : "committee"
+                  : "user",
               ar
             )}
           </button>
         ))}
         {person && (
-          <form
+          <AppointmentForm
             key={person.id}
-            className="space-y-3 border-t pt-3"
-            onSubmit={e => {
-              e.preventDefault();
-              const data = new FormData(e.currentTarget);
-              add.mutate({
-                userId: person.id,
-                isSenior: admin && data.get("level") === "senior",
-                qualificationReference: String(data.get("reference")),
-                specialization:
-                  String(data.get("specialization") || "") || undefined,
-                institution: String(data.get("institution") || "") || undefined,
-              });
+            person={person}
+            admin={admin}
+            done={() => {
+              choose(undefined);
+              setQuery("");
+              search.reset();
             }}
-          >
-            <h3 className="font-semibold">
-              {person.name} · <bdi>{person.email}</bdi>
-            </h3>
-            {admin && (
-              <label>
-                {ar ? "صلاحية التعيين" : "Appointed role"}
-                <select
-                  name="level"
-                  required
-                  defaultValue=""
-                  className="block border bg-background rounded-md p-2 w-full"
-                >
-                  <option value="" disabled>
-                    {ar ? "اختر" : "Select role"}
-                  </option>
-                  {["committee", "senior"].map(l => (
-                    <option key={l} value={l}>
-                      {levelLabel(l, ar)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label>
-                {ar ? "التخصص" : "Specialization"}
-                <Input name="specialization" maxLength={255} />
-              </label>
-              <label>
-                {ar ? "الجهة" : "Institution"}
-                <Input name="institution" maxLength={255} />
-              </label>
-            </div>
-            <label>
-              {ar
-                ? "مرجع التعيين والمؤهلات والتدريب الموثق"
-                : "Reference for verified appointment, qualifications and training"}
-              <Input
-                name="reference"
-                required
-                minLength={10}
-                maxLength={2000}
-              />
-            </label>
-            <Button disabled={add.isPending}>
-              {ar ? "تأكيد التعيين" : "Confirm appointment"}
-            </Button>
-          </form>
+          />
         )}
       </CardContent>
     </Card>

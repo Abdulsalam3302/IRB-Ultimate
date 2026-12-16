@@ -40,6 +40,7 @@ function DeclarationForm({ appId }: { appId: number }) {
   const app = query.isFetchedAfterMount && query.data?.applicantId === user?.id ? query.data : undefined;
   const hydrated = useRef(false);
   const submitting = useRef(false);
+  const skipFormalStep = import.meta.env.VITE_IRB_INTAKE_MODE === "preparation";
   const complete = Boolean(app?.declarationCompletedAt && app.declarationHonesty &&
     app.declarationNbceCertification && app.declarationConsentTruth && app.declarationAcceptPolicy);
 
@@ -112,12 +113,12 @@ function DeclarationForm({ appId }: { appId: number }) {
     if (!app) return;
     if (!canEditApplication(app)) {
       setLocation(`/application/${appId}`, { replace: true });
-    } else if (complete) {
+    } else if (skipFormalStep || complete) {
       setLocation(`/apply/${appId}/stage1`, { replace: true });
     }
-  }, [app, appId, complete, setLocation]);
+  }, [app, appId, complete, skipFormalStep, setLocation]);
 
-  if (loading || query.isLoading || (query.isFetching && !query.isFetchedAfterMount) || (app && (!canEditApplication(app) || complete))) {
+  if (loading || query.isLoading || (query.isFetching && !query.isFetchedAfterMount) || (app && (!canEditApplication(app) || skipFormalStep || complete))) {
     return <div className="min-h-screen flex items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
   }
   if (!app || query.isError) {

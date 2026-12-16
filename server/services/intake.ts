@@ -1,7 +1,35 @@
-// One server-side switch for the website, WebMCP, REST and MCP. A deployment
-// can accept draft work without collecting requests for an unappointed board.
+// Keep preparation distinct from a request to a registered committee.
+// Real deployments default closed, including a forgotten or misspelled mode.
+export function preparationEnabled() {
+  return process.env.IRB_INTAKE_MODE === "preparation";
+}
+
 export function draftOnly() {
-  return process.env.IRB_INTAKE_MODE === "draft" ||
-    (process.env.IRB_HOST === "vps" && process.env.IRB_SYNTHETIC_PILOT !== "true"
-      && process.env.IRB_INTAKE_MODE !== "open");
+  const mode = process.env.IRB_INTAKE_MODE;
+  if (mode !== undefined) return mode !== "open";
+  return (
+    process.env.NODE_ENV === "production" ||
+    (process.env.IRB_HOST === "vps" &&
+      process.env.IRB_SYNTHETIC_PILOT !== "true")
+  );
+}
+
+export function issuanceEnabled() {
+  return (
+    !draftOnly() &&
+    process.env.IRB_ISSUANCE_ENABLED === "true" &&
+    process.env.IRB_SYNTHETIC_PILOT !== "true"
+  );
+}
+
+export function operationalScope() {
+  return {
+    intake: preparationEnabled()
+      ? "preparation"
+      : draftOnly()
+        ? "draft"
+        : "open",
+    formalSubmission: !draftOnly(),
+    certificateIssuance: issuanceEnabled(),
+  };
 }

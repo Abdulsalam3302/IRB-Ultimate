@@ -4,6 +4,7 @@ export const PUBLIC_PATHS: string[] = [
   "/resources",
   "/policy",
   "/disclaimer",
+  "/institutions",
   "/support",
   "/verify",
   "/resources/guideline/how-to-get-irb-approval-saudi-arabia",

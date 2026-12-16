@@ -1,4 +1,5 @@
-import { PLATFORM_FAQS } from "@shared/platformFaqs";
+import { getPublicOffer } from "@shared/publicOffer";
+import { getPlatformFaqs } from "@shared/platformFaqs";
 import { Separator } from "@/components/ui/separator";
 import { Navbar } from "@/components/Navbar";
 import { ResourceTemplateCard } from "@/components/design/ResourceTemplateCard";
@@ -70,7 +71,7 @@ const legalLinks = [
   { href: "/resources/guideline/ich-gcp", titleEn: "ICH-GCP", titleAr: "إرشادات ICH-GCP", icon: BookOpen },
 ];
 
-const faqs = PLATFORM_FAQS;
+const faqs = getPlatformFaqs(getPublicOffer(import.meta.env.VITE_IRB_INTAKE_MODE).scope);
 
 export default function Resources() {
   const { t, lang } = useT();

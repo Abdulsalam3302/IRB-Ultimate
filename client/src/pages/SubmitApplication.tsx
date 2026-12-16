@@ -1,4 +1,7 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { inferRouterOutputs } from "@trpc/server";
+import type { AppRouter } from "../../../server/routers";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,11 +10,76 @@ import { useLocation, useParams } from "wouter";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
 import { Navbar } from "@/components/Navbar";
-import { ArrowLeft, Send, Loader2, FileText } from "lucide-react";
+import { ArrowLeft, Send, Loader2, FileText, Printer } from "lucide-react";
 import { SubmissionQualityPanel } from "@/components/SubmissionQualityPanel";
 import { requirementPath } from "@shared/applicationRequirements";
 import { STAGE2_FIELDS } from "@shared/stage2Fields";
-import { researchTypeLabel, reviewCategoryLabel } from "@shared/applicationLabels";
+import {
+  researchTypeLabel,
+  reviewCategoryLabel,
+} from "@shared/applicationLabels";
+
+type Preparation = NonNullable<
+  inferRouterOutputs<AppRouter>["application"]["getSubmissionReadiness"]["preparation"]
+>;
+
+// Only the receipt goes to the printer, even if the saved answers are expanded.
+function PreparationReceipt({
+  receipt,
+  isAr,
+}: {
+  receipt: NonNullable<Preparation["receipt"]>;
+  isAr: boolean;
+}) {
+  const content = (
+    <>
+      <h2 className="font-semibold text-lg">
+        {isAr
+          ? "إيصال التسجيل الأولي للمسودة"
+          : "Draft pre-registration receipt"}
+      </h2>
+      <p dir="ltr" className="font-mono break-all">
+        {receipt.reference}
+      </p>
+      <p>
+        {new Intl.DateTimeFormat(isAr ? "ar-SA-u-ca-gregory" : "en-GB", {
+          dateStyle: "long",
+          timeStyle: "short",
+          timeZone: "Asia/Riyadh",
+        }).format(new Date(receipt.createdAt))}
+        {isAr ? " بتوقيت الرياض" : " Riyadh time"}
+      </p>
+      <p className="font-medium">
+        {isAr
+          ? "يؤكد الإيصال تسجيل هذه النسخة فقط. لم يُقدَّم طلب للمراجعة الأخلاقية ولا يجيز هذا الإيصال بدء البحث."
+          : "This receipt records this draft version only. No ethics review was requested. It does not authorize research."}
+      </p>
+    </>
+  );
+  return (
+    <section
+      role="status"
+      className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-4"
+    >
+      {content}
+      <Button type="button" variant="outline" onClick={() => window.print()}>
+        <Printer aria-hidden className="me-2 h-4 w-4" />
+        {isAr ? "طباعة الإيصال" : "Print receipt"}
+      </Button>
+      {createPortal(
+        <article
+          id="private-draft-receipt"
+          dir={isAr ? "rtl" : "ltr"}
+          className="hidden space-y-4"
+        >
+          <p dir="ltr">irb-sa.org</p>
+          {content}
+        </article>,
+        document.body
+      )}
+    </section>
+  );
+}
 
 export default function SubmitApplication() {
   const { id } = useParams<{ id: string }>();
@@ -30,15 +98,68 @@ export default function SubmitApplication() {
     { enabled }
   );
   const submitApp = trpc.application.submit.useMutation();
+  const registerDraft = trpc.application.registerPreparation.useMutation();
+  const [acknowledgement, setAcknowledgement] = useState<string | null>(null);
+  const [aiConsent, setAiConsent] = useState<string | null>(null);
   const submitting = useRef(false);
   const utils = trpc.useUtils();
   const readiness = readinessQuery.data;
   const app = appQuery.data;
-  const submit = async () => {
-    if (submitting.current || !readiness?.canSubmit) return;
+  const aiConsentKey = `${user?.id}/${appId}/${app?.updatedAt}/${app?.submissionCount}`;
+  const preparation = readiness?.preparation;
+  const isPreparation =
+    Boolean(preparation) ||
+    import.meta.env.VITE_IRB_INTAKE_MODE === "preparation";
+  const receipt = preparation?.receipt;
+  const confirmationKey =
+    preparation && `${user?.id}/${appId}/${preparation.revision}`;
+  const acknowledged = Boolean(
+    confirmationKey && acknowledgement === confirmationKey
+  );
+  const busy =
+    appQuery.isFetching ||
+    readinessQuery.isFetching ||
+    submitApp.isPending ||
+    registerDraft.isPending;
+  const register = async () => {
+    if (
+      busy ||
+      submitting.current ||
+      !preparation?.eligible ||
+      receipt?.current ||
+      !acknowledged
+    )
+      return;
     submitting.current = true;
     try {
-      const response = await submitApp.mutateAsync({ id: appId });
+      await registerDraft.mutateAsync({
+        id: appId,
+        revision: preparation.revision,
+        acknowledge: true,
+      });
+      toast.success(
+        isAr
+          ? "تم تسجيل المسودة أوليًا. إيصالك متاح أعلى الصفحة."
+          : "Draft pre-registered. Your receipt is at the top of this page."
+      );
+    } catch {
+      toast.error(
+        isAr
+          ? "تعذر تأكيد التسجيل الأولي. تحقق من النسخة المحفوظة وحالة الإيصال قبل إعادة المحاولة."
+          : "Pre-registration could not be confirmed. Check the saved version and receipt status before retrying."
+      );
+    } finally {
+      setAcknowledgement(null);
+      await Promise.allSettled([appQuery.refetch(), readinessQuery.refetch()]);
+      submitting.current = false;
+      window.scrollTo(0, 0);
+    }
+  };
+  const submit = async () => {
+    if (isPreparation || submitting.current || !readiness?.canSubmit) return;
+    submitting.current = true;
+    try {
+      const response = await submitApp.mutateAsync({ id: appId, allowAiScreening: aiConsent === aiConsentKey });
       toast.success(
         response.assignedMembers > 0
           ? isAr
@@ -64,9 +185,12 @@ export default function SubmitApplication() {
     }
   };
   const loadingPage =
-    loading || (enabled && (appQuery.isLoading || readinessQuery.isLoading ||
-      (!appQuery.isFetchedAfterMount && appQuery.isFetching) ||
-      (!readinessQuery.isFetchedAfterMount && readinessQuery.isFetching)));
+    loading ||
+    (enabled &&
+      (appQuery.isLoading ||
+        readinessQuery.isLoading ||
+        (!appQuery.isFetchedAfterMount && appQuery.isFetching) ||
+        (!readinessQuery.isFetchedAfterMount && readinessQuery.isFetching)));
   const readyToDisplay =
     app &&
     user &&
@@ -88,6 +212,12 @@ export default function SubmitApplication() {
           : "AI review not requested";
   return (
     <div className="min-h-screen bg-background">
+      {isPreparation && (
+        <style>{`@media print {
+          body > :not(#private-draft-receipt) { display: none !important; }
+          #private-draft-receipt { display: block !important; color: black; }
+        }`}</style>
+      )}
       <Navbar />
       <main className="container max-w-2xl py-8">
         {loadingPage ? (
@@ -127,9 +257,13 @@ export default function SubmitApplication() {
             <CardHeader>
               <CardTitle>
                 <h1 className="text-2xl">
-                  {isAr
-                    ? "تقديم الطلب للمراجعة البشرية"
-                    : "Submit for human review"}
+                  {isPreparation
+                    ? isAr
+                      ? "التسجيل الأولي للمسودة"
+                      : "Draft pre-registration"
+                    : isAr
+                      ? "تقديم الطلب للمراجعة البشرية"
+                      : "Submit for human review"}
                 </h1>
               </CardTitle>
             </CardHeader>
@@ -146,7 +280,8 @@ export default function SubmitApplication() {
                   </p>
                   {app.researchType && app.irbCategory && (
                     <p className="text-sm text-muted-foreground">
-                      {researchTypeLabel(app.researchType, isAr)} · {reviewCategoryLabel(app.irbCategory, isAr)}
+                      {researchTypeLabel(app.researchType, isAr)} ·{" "}
+                      {reviewCategoryLabel(app.irbCategory, isAr)}
                     </p>
                   )}
                 </div>
@@ -164,20 +299,55 @@ export default function SubmitApplication() {
                 </div>
               ) : (
                 <>
+                  {receipt &&
+                    (receipt.current ? (
+                      <PreparationReceipt receipt={receipt} isAr={isAr} />
+                    ) : (
+                      <div
+                        role="status"
+                        className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-4 space-y-1"
+                      >
+                        <h2 className="font-semibold">
+                          {isAr
+                            ? "الإيصال السابق لم يعد ساريًا"
+                            : "Receipt superseded"}
+                        </h2>
+                        <p dir="ltr" className="font-mono text-sm break-all">
+                          {receipt.reference}
+                        </p>
+                        <p className="text-sm">
+                          {isAr
+                            ? "تغيّرت المسودة. راجع النسخة المحدّثة وأكّد تسجيلها من جديد للحصول على إيصال جديد."
+                            : "The draft changed. Check the updated version and confirm pre-registration again for a new receipt."}
+                        </p>
+                      </div>
+                    ))}
                   <section aria-labelledby="submission-readiness">
                     <h2
                       id="submission-readiness"
                       className="font-semibold mb-2"
                     >
-                      {readiness.blockers.some(item => item.code === "DRAFT_ONLY")
-                        ? isAr ? "إعداد المسودة" : "Draft preparation"
-                        : readiness.canSubmit
-                        ? isAr
-                          ? "المعلومات والإقرارات المطلوبة مكتملة"
-                          : "Required information and declarations are complete"
-                        : isAr
-                          ? "أكمل المطلوب قبل التقديم"
-                          : "Complete these requirements before submitting"}
+                      {isPreparation
+                        ? readiness.missingFields.length
+                          ? isAr
+                            ? "أكمل هذه المتطلبات للتسجيل الأولي"
+                            : "Complete these items for pre-registration"
+                          : isAr
+                            ? "حالة المسودة"
+                            : "Draft status"
+                        : readiness.blockers.some(
+                              item => item.code === "DRAFT_ONLY"
+                            )
+                          ? isAr
+                            ? "إعداد المسودة"
+                            : "Draft preparation"
+                          : readiness.canSubmit
+                            ? isAr
+                              ? "المعلومات والإقرارات المطلوبة مكتملة"
+                              : "Required information and declarations are complete"
+                            : isAr
+                              ? "أكمل المطلوب قبل التقديم"
+                              : "Complete these requirements before submitting"}
                     </h2>
                     {readiness.missingFields.length > 0 && (
                       <ul className="space-y-2 list-disc ps-5">
@@ -185,7 +355,11 @@ export default function SubmitApplication() {
                           <li key={item.field}>
                             <a
                               className="text-primary underline"
-                              href={requirementPath(appId, item.field, item.stage)}
+                              href={requirementPath(
+                                appId,
+                                item.field,
+                                item.stage
+                              )}
                             >
                               {isAr ? item.labelAr : item.labelEn}
                             </a>
@@ -193,12 +367,32 @@ export default function SubmitApplication() {
                         ))}
                       </ul>
                     )}
-                    {readiness.blockers.map(blocker => (
-                      <p key={blocker.code} className="text-sm mt-2">
-                        {isAr ? blocker.messageAr : blocker.messageEn}
+                    {readiness.blockers
+                      .filter(
+                        blocker => !preparation || blocker.code !== "DRAFT_ONLY"
+                      )
+                      .map(blocker => (
+                        <p key={blocker.code} className="text-sm mt-2">
+                          {isAr ? blocker.messageAr : blocker.messageEn}
+                        </p>
+                      ))}
+                    {isPreparation && !readiness.missingFields.length && (
+                      <p className="text-sm mt-2">
+                        {receipt?.current
+                          ? isAr
+                            ? "هذه النسخة مسجلة أوليًا. يتطلب تعديلها تأكيدًا جديدًا."
+                            : "This version is pre-registered. Changes require fresh confirmation."
+                          : preparation?.eligible
+                            ? isAr
+                              ? "المعلومات والإقرارات المطلوبة مكتملة."
+                              : "Required information and declarations are complete."
+                            : isAr
+                              ? "التسجيل الأولي غير متاح لهذه المسودة حاليًا."
+                              : "Pre-registration is currently unavailable for this draft."}
                       </p>
-                    ))}
-                    {!readiness.canSubmit &&
+                    )}
+                    {!isPreparation &&
+                      !readiness.canSubmit &&
                       !readiness.missingFields.length &&
                       !readiness.blockers.length && (
                         <p>
@@ -210,20 +404,33 @@ export default function SubmitApplication() {
                   </section>
                   <details className="rounded-lg border p-4">
                     <summary className="cursor-pointer font-medium">
-                      {isAr ? "مراجعة الإجابات المحفوظة" : "Check saved answers"}
+                      {isAr
+                        ? "مراجعة الإجابات المحفوظة"
+                        : "Check saved answers"}
                     </summary>
                     <p className="mt-3 text-sm text-muted-foreground">
-                      {isAr ? "تحقق من دقة كل حقل، بما فيه ما صاغه المساعد." : "Check each response for accuracy, including any AI edits."}
+                      {isAr
+                        ? "تحقق من دقة كل حقل، بما فيه ما صاغه المساعد."
+                        : "Check each response for accuracy, including any AI edits."}
                     </p>
                     <dl className="mt-3 space-y-4 text-sm">
                       {STAGE2_FIELDS.map(field => (
                         <div key={field.key}>
                           <dt className="font-medium">
-                            <a className="underline text-primary" href={requirementPath(appId, field.key, 2)}>
+                            <a
+                              className="underline text-primary"
+                              href={requirementPath(appId, field.key, 2)}
+                            >
                               {isAr ? field.ar : field.en}
                             </a>
                           </dt>
-                          <dd dir="auto" className="mt-1 whitespace-pre-wrap break-words">{app[field.key] || (isAr ? "لا توجد إجابة" : "No answer")}</dd>
+                          <dd
+                            dir="auto"
+                            className="mt-1 whitespace-pre-wrap break-words"
+                          >
+                            {app[field.key] ||
+                              (isAr ? "لا توجد إجابة" : "No answer")}
+                          </dd>
                         </div>
                       ))}
                     </dl>
@@ -257,56 +464,122 @@ export default function SubmitApplication() {
                         : "AI feedback is advisory. A passing score is not required to submit, and an AI result is not ethics approval."}
                     </p>
                   </details>
-                  <section className="space-y-3 text-sm">
-                    <h2 className="font-semibold text-base">
-                      {isAr ? "بعد التقديم" : "After submission"}
-                    </h2>
-                    <p>
-                      {isAr
-                        ? "يُضاف الطلب إلى قائمة انتظار المراجعة البشرية، ويُحال إلى مراجعين مؤهلين ومعيّنين بحسب توفرهم. قد تُطلب منك توضيحات أو تعديلات."
-                        : "Your application enters the human review queue and is assigned to qualified, appointed reviewers as they become available. You may be asked for clarification or revisions."}
-                    </p>
-                    <p>
-                      {isAr
-                        ? "بعد التقديم يبدأ فحص آلي للمخاطر والثغرات بواسطة الذكاء الاصطناعي. تراجع اللجنة النتائج وتتخذ القرار المخوّل. لا تبدأ البحث بمجرد التقديم."
-                        : "After submission, automated AI screening checks for risks and gaps. The authorized committee reviews the findings and makes the decision. Submission does not authorize research to begin."}
-                    </p>
-                    <p className="text-muted-foreground">
-                      {isAr
-                        ? "راجع إجاباتك قبل التقديم. تُحفظ نسخة للمراجعة، وتتاح التعديلات اللاحقة عند إعادة الطلب إليك."
-                        : "Check your answers before submitting. A review record is retained, and subsequent edits are available when the application is returned to you."}
-                    </p>
-                  </section>
+                  {isPreparation ? (
+                    <section className="space-y-3 text-sm">
+                      <h2 className="font-semibold text-base">
+                        {isAr
+                          ? "ماذا يعني التسجيل الأولي؟"
+                          : "What does pre-registration do?"}
+                      </h2>
+                      <p>
+                        {isAr
+                          ? "تحصل على إيصال خاص لهذه النسخة وتبقى المسودة قابلة للتعديل. لا تبدأ المراجعة، ولا يُحجز لك دور أو أولوية. يلزم تقديم طلب منفصل عند فتح التقديم الرسمي."
+                          : "You get a private receipt for this version and can keep editing. No review begins and no place or priority is reserved. You must submit separately when formal intake opens."}
+                      </p>
+                      {preparation?.eligible && !receipt?.current && (
+                        <label className="flex items-start gap-3 rounded-lg border p-4 cursor-pointer">
+                          <input
+                            className="mt-0.5 size-4 shrink-0 accent-primary"
+                            type="checkbox"
+                            disabled={busy}
+                            checked={acknowledged}
+                            onChange={event =>
+                              setAcknowledgement(
+                                event.target.checked
+                                  ? (confirmationKey ?? null)
+                                  : null
+                              )
+                            }
+                          />
+                          <span>
+                            {isAr
+                              ? "أؤكد أن المسودة ومرفقاتها غير سرية ولا تتضمن بيانات للمشاركين. أفهم أن التسجيل الأولي لا يمنح موافقة أخلاقية ولا يرسل الطلب تلقائيًا للمراجعة."
+                              : "I confirm the draft and attachments are non-confidential and contain no participant data. I understand that pre-registration gives no ethics approval and will never submit this draft automatically."}
+                          </span>
+                        </label>
+                      )}
+                    </section>
+                  ) : (
+                    <section className="space-y-3 text-sm">
+                      <h2 className="font-semibold text-base">
+                        {isAr ? "بعد التقديم" : "After submission"}
+                      </h2>
+                      <p>
+                        {isAr
+                          ? "يُضاف الطلب إلى قائمة انتظار المراجعة البشرية، ويُحال إلى مراجعين مؤهلين ومعيّنين بحسب توفرهم. قد تُطلب منك توضيحات أو تعديلات."
+                          : "Your application enters the human review queue and is assigned to qualified, appointed reviewers as they become available. You may be asked for clarification or revisions."}
+                      </p>
+                      <p>{isAr
+                        ? "يشمل كل طلب فحوصًا محلية تلقائية. تتخذ اللجنة المخولة القرار، ولا يجيز التقديم بدء البحث."
+                        : "Every submission receives automatic local checks. The authorized committee makes the decision. Submission does not authorize research to begin."}</p>
+                      <label className="flex items-start gap-3 rounded-lg border p-4 cursor-pointer">
+                        <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary"
+                          disabled={busy} checked={aiConsent === aiConsentKey}
+                          onChange={event => setAiConsent(event.target.checked ? aiConsentKey : null)} />
+                        <span>{isAr
+                          ? "اختياري. أسمح بإرسال نص البروتوكول لهذه النسخة إلى خدمة MiniMax الخارجية للفحص الاستشاري وإعادة الفحص عند الحاجة. قد تتم المعالجة خارج المملكة. أؤكد أن النص خالٍ من البيانات السرية ومعرّفات المشاركين. لا تُرسل المرفقات. يمكنني التقديم دون هذا الخيار."
+                          : "Optional. I authorize external MiniMax screening and follow-up checks of this version’s protocol text. Processing may occur outside Saudi Arabia. I confirm the text contains no confidential information or participant identifiers. Attachments are excluded. I can submit without this option."}</span>
+                      </label>
+                      <p className="text-muted-foreground">
+                        {isAr
+                          ? "راجع إجاباتك قبل التقديم. تُحفظ نسخة للمراجعة، وتتاح التعديلات اللاحقة عند إعادة الطلب إليك."
+                          : "Check your answers before submitting. A review record is retained, and subsequent edits are available when the application is returned to you."}
+                      </p>
+                    </section>
+                  )}
                   <div className="flex flex-wrap gap-3 justify-between border-t pt-4">
                     <Button
                       variant="outline"
-                      disabled={submitApp.isPending}
+                      disabled={submitApp.isPending || registerDraft.isPending}
                       onClick={() => setLocation(`/apply/${appId}/stage2`)}
                     >
                       <ArrowLeft className="h-4 w-4 me-1" />
                       {isAr ? "تعديل البروتوكول" : "Edit protocol"}
                     </Button>
-                    <Button
-                      onClick={() => void submit()}
-                      disabled={
-                        !readiness.canSubmit || appQuery.isFetching ||
-                        submitApp.isPending ||
-                        readinessQuery.isFetching
-                      }
-                    >
-                      {submitApp.isPending ? (
-                        <Loader2 className="h-4 w-4 me-2 animate-spin" />
+                    {isPreparation ? (
+                      receipt?.current ? (
+                        <Button onClick={() => setLocation("/dashboard")}>
+                          {isAr
+                            ? "العودة إلى طلباتي"
+                            : "Back to my applications"}
+                        </Button>
                       ) : (
-                        <Send className="h-4 w-4 me-2" />
-                      )}
-                      {submitApp.isPending
-                        ? isAr
-                          ? "جارٍ التقديم…"
-                          : "Submitting…"
-                        : isAr
-                          ? "تقديم الطلب للمراجعة"
-                          : "Submit application for review"}
-                    </Button>
+                        <Button
+                          onClick={() => void register()}
+                          disabled={
+                            !preparation?.eligible || !acknowledged || busy
+                          }
+                        >
+                          {registerDraft.isPending && (
+                            <Loader2 className="me-2 h-4 w-4 animate-spin" />
+                          )}
+                          {isAr ? "تسجيل المسودة أوليًا" : "Pre-register draft"}
+                        </Button>
+                      )
+                    ) : (
+                      <Button
+                        onClick={() => void submit()}
+                        disabled={
+                          !readiness.canSubmit ||
+                          appQuery.isFetching ||
+                          submitApp.isPending ||
+                          readinessQuery.isFetching
+                        }
+                      >
+                        {submitApp.isPending ? (
+                          <Loader2 className="h-4 w-4 me-2 animate-spin" />
+                        ) : (
+                          <Send className="h-4 w-4 me-2" />
+                        )}
+                        {submitApp.isPending
+                          ? isAr
+                            ? "جارٍ التقديم…"
+                            : "Submitting…"
+                          : isAr
+                            ? "تقديم الطلب للمراجعة"
+                            : "Submit application for review"}
+                      </Button>
+                    )}
                   </div>
                 </>
               )}

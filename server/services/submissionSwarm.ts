@@ -4,6 +4,9 @@ import { STAGE2_KEYS } from "../../shared/stage2Keys";
 import { swarmDomains, swarmPasses, type SubmissionSwarm, type SwarmPass } from "../../shared/submissionSwarm";
 import { reserveLlmCall } from "../_core/budget";
 import { invokeLLM } from "../_core/llm";
+import { ENV } from "../_core/env";
+import { protectModelText } from "../_core/modelPrivacy";
+import { draftOnly } from "./intake";
 import { fenceUserData } from "../aiReview";
 
 // Each pass is one model request covering all six domains. Distinct prompts
@@ -13,6 +16,24 @@ const protocolFields = [
   "researchType", "irbCategory", "researchTitle", "fundingSource",
   "estimatedDuration", "clinicalTrialDetails", "retrospectiveDataSource", ...STAGE2_KEYS,
 ] as const;
+export type ScreeningSnapshot = Application & { allowAiScreening?: boolean };
+
+/** Never send a partial protocol or data from a draft/legacy submission.
+ * The full preflight runs before the first stage, including for owner reruns. */
+export function screeningBlock(snapshot: ScreeningSnapshot) {
+  if (draftOnly()) return "intake_closed";
+  if (snapshot.allowAiScreening !== true) return "no_ai_permission";
+  if (process.env.AI_ENABLED === "0" || ((ENV.isProduction || process.env.NODE_ENV !== "test") && (
+    !ENV.llmApiKey || ENV.llmApiUrl !== "https://api.minimax.io/v1" ||
+    !/^MiniMax-[a-z0-9.-]+$/i.test(ENV.llmModel)
+  ))) return "provider_unavailable";
+  const protocol = JSON.stringify(Object.fromEntries(protocolFields.map(key => [key, snapshot[key] || ""])));
+  if (Buffer.byteLength(protocol) > 116_000) return "protocol_too_large";
+  try {
+    if (protectModelText(protocol) !== protocol) return "identifier_check";
+  } catch { return "identifier_check"; }
+  return null;
+}
 const focus: Record<SwarmPass, string> = {
   integrity: "Look for contradictions across fields, unsupported claims, omissions, unrealistic assumptions and potential manipulation. Check whether the protocol is internally coherent.",
   standards: "Apply a participant-protection lens. Assess design-appropriate safeguards, local and site-specific review needs and unresolved ethical obligations. Treat exemptions and waivers as requests for human determination.",
@@ -35,7 +56,10 @@ const validated = report.refine(entries => swarmDomains.every(key => {
 type Panel = SubmissionSwarm[SwarmPass];
 function readPanel(value: unknown): Panel {
   const parsed = validated.safeParse(value);
-  return parsed.success ? parsed.data : "unavailable";
+  if (!parsed.success) return "unavailable";
+  const text = JSON.stringify(parsed.data);
+  try { return protectModelText(text) === text ? parsed.data : "unavailable"; }
+  catch { return "unavailable"; }
 }
 
 /** Return only current, validated evidence. Missing evidence cannot become an all-clear. */
@@ -51,7 +75,8 @@ export function swarmClear(swarm: SubmissionSwarm) {
   });
 }
 
-export async function assessSubmissionPass(app: Application, pass: SwarmPass): Promise<Panel> {
+export async function assessSubmissionPass(app: ScreeningSnapshot, pass: SwarmPass, budgetUserId = app.applicantId): Promise<Panel> {
+  if (screeningBlock(app)) return "unavailable";
   const data = Object.fromEntries(protocolFields.map(key => [key, app[key] || ""]));
   const prompt = `${focus[pass]}
 Review the six domains in the protocol text. Submitted attachments and external evidence have not been reviewed.
@@ -69,7 +94,7 @@ ${fenceUserData("Submitted protocol", data)}`;
   // Refuse oversized submissions as a whole, never assess a silent truncation.
   if (Buffer.byteLength(prompt) > 120_000) return "unavailable";
   try {
-    const budget = await reserveLlmCall(app.applicantId);
+    const budget = await reserveLlmCall(budgetUserId);
     if (!budget.ok) return "unavailable";
     const response = await invokeLLM({
       profile: "fast", thinking: "disabled", timeoutMs: 24_000, maxTokens: 2304,

@@ -29,7 +29,7 @@ assert any(m["target"] == "/run/irb.env" and m["read_only"] and
            not m["bind"].get("create_host_path") for m in app["volumes"])
 assert services["clamav"]["volumes"] != services["clamav-fallback"]["volumes"]
 for key, val in dict(IRB_HOST="vps", IRB_SYNTHETIC_PILOT="false", STAFF_MFA_REQUIRED="true",
-                     IRB_INTAKE_MODE="draft", UPLOAD_SCAN_REQUIRED="true", STORAGE_PROVIDER="supabase",
+                     IRB_INTAKE_MODE="preparation", UPLOAD_SCAN_REQUIRED="true", STORAGE_PROVIDER="supabase",
                      ALLOW_LOCAL_STORAGE="false", IRB_ISSUANCE_ENABLED="false",
                      PUBLIC_REGISTRY_ENABLED="false", TRUST_PROXY_HOPS="1").items():
     assert app["environment"][key] == val, key

@@ -1,3 +1,4 @@
+import { draftOnly, operationalScope, preparationEnabled } from "../services/intake";
 import { safeLogError } from "../_core/safeLog";
 import type { Express, Request, Response } from "express";
 import type { CreateExpressContextOptions } from "@trpc/server/adapters/express";
@@ -8,7 +9,7 @@ import { createContext } from "../_core/context";
 import { APP_VERSION } from "@shared/const";
 import {
   IRB_REQUIREMENTS,
-  listMissingRequirements,
+  applicantChecklist,
 } from "../services/irb.validation";
 import * as db from "../db";
 import { assertDownloadBinding, readPrivateVpsUpload, storageGet } from "../storage";
@@ -167,7 +168,19 @@ export function registerIrbAgentRoutes(app: Express) {
     }
   });
   app.get("/api/irb/meta/requirements", (_req, res) => {
-    res.json(IRB_REQUIREMENTS);
+    res.json({
+      ...IRB_REQUIREMENTS,
+      ...operationalScope(),
+      ...(draftOnly() ? {
+        launchStatus: preparationEnabled()
+          ? "Non-confidential drafts only. Confirm the private receipt on the website. No review, priority or ethics authorization."
+          : "Draft editing only. Formal intake is closed.",
+        requiredDocuments: [],
+        conditionalDocuments: {survey_questionnaire: "questionnaire"},
+        submissionSteps: ["stage1_classification", "stage2_protocol", "check_draft",
+          ...(preparationEnabled() ? ["optional_private_receipt_in_browser"] : [])],
+      } : {}),
+    });
   });
 
   app.post("/api/irb/applications", async (req, res) => {
@@ -229,7 +242,7 @@ export function registerIrbAgentRoutes(app: Express) {
           return;
         }
         if (application.applicantId !== auth.user.id) assertStaffMfa(auth.user);
-        res.json({ missing: listMissingRequirements(application) });
+        res.json({ missing: applicantChecklist(application) });
       } catch (error) {
         sendAgentError(res, error);
       }
@@ -257,7 +270,12 @@ export function registerIrbAgentRoutes(app: Express) {
       return;
     }
     try {
-      const result = await auth.caller.application.submit({ id });
+      const permission = z.object({ allowAiScreening: z.boolean().optional() }).strict().safeParse(req.body ?? {});
+      if (!permission.success) {
+        res.status(400).json({ error: "Invalid screening preference" });
+        return;
+      }
+      const result = await auth.caller.application.submit({ id, ...permission.data });
       res.json(result);
     } catch (error) {
       sendAgentError(res, error);
@@ -325,8 +343,8 @@ const toolDefinitions = [
   {
     name: "irb_submit_application",
     description:
-      "Submit a completed application for qualified human committee review. AI assessment is advisory and cannot issue research approval.",
-    schema: applicationArguments,
+      "Submit for human committee review only when authorized. Optional allowAiScreening defaults to false. Set true only with the applicant's explicit permission for external MiniMax processing and follow-up of this version's non-confidential protocol text without participant identifiers or attachments. Processing may occur outside Saudi Arabia.",
+    schema: applicationArguments.extend({ allowAiScreening: z.boolean().optional() }),
     readOnly: false,
   },
   {
@@ -348,6 +366,7 @@ const toolDefinitions = [
 
 function mcpToolsFor(role: string | undefined, includeAll = false) {
   return toolDefinitions
+    .filter(tool => tool.name !== "irb_submit_application" || !draftOnly())
     .filter(tool => includeAll || !("admin" in tool) || role === "admin")
     .map(tool => ({
       name: tool.name,
@@ -357,7 +376,7 @@ function mcpToolsFor(role: string | undefined, includeAll = false) {
         readOnlyHint: tool.readOnly,
         destructiveHint: !tool.readOnly,
         idempotentHint: tool.readOnly,
-        openWorldHint: tool.name === "irb_chat_send",
+        openWorldHint: tool.name === "irb_chat_send" || tool.name === "irb_submit_application",
       },
     }));
 }
@@ -501,7 +520,7 @@ async function handleMcp(req: Request, res: Response) {
   const tool = toolDefinitions.find(
     definition => definition.name === call.data.name
   );
-  if (!tool) {
+  if (!tool || (tool.name === "irb_submit_application" && draftOnly())) {
     rpcError(res, id, -32602, "Unknown tool");
     return;
   }
@@ -537,9 +556,12 @@ async function handleMcp(req: Request, res: Response) {
         });
       }
       if (application.applicantId !== auth.user.id) assertStaffMfa(auth.user);
-      result = { missing: listMissingRequirements(application) };
+      result = { missing: applicantChecklist(application) };
     } else if (tool.name === "irb_submit_application")
-      result = await auth.caller.application.submit({ id: applicationId! });
+      result = await auth.caller.application.submit({
+        id: applicationId!,
+        allowAiScreening: "allowAiScreening" in args.data && args.data.allowAiScreening === true,
+      });
     else if (tool.name === "irb_chat_send")
       result = await auth.caller.chatApplication.sendMessage(
         chatArguments.parse(args.data)

@@ -1,4 +1,5 @@
-import { AppointmentSearch, SeniorQueues, levelLabel } from "@/components/Governance";
+import { isInstitutionTicket } from "@shared/institutions";
+import { AppointmentForm, AppointmentSearch, SeniorQueues, levelLabel, type AppointmentTarget } from "@/components/Governance";
 import { OperationsOverview, OwnerOversight, PageNavigation, ReadError } from "@/components/OwnerOversight";
 import { StaffMfaNotice } from "@/components/StaffMfaNotice";
 import { csvCell } from "@/lib/files";
@@ -22,24 +23,27 @@ import { NotificationCenter } from "@/components/NotificationCenter";
 import { LanguageToggle } from "@/components/LanguageToggle";
 import {
   Shield, ArrowLeft, Users, FileText, BarChart3, CheckCircle, XCircle,
-  Clock, UserPlus, Trash2, Eye, Loader2, Award, Activity,
+  Clock, UserPlus, Eye, Loader2, Award, Activity,
   AlertTriangle, History, Download, ArrowRight,
   Ban, EyeOff, RotateCcw, RefreshCw, Filter, MessageSquare, LogOut
 } from "lucide-react";
 import { Logo } from "@/components/design/Logo";
 import { AiSwarmConsole } from "@/components/AiSwarmConsole";
+import { canEditApplication } from "@shared/applicationWorkflow";
 import { STATUS_LABELS, STATUS_COLORS } from "@shared/types";
 import type { ApplicationStatus } from "@shared/types";
 import { Bot } from "lucide-react";
 
 export default function AdminDashboard() {
-  const { user, isAuthenticated, logout } = useAuth();
+  const { user, isAuthenticated, logout, loading } = useAuth();
   const [, setLocation] = useLocation();
   const { t, lang } = useT();
   const isAr = lang === "ar";
   const needsMfa = Boolean(user?.staffMfaRequired && user.authLevel !== "aal2");
   const isOwner = user?.isOwner === true;
   const [section, setSection] = useState("overview");
+  const [initialFilter, setInitialFilter] = useState("all");
+  if (loading) return <div className="grid min-h-screen place-items-center" role="status"><Loader2 className="size-6 animate-spin"/></div>;
 
   if (!isAuthenticated || user?.role !== "admin") {
     return (
@@ -102,7 +106,7 @@ export default function AdminDashboard() {
       <div className="container py-8">
         <h1 className="text-2xl font-bold mb-6">{isAr ? "لوحة الإدارة" : "Administration Panel"}</h1>
 
-        <Tabs value={section} onValueChange={setSection} dir={isAr ? "rtl" : "ltr"} className="gap-5">
+        <Tabs value={section} onValueChange={tab => { setInitialFilter("all"); setSection(tab); }} dir={isAr ? "rtl" : "ltr"} className="gap-5">
           <TabsList className="h-auto w-full flex-wrap gap-1 p-1 [&>button]:h-10">
             <TabsTrigger value="overview"><BarChart3 className="h-4 w-4 me-1" /> {isAr ? "نظرة عامة" : "Overview"}</TabsTrigger>
             <TabsTrigger value="applications"><FileText className="h-4 w-4 me-1" /> {isAr ? "الطلبات" : "Applications"}</TabsTrigger>
@@ -115,8 +119,8 @@ export default function AdminDashboard() {
             )}
           </TabsList>
 
-          <TabsContent value="overview"><OperationsOverview open={setSection} /></TabsContent>
-          <TabsContent value="applications"><ApplicationsTab /></TabsContent>
+          <TabsContent value="overview"><OperationsOverview open={setSection} filter={status => {setInitialFilter(status);setSection("applications");}} /></TabsContent>
+          <TabsContent value="applications"><ApplicationsTab initialFilter={initialFilter} /></TabsContent>
           <TabsContent value="committee"><CommitteeTab /></TabsContent>
           <TabsContent value="tickets"><SupportTicketsTab /></TabsContent>
           {isOwner && <TabsContent value="oversight"><OwnerOversight safety={<SafetyTab />} /></TabsContent>}
@@ -311,8 +315,12 @@ function SafetyTab() {
   );
 }
 
-function ApplicationsTab() {
-  const { data: apps, isLoading, refetch } = trpc.admin.allApplications.useQuery();
+function hasUnverifiedDecision(app: {status:string, recordedDecision?:string | null}) {
+  return ["approved","rejected","permanently_rejected","retracted"].includes(app.status) && !app.recordedDecision;
+}
+
+function ApplicationsTab({initialFilter}: {initialFilter:string}) {
+  const { data: apps, isLoading, isError, refetch } = trpc.admin.allApplications.useQuery();
   const { data: members } = trpc.admin.allCommitteeMembers.useQuery();
 
   const [assignMemberId, setAssignMemberId] = useState("");
@@ -347,11 +355,25 @@ function ApplicationsTab() {
     onError: (e) => toast.error(e.message),
   });
 
-  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState(initialFilter);
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(25);
   const [retractReason, setRetractReason] = useState("");
   const [hideReason, setHideReason] = useState("");
 
-  const filteredApps = apps?.filter((a: any) => statusFilter === "all" || a.status === statusFilter) || [];
+  const filteredApps = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return (apps ?? []).filter(a => {
+      if (term && ![a.id, a.irbNumber, a.researchTitle, a.applicantName, a.applicantEmail].some(x => String(x ?? "").toLowerCase().includes(term))) return false;
+      if (statusFilter === "preparing") return !a.submittedAt && canEditApplication(a) && a.status !== "resubmission_required";
+      if (statusFilter === "revisions") return a.status === "resubmission_required" || Boolean(a.submittedAt && canEditApplication(a));
+      if (statusFilter === "waiting") return a.awaitingDecision;
+      if (statusFilter === "unverified") return hasUnverifiedDecision(a);
+      if (statusFilter.startsWith("valid_")) return a.recordedDecision === statusFilter.slice(6);
+      return statusFilter === "all" || a.status === statusFilter;
+    });
+  }, [apps, statusFilter, query]);
+  if (isError) return <ReadError retry={refetch} />;
 
   if (isLoading) return <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
 
@@ -360,13 +382,20 @@ function ApplicationsTab() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <h2 className="text-lg font-semibold">{isAr ? `جميع الطلبات (${filteredApps.length})` : `All Applications (${filteredApps.length})`}</h2>
         <div className="flex items-center gap-2">
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <Select value={statusFilter} onValueChange={value=>{setLimit(25);setStatusFilter(value);}}>
             <SelectTrigger className="w-[180px] h-8 text-xs">
               <Filter className="h-3 w-3 me-1" />
               <SelectValue placeholder={isAr ? "تصفية" : "Filter"} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{isAr ? "الكل" : "All"}</SelectItem>
+              <SelectItem value="preparing">{isAr?"المسودات قيد الإعداد":"All drafts in progress"}</SelectItem>
+              <SelectItem value="revisions">{isAr?"معادة للتعديل":"Returned for revision"}</SelectItem>
+              <SelectItem value="waiting">{isAr?"بانتظار القرار":"Awaiting decision"}</SelectItem>
+              <SelectItem value="valid_approved">{isAr?"الموافقات الموثقة":"Signed approvals"}</SelectItem>
+              <SelectItem value="valid_rejected">{isAr?"الرفض الموثق":"Signed rejections"}</SelectItem>
+              <SelectItem value="valid_retracted">{isAr?"السحب الموثق":"Signed retractions"}</SelectItem>
+              <SelectItem value="unverified">{isAr?"توثيق غير مكتمل":"Missing decision evidence"}</SelectItem>
               <SelectItem value="draft">{isAr ? "مسودة" : "Draft"}</SelectItem>
               <SelectItem value="under_review">{isAr ? "قيد المراجعة" : "Under Review"}</SelectItem>
               <SelectItem value="pending_admin">{isAr ? "بانتظار الإدارة" : "Pending Admin"}</SelectItem>
@@ -382,10 +411,13 @@ function ApplicationsTab() {
         </div>
       </div>
 
-      {filteredApps.map((app: any) => (
+      <Input aria-label={isAr?"البحث في الطلبات":"Search applications"} value={query}
+        onChange={e=>{setLimit(25);setQuery(e.target.value);}} placeholder={isAr?"ابحث بالرقم، العنوان، الاسم أو البريد":"Search by number, title, name or email"} />
+      {!filteredApps.length && <p role="status">{isAr?"لا توجد نتائج مطابقة.":"No matching applications."}</p>}
+      {filteredApps.slice(0,limit).map((app: any) => (
         <Card key={app.id} className={`hover:shadow-sm transition-shadow ${(app.proceedDespiteStage1 || app.proceedDespiteStage2) ? 'border-red-300 dark:border-red-800 bg-red-50/30 dark:bg-red-950/10' : ''}`}>
           <CardContent className="py-4">
-            <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 mb-1 flex-wrap">
                   {(app.proceedDespiteStage1 || app.proceedDespiteStage2) && (
@@ -397,9 +429,16 @@ function ApplicationsTab() {
                   {app.irbNumber && <Badge variant="outline" className="font-mono text-xs">{app.irbNumber}</Badge>}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
-                  <Badge className={`text-xs ${STATUS_COLORS[app.status as ApplicationStatus] || ""}`}>
-                    {STATUS_LABELS[app.status as ApplicationStatus] || app.status}
-                  </Badge>
+                  {hasUnverifiedDecision(app) ? (
+                    <Badge variant="destructive" className="text-xs">
+                      <AlertTriangle className="h-3 w-3 me-1" />
+                      {isAr ? "قرار غير موثق • راجع مستندات القرار" : "Unverified decision • Check supporting records"}
+                    </Badge>
+                  ) : (
+                    <Badge className={`text-xs ${STATUS_COLORS[app.status as ApplicationStatus] || ""}`}>
+                      {STATUS_LABELS[app.status as ApplicationStatus] || app.status}
+                    </Badge>
+                  )}
                   <span>{app.applicantName} ({app.applicantEmail})</span>
                   <span>•</span>
                   <span>{new Date(app.createdAt).toLocaleDateString(isAr ? "ar-SA" : "en-US")}</span>
@@ -426,10 +465,10 @@ function ApplicationsTab() {
                   <Eye className="h-3 w-3" />
                 </Button>
 
-                {["under_review","pending_admin"].includes(app.status) && (
+                {app.awaitingDecision && ["under_review","pending_admin"].includes(app.status) && (
                   <Button size="sm" variant="outline" onClick={()=>setLocation(`/application/${app.id}`)}>{isAr?"مراجعة القرار":"Review decision"}</Button>
                 )}
-                {(app.status === "under_review" || app.status === "pending_admin") && members && (
+                {app.awaitingDecision && (app.status === "under_review" || app.status === "pending_admin") && members && (
                   <Dialog onOpenChange={()=>setAssignMemberId("")}>
                     <DialogTrigger asChild>
                       <Button size="sm" variant="outline"><UserPlus className="h-3 w-3 me-1" /> {isAr ? "تعيين" : "Assign"}</Button>
@@ -460,7 +499,7 @@ function ApplicationsTab() {
                 )}
 
                 {/* Retract: only approved apps */}
-                {app.status === "approved" && (
+                {app.recordedDecision === "approved" && (
                   <Dialog onOpenChange={()=>setRetractReason("")}>
                     <DialogTrigger asChild>
                       <Button size="sm" variant="outline" className="text-red-600 border-red-200 hover:bg-red-50">
@@ -542,41 +581,48 @@ function ApplicationsTab() {
       {(!apps || apps.length === 0) && (
         <Card><CardContent className="py-12 text-center text-muted-foreground">{isAr ? "لا توجد طلبات بعد." : "No applications yet."}</CardContent></Card>
       )}
+      {filteredApps.length>limit && <Button variant="outline" onClick={()=>setLimit(v=>v+25)}>{isAr?"عرض المزيد":"Load more"}</Button>}
     </div>
   );
 }
 
+function RoleDialog({ person, close }: {person:AppointmentTarget | null; close:()=>void}) {
+  const isAr = useT().lang === "ar";
+  return <Dialog open={!!person} onOpenChange={open => {if (!open) close()}}>
+    {person && <DialogContent dir={isAr?"rtl":"ltr"} className="max-h-[90dvh] overflow-y-auto">
+      <DialogHeader><DialogTitle>{isAr?"تغيير الدور":"Change role"}</DialogTitle></DialogHeader>
+      <AppointmentForm key={person.id} person={person} admin done={close}/>
+    </DialogContent>}
+  </Dialog>;
+}
+
 function CommitteeTab() {
-  const { data: members, isLoading, refetch } = trpc.admin.allCommitteeMembers.useQuery();
+  const { data: members, isLoading, isError, refetch } = trpc.admin.allCommitteeMembers.useQuery();
+  const [target, setTarget] = useState<AppointmentTarget | null>(null);
   const { lang } = useT();
   const isAr = lang === "ar";
-  const removeMember = trpc.admin.removeCommitteeMember.useMutation({
-    onSuccess: () => {
-      toast.success(isAr ? "تم إلغاء تنشيط العضو." : "Member deactivated.");
-      refetch();
-    },
-    onError: (e) => toast.error(e.message),
-  });
+  const active = members?.filter(m => m.isActive) ?? [];
 
   return (
     <div className="space-y-6">
+      <RoleDialog person={target} close={()=>setTarget(null)} />
       <AppointmentSearch admin />
       <SeniorQueues appealsOnly />
       <Card>
         <CardHeader>
-          <CardTitle className="text-lg">{isAr ? `أعضاء اللجنة (${members?.length || 0})` : `Committee Members (${members?.length || 0})`}</CardTitle>
+          <CardTitle className="text-lg">{isAr ? `أعضاء اللجنة (${active.length})` : `Committee Members (${active.length})`}</CardTitle>
         </CardHeader>
         <CardContent>
-          {members?.length === 0 ? (
+          {isError ? <ReadError retry={()=>void refetch()} /> : isLoading ? <Loader2 className="animate-spin" /> : active.length === 0 ? (
             <p className="text-center text-muted-foreground py-8">{isAr ? "لا يوجد أعضاء لجنة بعد." : "No committee members yet."}</p>
           ) : (
             <div className="space-y-3">
-              {members?.map((m: any) => (
-                <div key={m.id} className={`flex items-center justify-between p-4 rounded-lg border ${m.isActive ? "" : "opacity-50"}`}>
+              {active.map(m => (
+                <div key={m.id} className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-lg border break-words">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium">{m.title ? `${m.title} ` : ""}{m.userName || "Unknown"}</span>
-                      {m.isSenior && <Badge>{levelLabel("senior",isAr)}</Badge>}
+                      {m.isQualified && <Badge>{levelLabel(m.isSenior ? "senior" : "committee",isAr)}</Badge>}
                       {(!m.isQualified) && <Badge variant="outline" className="text-xs">{isAr ? "يحتاج تعييناً موثقاً" : "Appointment required"}</Badge>}
                     </div>
                     <div className="text-xs text-muted-foreground mt-1 flex items-center gap-3 flex-wrap">
@@ -584,26 +630,23 @@ function CommitteeTab() {
                       {m.institution && <span>{m.institution}</span>}
                       <span>{m.userEmail}</span>
                     </div>
-                    <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-4 mt-2 text-xs text-muted-foreground">
                       <span>{isAr ? "معين:" : "Assigned:"} <strong>{m.totalAssignments}</strong></span>
                       <span>{isAr ? "استجاب:" : "Responded:"} <strong>{m.totalResponses}</strong></span>
                       <span>{isAr ? "وافق:" : "Approved:"} <strong className="text-emerald-600">{m.totalApprovals}</strong></span>
                       <span>{isAr ? "رفض:" : "Rejected:"} <strong className="text-red-600">{m.totalRejections}</strong></span>
-                      {m.averageResponseTimeMs > 0 && (
-                        <span>{isAr ? "متوسط الاستجابة:" : "Avg Response:"} <strong>{Math.round(m.averageResponseTimeMs / 3600000)}h</strong></span>
+                      {(m.averageResponseTimeMs ?? 0) > 0 && (
+                        <span>{isAr ? "متوسط الاستجابة:" : "Avg Response:"} <strong>{Math.round((m.averageResponseTimeMs ?? 0) / 3600000)}h</strong></span>
                       )}
                     </div>
                   </div>
-                  {m.isActive && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="text-destructive hover:text-destructive"
-                      aria-label={isAr?"إلغاء التعيين":"Deactivate appointment"}
-                      onClick={() => {if(window.confirm(isAr?"إلغاء تعيين هذا العضو؟":"Deactivate this appointment?"))removeMember.mutate({ id: m.id })}}
-                      disabled={removeMember.isPending}
-                    >
-                      <Trash2 className="h-4 w-4" />
+                  {m.userRole === "user" && (
+                    <Button size="sm" variant="outline"
+                      onClick={() => setTarget({
+                        id: m.userId, name: m.userName, email: m.userEmail, role: m.userRole,
+                        seat: m.id, isSenior: m.isSenior, isQualified: m.isQualified,
+                      })}>
+                      {isAr ? "تغيير الدور" : "Change role"}
                     </Button>
                   )}
                 </div>
@@ -617,7 +660,8 @@ function CommitteeTab() {
 }
 
 function UsersTab() {
-  const { data: allUsers, isLoading, refetch } = trpc.admin.allUsers.useQuery();
+  const { data: allUsers, isLoading, isError, refetch } = trpc.admin.allUsers.useQuery();
+  const [target, setTarget] = useState<AppointmentTarget | null>(null);
   const [search, setSearch] = useState("");
   const { lang } = useT();
   const isAr = lang === "ar";
@@ -625,7 +669,7 @@ function UsersTab() {
   // Export the current user list to a real .xlsx (SpreadsheetML) the user can
   // open in Excel. Reflects any active search filter.
   const exportUsersExcel = () => {
-    const rows = filteredUsers as any[];
+    const rows = filteredUsers;
     const headers = ["ID", "Name", "Email", "Role", "Login Method", "Joined", "Last Login"];
     const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const cell = (v: unknown) => `<Cell><Data ss:Type="String">${esc(v)}</Data></Cell>`;
@@ -654,30 +698,32 @@ function UsersTab() {
   const filteredUsers = useMemo(() => {
     if (!allUsers) return [];
     if (!search.trim()) return allUsers;
-    const q = search.toLowerCase();
-    return allUsers.filter((u: any) =>
+    const q = search.trim().toLowerCase();
+    return allUsers.filter(u =>
       (u.name?.toLowerCase().includes(q)) ||
       (u.email?.toLowerCase().includes(q)) ||
       (u.level?.toLowerCase().includes(q) || String(u.memberNumber).startsWith(q))
     );
   }, [allUsers, search]);
 
+  if (isError) return <ReadError retry={()=>void refetch()} />;
   if (isLoading) return <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
 
   return (
     <Card>
+      <RoleDialog person={target} close={()=>setTarget(null)} />
       <CardHeader>
         <div className="flex items-center justify-between flex-wrap gap-4">
           <div>
             <CardTitle className="text-lg">{isAr ? "إدارة المستخدمين" : "User Management"}</CardTitle>
             <CardDescription>{isAr ? `${allUsers?.length || 0} مستخدم مسجل` : `${allUsers?.length || 0} registered users`}</CardDescription>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Input
               placeholder={isAr ? "بحث بالاسم أو البريد..." : "Search by name or email..."}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-64"
+              className="w-full sm:w-64"
             />
             <Button variant="outline" size="sm" onClick={exportUsersExcel} disabled={!filteredUsers.length}>
               <Download className="h-4 w-4 me-1" />
@@ -698,13 +744,14 @@ function UsersTab() {
                 <th className="text-start p-3 font-medium">{isAr ? "الاسم" : "Name"}</th>
                 <th className="text-start p-3 font-medium">{isAr ? "البريد الإلكتروني" : "Email"}</th>
                 <th className="text-start p-3 font-medium">{isAr ? "الدور" : "Role"}</th>
+                <th className="text-start p-3 font-medium">{isAr ? "إدارة الصلاحيات" : "Manage access"}</th>
                 <th className="text-start p-3 font-medium">{isAr ? "تاريخ التسجيل" : "Joined"}</th>
                 <th className="text-start p-3 font-medium">{isAr ? "آخر دخول" : "Last Login"}</th>
 
               </tr>
             </thead>
             <tbody>
-              {filteredUsers.map((u: any) => (
+              {filteredUsers.map(u => (
                 <tr key={u.id} className="border-t hover:bg-muted/20 transition-colors">
                   <td className="p-3 font-mono text-xs">{u.memberNumber ?? "—"}</td>
                   <td className="p-3">
@@ -723,6 +770,15 @@ function UsersTab() {
                     >
                       {u.isOwner ? (isAr ? "المالك" : "Owner") : levelLabel(u.level,isAr)}
                     </Badge>
+                  </td>
+                  <td className="p-3">
+                    {u.isOwner || u.role !== "user" ? (
+                      <span className="text-xs text-muted-foreground">{isAr ? "حساب محمي" : "Protected account"}</span>
+                    ) : (
+                      <Button variant="outline" size="sm" onClick={() => setTarget(u)}>
+                        {isAr ? "تغيير الدور" : "Change role"}
+                      </Button>
+                    )}
                   </td>
                   <td className="p-3 text-xs text-muted-foreground">{new Date(u.createdAt).toLocaleDateString(isAr ? "ar-SA" : "en-US")}</td>
                   <td className="p-3 text-xs text-muted-foreground">{new Date(u.lastSignedIn).toLocaleString(isAr ? "ar-SA" : "en-US")}</td>
@@ -744,7 +800,8 @@ function UsersTab() {
 function SupportTicketsTab() {
   const { t, lang } = useT();
   const isAr = lang === "ar";
-  const { data: tickets, isLoading, refetch } = trpc.admin.supportTickets.useQuery();
+  const [institutionsOnly, setInstitutionsOnly] = useState(false);
+  const { data: tickets, isLoading, isError, refetch } = trpc.admin.supportTickets.useQuery();
   const updateStatus = trpc.support.updateStatus.useMutation({
     onSuccess: () => { toast.success(isAr ? "تم تحديث التذكرة" : "Ticket updated"); refetch(); },
     onError: (e) => toast.error(e.message),
@@ -761,7 +818,9 @@ function SupportTicketsTab() {
     return <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
   }
 
-  const list = tickets ?? [];
+  if (isError) return <Button onClick={() => refetch()}>{isAr ? "تعذّر التحميل. أعد المحاولة" : "Could not load requests. Retry"}</Button>;
+  const institutions = (tickets ?? []).filter(isInstitutionTicket);
+  const list = institutionsOnly ? institutions : tickets ?? [];
 
   return (
     <Card>
@@ -770,21 +829,31 @@ function SupportTicketsTab() {
           <MessageSquare className="h-5 w-5" /> {t("admin.tickets")}
         </CardTitle>
         <CardDescription>
-          {isAr ? "تذاكر الدعم المقدمة من المستخدمين عبر صفحة الدعم." : "Support tickets submitted via the Support page."}
+          {isAr ? "تحقّق من صفة ممثل الجهة قبل المتابعة. تغيير حالة التذكرة لا ينشئ شراكة." : "Verify each representative independently. Changing a ticket status grants no partnership or access."}
         </CardDescription>
       </CardHeader>
       <CardContent>
+        <label className="inline-flex items-center gap-2 mb-5 text-sm font-medium">
+          <input type="checkbox" checked={institutionsOnly} onChange={e => setInstitutionsOnly(e.target.checked)} />
+          {isAr ? "طلبات المشاركة المؤسسية فقط" : "Institutional requests only"} ({institutions.length})
+        </label>
         {list.length === 0 ? (
           <p className="text-center text-muted-foreground py-8">{isAr ? "لا توجد تذاكر بعد." : "No support tickets yet."}</p>
         ) : (
           <div className="space-y-4">
-            {list.map((ticket: any) => (
+            {list.map((ticket) => (
               <div key={ticket.id} className="border rounded-lg p-4 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <div className="font-semibold">{ticket.subject}</div>
+                    {isInstitutionTicket(ticket) && <Badge variant="outline">DIRB-{ticket.id} · {isAr ? "طلب مشاركة" : "Participation request"}</Badge>}
+                    <div dir="auto" className="font-semibold break-all">{ticket.subject}</div>
                     <div className="text-sm text-muted-foreground">
-                      {ticket.name} · {ticket.email} · {ticket.category}
+                      <bdi>{ticket.name}</bdi> · <bdi className="break-all">{ticket.email}</bdi> · {ticket.category}
+                      {isInstitutionTicket(ticket) && (
+                        <a href={`mailto:${encodeURIComponent(ticket.email).replace("%40", "@")}?subject=Digital%20IRB%20DIRB-${ticket.id}`} className="ms-2 underline">
+                          {isAr ? "فتح مسودة رد" : "Draft a reply"}
+                        </a>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">

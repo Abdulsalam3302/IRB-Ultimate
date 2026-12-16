@@ -32,6 +32,10 @@
       "destination": "/disclaimer/index.html"
     },
     {
+      "source": "/institutions",
+      "destination": "/institutions/index.html"
+    },
+    {
       "source": "/support",
       "destination": "/support/index.html"
     },

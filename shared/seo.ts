@@ -13,10 +13,11 @@ export type PublicPageMetadata = {
 
 /** Public information only. Never add application, identity, or certificate-number routes. */
 export const PUBLIC_PAGES: PublicPageMetadata[] = [
-  { path: "/", titleEn: "Online IRB Applications & Research Ethics Review in Saudi Arabia", titleAr: "منصة طلبات ومراجعة أخلاقيات البحث (IRB) في السعودية", descriptionEn: "Prepare an IRB application in Arabic or English, organize your protocol, and track review. An authorized ethics committee makes the decision.", descriptionAr: "جهّز طلب مراجعة أخلاقيات البحث بالعربية أو الإنجليزية ونظّم مستنداتك وتابع المراجعة. تصدر اللجنة المخولة القرار الأخلاقي." },
+  { path: "/", titleEn: "Prepare an IRB Application in Saudi Arabia", titleAr: "إعداد طلب مراجعة أخلاقيات البحث في السعودية", descriptionEn: "Draft a research ethics application in Arabic or English. Organize your protocol and check for missing information before requesting formal review.", descriptionAr: "أعدّ مسودة طلب أخلاقيات البحث بالعربية أو الإنجليزية. نظّم بروتوكولك وتحقّق من المعلومات الناقصة قبل طلب المراجعة الرسمية." },
   { path: "/resources", titleEn: "IRB Guides, Checklists and Templates for Saudi Researchers", titleAr: "أدلة وقوائم تحقق ونماذج أخلاقيات البحث للباحثين في السعودية", descriptionEn: "Step-by-step IRB guides, an application checklist, review categories, consent and data protection guidance, and draft templates for research in Saudi Arabia.", descriptionAr: "أدلة خطوة بخطوة لطلبات أخلاقيات البحث، وقائمة تحقق، وفئات المراجعة، وإرشادات الموافقة وحماية البيانات، ونماذج أولية للبحث في السعودية." },
   { path: "/policy", titleEn: "Platform use and research review policy", titleAr: "سياسة استخدام المنصة ومراجعة البحوث", descriptionEn: "Understand the platform's scope, researcher responsibilities, AI assistance, human decision authority, and data protection requirements.", descriptionAr: "تعرّف على نطاق المنصة ومسؤوليات الباحث ودور الذكاء الاصطناعي وصلاحية القرار البشري ومتطلبات حماية البيانات." },
   { path: "/disclaimer", titleEn: "About IRB Saudi Arabia and service scope", titleAr: "عن منصة IRB السعودية ونطاق الخدمة", descriptionEn: "Learn about the independent digital research ethics workflow platform, its founder, service limitations, and planned international expansion.", descriptionAr: "تعرّف على المنصة المستقلة لإدارة إجراءات أخلاقيات البحث ومؤسسها وحدود الخدمة وخطط التوسع الدولي." },
+  { path: "/institutions", titleEn: "Digital IRB for Institutions in Saudi Arabia", titleAr: "مبادرة Digital IRB للمؤسسات في السعودية", descriptionEn: "Universities, hospitals and research centers can apply to discuss a digital research ethics pilot, training or collaboration. Participation requires a separate agreement.", descriptionAr: "يمكن للجامعات والمستشفيات ومراكز الأبحاث تقديم طلب لبحث تجربة رقمنة إجراءات أخلاقيات البحث أو التدريب أو التعاون. تتطلب المشاركة اتفاقاً منفصلاً." },
   { path: "/support", titleEn: "Researcher support", titleAr: "دعم الباحثين", descriptionEn: "Get help with research ethics applications, account access, document preparation, and platform issues.", descriptionAr: "احصل على المساعدة في طلبات أخلاقيات البحث والدخول إلى الحساب وإعداد المستندات ومشكلات المنصة." },
   { path: "/verify", titleEn: "Verify a platform IRB record", titleAr: "التحقق من سجل IRB في المنصة", descriptionEn: "Look up an IRB record by its reference number and check its current status. Online verification does not establish acceptance in another institution or country.", descriptionAr: "ابحث عن سجل IRB برقمه المرجعي وتحقق من حالته الحالية. التحقق الإلكتروني لا يثبت قبول السجل لدى مؤسسة أخرى أو في دولة أخرى." },
   ...GUIDELINE_METADATA.map(doc => ({ path: `/resources/guideline/${doc.slug}`, titleEn: doc.titleEn, titleAr: doc.titleAr, descriptionEn: doc.descEn, descriptionAr: doc.descAr })),
@@ -38,7 +39,7 @@ export function getPageMetadata(path: string, language: SiteLanguage = "en") {
 
 export const SITE_NAME = "IRB Saudi Arabia";
 /** Update when public page or guide content changes (drives sitemap lastmod and schema dateModified). */
-export const PUBLIC_CONTENT_UPDATED = "2026-09-28";
+export const PUBLIC_CONTENT_UPDATED = "2026-12-16";
 export const SITE_NAME_AR = "منصة IRB السعودية";
 
 /** Only a configured HTTPS origin can become a canonical or sitemap hostname. */

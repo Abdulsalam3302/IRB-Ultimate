@@ -1,3 +1,6 @@
+import { institutionPrefix } from "../shared/institutions";
+import { institutionApplication, prepareInstitutionTicket } from "./services/institution";
+import { clientIpKey } from "./_core/security";
 import { governanceRouter, seniorProcedure, appointmentInput, appoint, permitRevision, qualified, canReviewAppeal, assignedReviews } from "./services/governance";
 import { canEditApplication, type ApplicationEditState } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
@@ -14,7 +17,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import * as db from "./db";
 import { runStage1AiReview, runStage2AiReview, aiAutoCompleteFields, aiResolveField, aiFixAllComments, calculateSampleSize, aiEnhanceStage1Fields } from "./aiReview";
-import { runSwarmPanel, SWARM_LLM_CALLS_PER_RUN } from "./aiSwarmReview";
+import { startOwnerSwarmAudit } from "./services/ownerSwarmAudit";
 import { generateAndStoreCertificatePdf, hasDecisionProvenance } from "./certificateV2";
 import { generateRetractionCertificatePdf } from "./retractionCertificate";
 import { notifyOwner } from "./_core/notification";
@@ -23,6 +26,7 @@ import { mailAdminRouter } from "./email/adminRouter";
 import { chatApplicationTurn } from "./services/chatApplication.service";
 import { applicantScreeningView, getSubmissionScreeningStatus, wakeSubmissionScreeningWorker } from "./services/submissionScreening";
 import { reassignExpiredReviews } from "./services/reviewSla";
+import { preparationStatus, registerPreparation } from "./services/preparation";
 import { getSubmissionReadiness } from "./services/submissionReadiness";
 import { IRB_REQUIREMENTS } from "./services/irb.validation";
 import { assertStorageBinding, storagePut } from "./storage";
@@ -37,6 +41,7 @@ import { classifyUa, resolveCoarseGeo } from "./_core/analyticsGeo";
 import { analyticsPath } from "@shared/publicPaths";
 import { auditPage, exportReport, intakeMetrics, operationsQueue, performanceReport } from "./services/oversight";
 import { CERT_DOWNLOAD_TTL_SEC } from "@shared/const";
+import { IRB_NUMBER_PATTERN, publicCertificatePath } from "@shared/verification";
 
 
 // ─── Shared access helpers ──────────────────────────────────────────────────
@@ -249,9 +254,10 @@ const applicationRouter = router({
       const applicant = await db.getUserById(app.applicantId);
       const authors = await db.getAuthorsByApplication(input.id);
       const screening = await getSubmissionScreeningStatus(input.id);
-      // Automated screening is a confidential reviewer aid: the applicant sees progress, never findings or outcome.
+      // Only the owner can see cross-application AI findings. The owner's own
+      // application always has the same progress-only view as any applicant.
       return { ...app, applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
-        screening: app.applicantId === ctx.user.id ? applicantScreeningView(screening) : screening };
+        screening: app.applicantId !== ctx.user.id && isPlatformOwner(ctx.user) ? screening : applicantScreeningView(screening) };
     }),
 
   myApplications: protectedProcedure.query(async ({ ctx }) => {
@@ -729,14 +735,22 @@ const applicationRouter = router({
       const app = await db.getApplicationById(input.id);
       if (!app) throw new TRPCError({ code: "NOT_FOUND" });
       if (app.applicantId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
-      return getSubmissionReadiness(app);
+      return { ...getSubmissionReadiness(app), preparation: await preparationStatus(app) };
     }),
+
+  registerPreparation: protectedProcedure
+    .input(z.object({
+      id: z.number().int().positive(),
+      revision: z.string().regex(/^[a-f0-9]{64}$/),
+      acknowledge: z.literal(true),
+    }).strict())
+    .mutation(({ ctx, input }) => registerPreparation(ctx.user.id, input)),
 
   // Atomically acknowledge once; the durable worker performs screening and email.
   submit: protectedProcedure
-    .input(z.object({ id: z.number().int().positive() }))
+    .input(z.object({ id: z.number().int().positive(), allowAiScreening: z.boolean().optional() }).strict())
     .mutation(async ({ ctx, input }) => {
-      const result = await db.submitApplicationForReview(input.id, ctx.user.id);
+      const result = await db.submitApplicationForReview(input.id, ctx.user.id, input.allowAiScreening);
       // Screening starts now; the durable job still guarantees completion after a restart.
       if (!result.alreadySubmitted) wakeSubmissionScreeningWorker();
       return { success: true, assignedMembers: result.selected.length, accelerated: null,
@@ -1050,18 +1064,18 @@ const authorsRouter = router({
 
 // ─── Verification Router (Public) ──────────────────────────────────────────
 
+const verificationInput = z.string().trim().regex(IRB_NUMBER_PATTERN).toUpperCase();
 const verifyRouter = router({
   verifyIrb: publicProcedure
-    .input(z.object({ irbNumber: z.string().min(6).max(64) }))
+    .input(z.object({ irbNumber: verificationInput }))
     .query(async ({ input }) => {
       // SA-11: public verification returns only the minimum needed to confirm
       // authenticity. Department, funding source, AI scores, applicant name,
       // author list, and full duration are PII / business-sensitive and are
       // NOT for unauthenticated callers — they're available to the applicant,
       // admin, and assigned reviewers via authenticated endpoints.
-      // Long-lived signed certificate URLs are NEVER returned here — use
-      // verify.certificateDownload for a short-lived URL on demand.
-      const app = await db.getApplicationByIrbNumber(input.irbNumber.trim().toUpperCase());
+      // Do not expose signed storage URLs. Public downloads check current status again.
+      const app = await db.getApplicationByIrbNumber(input.irbNumber);
       if (!app) return { found: false as const };
       if (!hasDecisionProvenance(app)) return { found: false as const };
 
@@ -1097,14 +1111,14 @@ const verifyRouter = router({
       };
     }),
 
-  /** Mint a short-lived download URL for a publicly verified certificate. */
+  /** Resolve the current public decision without disclosing a private artifact. */
   certificateDownload: publicProcedure
     .input(z.object({
-      irbNumber: z.string().min(6).max(64),
+      irbNumber: verificationInput,
       kind: z.enum(["certificate", "retraction"]).default("certificate"),
     }))
     .mutation(async ({ input }) => {
-      const app = await db.getApplicationByIrbNumber(input.irbNumber.trim().toUpperCase());
+      const app = await db.getApplicationByIrbNumber(input.irbNumber);
       if (!app || !hasDecisionProvenance(app)) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Certificate not found" });
       }
@@ -1115,7 +1129,7 @@ const verifyRouter = router({
       if (!available || !app.irbNumber) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Certificate not available" });
       }
-      return { url: `/api/export/public-certificate/${encodeURIComponent(app.irbNumber)}`, expiresInSec: CERT_DOWNLOAD_TTL_SEC };
+      return { url: publicCertificatePath(app.irbNumber), expiresInSec: CERT_DOWNLOAD_TTL_SEC };
     }),
 });
 
@@ -1123,14 +1137,17 @@ const verifyRouter = router({
 
 const supportRouter = router({
   create: publicProcedure
-    .input(z.object({
+    .input(z.union([institutionApplication, z.object({
       name: z.string().trim().min(1).max(200),
       email: z.string().email().max(320),
-      subject: z.string().trim().min(1).max(200),
+      subject: z.string().trim().min(1).max(200).refine(value => !value.toLowerCase().startsWith(institutionPrefix.toLowerCase())),
       category: z.enum(["issue", "suggestion", "question", "other"]),
       message: z.string().trim().min(1).max(5000),
-    }))
-    .mutation(async ({ ctx, input }) => {
+    })]))
+    .mutation(async ({ ctx, input: request }) => {
+      const input = request.category === "institution"
+        ? await prepareInstitutionTicket(request, clientIpKey(ctx.req))
+        : request;
       const id = await db.createSupportTicket({
         name: input.name,
         email: input.email,
@@ -1141,14 +1158,19 @@ const supportRouter = router({
       });
 
       try {
-        // SA-29: the full message stays in the DB ticket; the notification
-        // carries only a short preview so a hostile payload can't abuse the
-        // notification channel. Control chars are stripped downstream too.
-        const preview = input.message.replace(/\s+/g, " ").slice(0, 300);
-        await notifyOwner({
-          title: `New Support Ticket: ${input.subject.slice(0, 120)}`,
-          content: `From: ${input.name} (${input.email})\nCategory: ${input.category}\n\nPreview: ${preview}${input.message.length > 300 ? "…" : ""}\n\nOpen the admin panel → Support to read and respond.`,
-        });
+        // Contact details and the application stay in the staff queue.
+        if (request.category === "institution") {
+          await notifyOwner({ title: "Digital IRB participation request", content: "Open the admin support queue to review the request." });
+        } else {
+          // SA-29: the full message stays in the DB ticket; the notification
+          // carries only a short preview so a hostile payload can't abuse the
+          // notification channel. Control chars are stripped downstream too.
+          const preview = input.message.replace(/\s+/g, " ").slice(0, 300);
+          await notifyOwner({
+            title: `New Support Ticket: ${input.subject.slice(0, 120)}`,
+            content: `From: ${input.name} (${input.email})\nCategory: ${input.category}\n\nPreview: ${preview}${input.message.length > 300 ? "…" : ""}\n\nOpen the admin panel → Support to read and respond.`,
+          });
+        }
       } catch (e) { /* best-effort */ }
 
       return { id, success: true };
@@ -1360,9 +1382,9 @@ const adminRouter = router({
     .mutation(({ctx,input})=>appoint(ctx.user.id,input)),
 
   removeCommitteeMember: adminProcedure
-    .input(z.object({ id: z.number().int().positive() }))
+    .input(z.object({ id: z.number().int().positive(), expectedSenior: z.boolean().optional() }).strict())
     .mutation(async ({ ctx, input }) => {
-      await db.removeCommitteeMember(input.id,ctx.user.id);
+      await db.removeCommitteeMember(input.id,ctx.user.id,input.expectedSenior);
       return { success: true };
     }),
 
@@ -1390,7 +1412,7 @@ const adminRouter = router({
     return db.getUserCount();
   }),
 
-  operations: adminProcedure.query(() => operationsQueue()),
+  operations: adminProcedure.query(({ctx}) => operationsQueue(isPlatformOwner(ctx.user))),
 
   auditPage: ownerProcedure
     .input(z.object({
@@ -1746,9 +1768,9 @@ const aiSwarmRouter = router({
 
   byApplication: ownerProcedure
     .input(z.object({ applicationId: z.number().int().positive() }))
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
       const app = await db.getApplicationById(input.applicationId);
-      if (!app) throw new TRPCError({ code: "NOT_FOUND" });
+      if (!app || !app.submittedAt || app.applicantId === ctx.user.id) throw new TRPCError({ code: "NOT_FOUND" });
       const rows = await db.getAiSwarmReviewsByApplication(input.applicationId);
       // Watchdog: if the process restarted mid-deliberation, rows could be
       // stuck in "running" forever. Anything older than 15 minutes is dead.
@@ -1769,111 +1791,8 @@ const aiSwarmRouter = router({
     }),
 
   run: ownerProcedure
-    .input(z.object({ applicationId: z.number().int().positive() }))
-    .mutation(async ({ ctx, input }) => {
-      const app = await db.getApplicationById(input.applicationId);
-      if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-      // A swarm audit needs substance to audit — require at least a
-      // completed Stage 1 (gateway) data set.
-      if (["draft", "declaration_pending"].includes(app.status) || !app.researchTitle) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "The application must complete Stage 1 before a swarm audit can run.",
-        });
-      }
-      // One deliberation at a time per application — a second concurrent
-      // run would double-spend budget and confuse the report history.
-      const existing = await db.getAiSwarmReviewsByApplication(input.applicationId);
-      const RUNNING_FRESH_MS = 15 * 60_000;
-      if (existing.some(r => r.status === "running" && Date.now() - r.createdAt.getTime() < RUNNING_FRESH_MS)) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: "A swarm audit is already deliberating on this application. Wait for it to finish.",
-        });
-      }
-
-      // SA-03: a full dual-panel run costs SWARM_LLM_CALLS_PER_RUN LLM
-      // calls. Reserve them all up front against the owner's daily
-      // budget — no refund on failure (deliberate, same policy as
-      // aiProcedure) so retry pressure can't amplify spend.
-      for (let i = 0; i < SWARM_LLM_CALLS_PER_RUN; i++) {
-        const check = await reserveLlmCall(ctx.user.id);
-        if (!check.ok) {
-          throw new TRPCError({
-            code: "TOO_MANY_REQUESTS",
-            message: `A swarm audit needs ${SWARM_LLM_CALLS_PER_RUN} AI calls; your remaining daily budget is too low. Resets at ${check.resetAt}.`,
-          });
-        }
-      }
-
-      const runGroup = randomBytes(8).toString("hex");
-      const rowIds: number[] = [];
-      for (const panel of [1, 2]) {
-        rowIds.push(await db.createAiSwarmReview({
-          applicationId: input.applicationId,
-          requestedByUserId: ctx.user.id,
-          runGroup,
-          panel,
-          status: "running",
-        }));
-      }
-
-      const requesterId = ctx.user.id;
-      // Deliberation takes 1-2 minutes — far past the ~30s proxy timeout
-      // in front of the API. Respond immediately and finish in the
-      // background; the client polls byApplication for the "running" →
-      // "completed"/"failed" transition. Safe here because the API runs
-      // on a long-lived Node process (Railway), never on serverless.
-      void (async () => {
-        try {
-          // The two panels run concurrently and never see each other's output.
-          const [panel1, panel2] = await Promise.all([
-            runSwarmPanel(app, 0),
-            runSwarmPanel(app, 1),
-          ]);
-
-          const results = [panel1, panel2];
-          for (let i = 0; i < results.length; i++) {
-            const r = results[i];
-            if (r.unavailable) {
-              await db.updateAiSwarmReview(rowIds[i], {
-                status: "failed",
-                errorMessage: r.summary,
-                completedAt: new Date(),
-              });
-            } else {
-              await db.updateAiSwarmReview(rowIds[i], {
-                status: "completed",
-                verdict: r.verdict,
-                score: r.score,
-                report: JSON.stringify(r),
-                completedAt: new Date(),
-              });
-            }
-          }
-
-          await db.addAuditLog({
-            applicationId: input.applicationId,
-            userId: requesterId,
-            action: "ai_swarm_review_run",
-            details: `Dual-panel swarm audit (${runGroup}): Panel 1 ${panel1.unavailable ? "UNAVAILABLE" : `${panel1.verdict.toUpperCase()} ${panel1.score}/100`}, Panel 2 ${panel2.unavailable ? "UNAVAILABLE" : `${panel2.verdict.toUpperCase()} ${panel2.score}/100`}. Advisory assessment only; qualified human committee decision required.`,
-          });
-        } catch (err) {
-          console.error("[AI Swarm] background run failed:", safeLogError(err));
-          for (const id of rowIds) {
-            try {
-              await db.updateAiSwarmReview(id, {
-                status: "failed",
-                errorMessage: "Swarm deliberation crashed unexpectedly. Check server logs and run again.",
-                completedAt: new Date(),
-              });
-            } catch { /* best-effort */ }
-          }
-        }
-      })();
-
-      return { runGroup, accepted: true as const };
-    }),
+    .input(z.object({ applicationId: z.number().int().positive() }).strict())
+    .mutation(({ ctx, input }) => startOwnerSwarmAudit(input.applicationId, ctx.user.id)),
 });
 
 // ─── Analytics (public ingest + owner metrics) ─────────────────────────────
@@ -1939,13 +1858,13 @@ const chatApplicationRouter = router({
       }
       if (app.applicantId !== ctx.user.id) assertStaffMfa(ctx.user);
       const rows = await db.getChatApplicationMessages(input.applicationId, app.applicantId);
-      const { listMissingRequirements } = await import("./services/irb.validation");
+      const { applicantChecklist } = await import("./services/irb.validation");
       return {
         editable: app.applicantId === ctx.user.id && canEditApplication(app),
         messages: rows
           .filter(r => r.role === "user" || r.role === "assistant")
           .map(r => ({ role: r.role as "user" | "assistant", content: r.content })),
-        missing: listMissingRequirements(app),
+        missing: applicantChecklist(app),
       };
     }),
 });

@@ -74,6 +74,45 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     await db.closeDatabase();
   });
 
+  it("records a version-specific private receipt without an ethics submission or declaration", async () => {
+    const saved = process.env.IRB_INTAKE_MODE;
+    try {
+      process.env.IRB_INTAKE_MODE = "preparation";
+      const app = await application({ status:"stage2_pending", declarationCompletedAt:null, declarationNbceCertification:false });
+      const api = caller(applicant).application;
+      const read = () => api.getSubmissionReadiness({id:app.id});
+      const status = await read();
+      expect(status).toMatchObject({canSubmit:false, preparation:{eligible:true, receipt:null}, missingFields:[]});
+      const input = {id:app.id, revision:status.preparation!.revision, acknowledge:true as const};
+      await expect(api.registerPreparation({...input, acknowledge: false as never})).rejects.toMatchObject({code:"BAD_REQUEST"});
+      await expect(caller(outsider).application.registerPreparation(input)).rejects.toMatchObject({code:"FORBIDDEN"});
+      await expect(caller(null).application.registerPreparation(input)).rejects.toMatchObject({code:"UNAUTHORIZED"});
+      const [first, retry] = await Promise.all([api.registerPreparation(input), api.registerPreparation(input)]);
+      expect(first).toEqual(retry);
+      expect(first.reference).toMatch(/^PREP\.[A-F0-9]{24}$/);
+      expect((await read()).preparation?.receipt).toEqual(first);
+      expect((await db.getAuditLogByApplication(app.id)).filter(row => row.action==="draft_pre_registered")).toHaveLength(1);
+      await expect(api.submit({id:app.id})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+      expect((await db.getReviewsByApplication(app.id))).toHaveLength(0);
+      expect((await db.getApplicationById(app.id))).toMatchObject({submittedAt:null, irbNumber:null, declarationCompletedAt:null, humanDecisionAt:null});
+      await db.updateEditableApplication(app.id, applicant.id, {methodology:""});
+      const edited = (await read()).preparation!;
+      expect(edited).toMatchObject({eligible:false, receipt:{current:false}});
+      await expect(api.registerPreparation(input)).rejects.toMatchObject({code:"CONFLICT"});
+      await expect(api.registerPreparation({...input,revision:edited.revision})).rejects.toMatchObject({code:"BAD_REQUEST"});
+      await db.updateEditableApplication(app.id, applicant.id, {methodology:"Edited synthetic methodology"});
+      const next = {...input,revision:(await read()).preparation!.revision};
+      expect((await api.registerPreparation(next)).reference).not.toEqual(first.reference);
+      process.env.IRB_INTAKE_MODE = "open";
+      await expect(api.registerPreparation(next)).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+      expect((await read()).missingFields.map(f=>f.field)).toContain("declaration_nbce_certification");
+      await expect(api.submit({id:app.id})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    } finally {
+      if (saved === undefined) delete process.env.IRB_INTAKE_MODE;
+      else process.env.IRB_INTAKE_MODE = saved;
+    }
+  });
+
   it("rejects incomplete declarations even when completion timestamp and pass flags are set", async () => {
     const app = await application({ declarationHonesty: false });
     expect(listMissingRequirements(app)).toContain("declaration_honesty");
@@ -125,6 +164,9 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     // Screening is a confidential reviewer aid; the applicant receives progress only.
     const view = await caller(applicant).application.getById({ id: app.id });
     expect(view.screening).toEqual({ status: "pending", audience: "applicant" });
+    const [job] = await (await db.getDb())!.select().from(applicationScreeningJobs).where(inArray(applicationScreeningJobs.applicationId, [app.id]));
+    expect(JSON.parse(job.snapshotJson).allowAiScreening).toBe(false);
+    expect((await caller(humans[0]).application.getById({id:app.id})).screening).toEqual(view.screening);
     expect(readiness.quality).toMatchObject({ score: expect.any(Number), items: expect.any(Array) });
   });
 

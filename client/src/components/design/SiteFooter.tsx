@@ -67,6 +67,9 @@ export function SiteFooter() {
               {t("footer.quickLinks")}
             </h4>
             <ul className="space-y-2 text-[13.5px] text-cream-50/85">
+              <li><Link className="hover:text-white" href="/institutions">
+                {isAr ? "المشاركة المؤسسية في Digital IRB" : "Digital IRB for institutions"}
+              </Link></li>
               {QUICK_LINKS.map(([href, key]) => (
                 <li key={href}>
                   <Link href={href} className="hover:text-white transition-colors">

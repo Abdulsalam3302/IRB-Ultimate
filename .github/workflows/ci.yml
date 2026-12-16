@@ -117,6 +117,12 @@ jobs:
           OWNER_OPEN_ID: dev-owner-001
         run: pnpm test
 
+      - name: Verify real HTTP sign-in, staff MFA and committee role transitions
+        env:
+          DATABASE_URL: mysql://root:rootpw@127.0.0.1:3306/irb_ci_test
+          IRB_VERIFY_HTTP_ROLES: "1"
+        run: pnpm exec vitest run server/governance.http.integration.test.ts --maxWorkers=1
+
       - name: Build
         env:
           VITE_PUBLIC_SITE_URL: https://irb-sa.org

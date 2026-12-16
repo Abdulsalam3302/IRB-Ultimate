@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as database from "./db";
-import { applications, applicationVersions, auditLog, committeeMembers, notifications, reviewAssignments, users } from "../drizzle/schema";
+import { aiSwarmReviews, applications, applicationVersions, auditLog, committeeMembers, notifications, reviewAssignments, users } from "../drizzle/schema";
 import { applicationScreeningJobs } from "../drizzle/screeningSchema";
 const mocks = vi.hoisted(() => ({ model: vi.fn(), reserve: vi.fn(), acknowledgement: vi.fn(), assignment: vi.fn() }));
 vi.mock("./_core/llm", () => ({ invokeLLM: mocks.model, safeJsonParse: JSON.parse }));
@@ -13,7 +13,8 @@ import { STAGE1_REVIEW_FIELDS } from "./aiReview";
 import { STAGE2_FIELDS } from "./services/irb.validation";
 import { evaluateStageSnapshot, stageReviewFingerprint, stageReviewInput, STAGE_REVIEW_VERSION } from "./services/applicationStageReview";
 import { applicantScreeningView, getSubmissionScreeningStatus, parseScreeningSnapshot, runSubmissionScreeningBatch, screeningOutcome } from "./services/submissionScreening";
-import { assessSubmissionPass, readSubmissionSwarm } from "./services/submissionSwarm";
+import { assessSubmissionPass, readSubmissionSwarm, screeningBlock } from "./services/submissionSwarm";
+import { startOwnerSwarmAudit } from "./services/ownerSwarmAudit";
 import { swarmDomains } from "../shared/submissionSwarm";
 import { searchLiterature } from "./literature";
 
@@ -39,9 +40,9 @@ async function fixture(options: { snapshot?: string; patch?: Record<string, unkn
   const reviewer = (await db.insert(users).values({ openId: `screening-reviewer-${token}`, loginMethod: "test", role: "user" }))[0].insertId;
   userIds.push(reviewer);
   const member = (await db.insert(committeeMembers).values({ userId: reviewer, isActive: true, specialization: "Synthetic research ethics" }))[0].insertId; memberIds.push(member);
-  const app = (await db.insert(applications).values({ applicantId: owner, status: "under_review", ...protocol() }))[0].insertId; appIds.push(app);
+  const app = (await db.insert(applications).values({ applicantId: owner, status: "under_review", submittedAt: new Date(), ...protocol() }))[0].insertId; appIds.push(app);
   await db.insert(reviewAssignments).values({ applicationId: app, committeeMemberId: member, assignedBy: "system", expiresAt: new Date(Date.now() + 3600_000) });
-  const snapshot = options.snapshot ?? JSON.stringify({ ...protocol(), ...options.patch, applicantId: owner, id: app, status: "under_review" });
+  const snapshot = options.snapshot ?? JSON.stringify({ ...protocol(), allowAiScreening: true, ...options.patch, applicantId: owner, id: app, status: "under_review" });
   await db.insert(applicationVersions).values({ applicationId: app, version: 1, snapshot, status: "under_review" });
   const job = (await db.insert(applicationScreeningJobs).values({ applicationId: app, applicantId: owner, applicationVersion: 1, snapshotJson: snapshot }))[0].insertId;
   return { owner, reviewer, app, job, snapshot };
@@ -60,6 +61,7 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
   });
   afterAll(async () => {
     if (appIds.length) {
+      await db.delete(aiSwarmReviews).where(inArray(aiSwarmReviews.applicationId, appIds));
       await db.delete(auditLog).where(inArray(auditLog.applicationId, appIds));
       await db.delete(notifications).where(inArray(notifications.applicationId, appIds));
       await db.delete(reviewAssignments).where(inArray(reviewAssignments.applicationId, appIds));
@@ -78,6 +80,7 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     expect(mocks.model).toHaveBeenCalledTimes(4); expect(mocks.reserve).toHaveBeenCalledTimes(4);
     expect(searchLiterature).not.toHaveBeenCalled();
     expect(JSON.stringify(mocks.model.mock.calls)).not.toContain("Later live draft");
+    expect(JSON.stringify(mocks.model.mock.calls)).not.toMatch(/Synthetic applicant|Synthetic institution/);
     expect(JSON.stringify(mocks.model.mock.calls)).toContain("Verified synthetic protocol evidence for methodology");
     expect((await db.select().from(applications).where(eq(applications.id, f.app)))[0]).toEqual(before);
     expect(await jobRow(f.job)).toMatchObject({ status: "completed", attempts: 1, leaseToken: null, leaseUntil: null });
@@ -87,6 +90,30 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     expect(mocks.acknowledgement).toHaveBeenCalledWith({ applicationId: f.app, event: "submitted", eventId: `submission:${f.app}:version:1` });
     expect((await db.select().from(notifications).where(eq(notifications.applicationId, f.app)))).toHaveLength(2);
     expect(await runSubmissionScreeningBatch({ applicationId: f.app })).toEqual({ processed: 0 });
+  });
+  it.each([undefined, false, "true"])("routes to people without AI permission (%s) and blocks manual reruns", async allowAiScreening => {
+    const f = await fixture({ patch: { allowAiScreening } });
+    expect((await runSubmissionScreeningBatch({ applicationId: f.app })).outcome).toBe("human_review_required");
+    expect((await jobRow(f.job)).resultJson).toContain("no_ai_permission");
+    await expect(startOwnerSwarmAudit(f.app, f.reviewer)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(mocks.reserve).not.toHaveBeenCalled();
+    expect(mocks.model).not.toHaveBeenCalled();
+  });
+  it("runs only two owner-funded passes on the original consenting version", async () => {
+    const f = await fixture();
+    await runSubmissionScreeningBatch({ applicationId: f.app });
+    mocks.model.mockClear(); mocks.reserve.mockClear();
+    await db.update(applications).set({ methodology: "Changed text" }).where(eq(applications.id, f.app));
+    await expect(startOwnerSwarmAudit(f.app, f.owner)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const result = await startOwnerSwarmAudit(f.app, f.reviewer);
+    await vi.waitFor(async () => {
+      const [saved] = await db.select().from(aiSwarmReviews).where(eq(aiSwarmReviews.runGroup, result.runGroup));
+      expect(saved.status).toBe("completed");
+      expect(JSON.parse(saved.report!)).toMatchObject({ version: 1, swarm: { integrity: clearPanel(), standards: clearPanel() } });
+    }, { timeout: 3000 });
+    expect(mocks.model).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(mocks.model.mock.calls)).not.toContain("Changed text");
+    expect(mocks.reserve.mock.calls).toEqual([[f.reviewer], [f.reviewer]]);
   });
   it("reuses exact saved stage assessments while reserving only the two automatic passes", async () => {
     const f = await fixture(); const app = parseScreeningSnapshot({ snapshotJson: f.snapshot, applicationId: f.app, applicantId: f.owner });
@@ -274,9 +301,23 @@ describe("submission snapshot and advisory authority boundaries", () => {
       expect(screeningOutcome(pass, pass, readSubmissionSwarm({ integrity: clearPanel(), standards: panel }))).toBe("human_review_required");
     }
   });
+  it("keeps preparation and nonconsenting or identifying protocol text local", async () => {
+    vi.resetAllMocks();
+    const app = { ...protocol(), applicantId: 51, allowAiScreening: true };
+    expect(screeningBlock({ ...app, allowAiScreening: false } as never)).toBe("no_ai_permission");
+    expect(screeningBlock({ ...app, methodology: "MRN: 123456" } as never)).toBe("identifier_check");
+    vi.stubEnv("IRB_INTAKE_MODE", "preparation");
+    try {
+      expect(await runSubmissionScreeningBatch()).toEqual({ processed: 0 });
+      expect(await assessSubmissionPass(app as never, "integrity")).toBe("unavailable");
+      await expect(startOwnerSwarmAudit(1, 2)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(mocks.reserve).not.toHaveBeenCalled();
+      expect(mocks.model).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("restricts both passes to protocol fields and refuses malformed or over-budget assessments", async () => {
     vi.resetAllMocks();
-    const app = { ...protocol(), applicantId: 51, piEmail: "private@example.invalid", clinicalTrialDetails: "Trial registration plan", stage1AiFeedback: "private notes" };
+    const app = { ...protocol(), applicantId: 51, allowAiScreening: true, piEmail: "private@example.invalid", clinicalTrialDetails: "Trial registration plan", stage1AiFeedback: "private notes" };
     mocks.reserve.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false });
     mocks.model.mockResolvedValueOnce(panelResponse(clearPanel())).mockResolvedValueOnce(panelResponse({ status: "pass", score: 100 }));
     expect(await assessSubmissionPass(app as never, "integrity")).toEqual(clearPanel());

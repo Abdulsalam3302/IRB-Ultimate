@@ -323,8 +323,8 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
             ? "تغيّرت المسودة أثناء المراجعة. حُفظت تعديلاتك؛ أعد المراجعة عند الانتهاء."
             : "The draft changed during review. Your edits are retained; run review again when ready."
           : isAr
-            ? "تعذر إكمال المراجعة الآلية. يمكنك مواصلة التحرير أو التحقق من جاهزية التقديم للمراجعة البشرية."
-            : "AI review could not be completed. Continue editing or check readiness for human review."
+            ? "تعذر إكمال المراجعة الآلية. يمكنك مواصلة التحرير أو التحقق من اكتمال المسودة."
+            : "AI review could not be completed. Continue editing or check your draft for missing information."
       );
     } finally {
       finish();
@@ -1018,9 +1018,13 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
               {isAr ? "الخطوة التالية" : "Next step"}
             </h2>
             <p className="text-sm text-muted-foreground">
-              {isAr
-                ? "احفظ التفاصيل وانتقل للتحقق من جاهزية التقديم. سيُعرض ما ينقص قبل الإرسال النهائي إلى المراجعين البشريين."
-                : "Save your details and check submission readiness. You will see anything missing before the final submission to human reviewers."}
+              {import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
+                ? isAr
+                  ? "تحقّق من اكتمال مسودتك واحصل على إيصال خاص اختياري. ستبقى المسودة قابلة للتعديل ولن تُرسل للمراجعة."
+                  : "Check for missing information and optionally get a private receipt. Your draft stays editable and will not be sent for review."
+                : isAr
+                  ? "احفظ التفاصيل وانتقل للتحقق من جاهزية التقديم. سيُعرض ما ينقص قبل الإرسال النهائي إلى المراجعين البشريين."
+                  : "Save your details and check submission readiness. You will see anything missing before the final submission to human reviewers."}
             </p>
             <div className="flex flex-col sm:flex-row sm:justify-between gap-3">
               <Button
@@ -1046,7 +1050,9 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                 ) : (
                   <ArrowRight className="h-4 w-4" />
                 )}
-                {isAr ? "متابعة إلى التقديم" : "Continue to submission"}
+                {import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
+                  ? isAr ? "متابعة إلى التسجيل الأولي" : "Continue to pre-registration"
+                  : isAr ? "متابعة إلى التقديم" : "Continue to submission"}
               </Button>
             </div>
           </section>

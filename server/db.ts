@@ -1,4 +1,4 @@
-import { draftOnly } from "./services/intake";
+import { draftOnly, issuanceEnabled } from "./services/intake";
 import { appeals, directory } from "../drizzle/governanceSchema";
 import { canEditApplication } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
@@ -9,7 +9,7 @@ import { cancelAccountEmails } from "./email/outbox";
 import { accountAuthState, passwordResetTokens } from "../drizzle/authSchema";
 import { TRPCError } from "@trpc/server";
 import { listMissingRequirements, STAGE1_FIELDS, STAGE2_FIELDS } from "./services/irb.validation";
-import { and, eq, desc, sql, ne, count, avg, inArray, isNull, or, lte, gt, lt } from "drizzle-orm";
+import { getTableColumns, and, eq, desc, sql, ne, count, avg, inArray, isNull, or, lte, gt, lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   InsertUser, users,
@@ -269,14 +269,16 @@ export async function purgeExampleTestAccounts(): Promise<{ users: number; appli
 
 export async function getAllUsers() {
   const db = await getDb();
-  if (!db) return [];
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
   const rows = await db.select({id:users.id,name:users.name,email:users.email,role:users.role,loginMethod:users.loginMethod,openId:users.openId,createdAt:users.createdAt,lastSignedIn:users.lastSignedIn,memberNumber:directory.memberNumber,
+    isQualified: sql<boolean>`CASE WHEN ${committeeMembers.appointedAt} IS NOT NULL
+      AND CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference},''))) >= 10 THEN 1 ELSE 0 END`.mapWith(value => Number(value) === 1),
     isSenior:committeeMembers.isSenior,seat:committeeMembers.id}).from(users)
     .leftJoin(directory,eq(directory.userId,users.id))
-    .leftJoin(committeeMembers,and(eq(committeeMembers.userId,users.id),eq(committeeMembers.isActive,true),sql`${committeeMembers.appointedAt} IS NOT NULL`,sql`CHAR_LENGTH(TRIM(${committeeMembers.qualificationReference}))>=10`))
+    .leftJoin(committeeMembers,and(eq(committeeMembers.userId,users.id),eq(committeeMembers.isActive,true)))
     .where(sql`COALESCE(${users.loginMethod},'') NOT IN ('digital_reviewer','deleted') AND ${users.openId} NOT LIKE 'digital-reviewer:%'`)
     .orderBy(desc(users.createdAt));
-  return rows.map(r=>({...r,level:r.role==="admin"?"admin":r.isSenior?"senior":r.seat?"committee":"user"}));
+  return rows.map(r=>({...r,level:r.role==="admin"?"admin":!r.isQualified?"user":r.isSenior?"senior":"committee"}));
 }
 
 // ─── PDPL self-service: data export + account erasure ──────────────────────
@@ -449,15 +451,24 @@ export async function getApplicationById(id: number) {
 
 export async function getApplicationByIrbNumber(irbNumber: string) {
   const db = await getDb();
+  if (!db && ENV.isProduction) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Verification is temporarily unavailable." });
   if (!db) return undefined;
   const result = await db.select().from(applications).where(eq(applications.irbNumber, irbNumber)).limit(1);
   return result.length > 0 ? result[0] : undefined;
 }
 
+function recordedDecisionColumn() {
+  return sql<string | null>`CASE WHEN ${reportedDecisions.approved} THEN 'approved'
+      WHEN ${reportedDecisions.rejected} THEN 'rejected' WHEN ${reportedDecisions.retracted} THEN 'retracted' ELSE NULL END`;
+}
+
 export async function getApplicationsByApplicant(applicantId: number) {
   const db = await getDb();
-  if (!db) return [];
-  return db.select().from(applications).where(eq(applications.applicantId, applicantId)).orderBy(desc(applications.createdAt));
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+  return db.select({
+    ...getTableColumns(applications),
+    recordedDecision: recordedDecisionColumn(),
+  }).from(applications).where(eq(applications.applicantId, applicantId)).orderBy(desc(applications.createdAt));
 }
 
 /** Admin list and owner audit selector share a single bounded-width projection.
@@ -469,6 +480,8 @@ export async function getAdminApplicationList() {
   return db.select({
     id: applications.id, applicantId: applications.applicantId,
     applicantName: users.name, applicantEmail: users.email,
+    awaitingDecision: sql<boolean>`CASE WHEN ${awaitingDecision} THEN 1 ELSE 0 END`.mapWith(value => Number(value) === 1),
+    recordedDecision: recordedDecisionColumn(),
     status: applications.status, createdAt: applications.createdAt, submittedAt: applications.submittedAt,
     researchTitle: sql<string | null>`LEFT(${applications.researchTitle}, 255)`,
     irbNumber: applications.irbNumber,
@@ -577,7 +590,7 @@ export async function updateEditableApplication(
 }
 
 /** One durable submission claim, assignments, counters, audit and snapshot. */
-export async function submitApplicationForReview(applicationId: number, applicantId: number) {
+export async function submitApplicationForReview(applicationId: number, applicantId: number, allowAiScreening = false) {
   if (draftOnly()) throw new TRPCError({
     code: "PRECONDITION_FAILED", message: "Formal submission is paused. Your draft remains available.",
   });
@@ -618,9 +631,9 @@ export async function submitApplicationForReview(applicationId: number, applican
     const snapshot = Object.fromEntries([...GATEWAY_FIELDS, ...STAGE2_FIELDS].map(k => [k, app[k]]));
     await tx.insert(applicationVersions).values({ applicationId, version: Number(version.max) + 1, snapshot: JSON.stringify(snapshot), status: nextStatus, stage1AiScore: app.stage1AiScore, stage2AiScore: app.stage2AiScore });
     await tx.insert(applicationScreeningJobs).values({ applicationId, applicantId, applicationVersion: Number(version.max) + 1,
-      snapshotJson: JSON.stringify({ ...app, status: nextStatus, submittedAt: now.toISOString(), humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null,
+      snapshotJson: JSON.stringify({ ...app, allowAiScreening: allowAiScreening === true, status: nextStatus, submittedAt: now.toISOString(), humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null,
         submissionCount: app.submittedAt ? app.submissionCount + 1 : app.submissionCount }) });
-    await tx.insert(auditLog).values({ applicationId, userId: applicantId, actorRole: auditActorRole(applicantId), action: "application_submitted", details: `Assigned to ${selected.length} human committee members; qualified human decision required.` });
+    await tx.insert(auditLog).values({ applicationId, userId: applicantId, actorRole: auditActorRole(applicantId), action: "application_submitted", details: `Submission v${Number(version.max) + 1}. MiniMax advisory screening ${allowAiScreening === true ? "authorized" : "not authorized"}. Assigned to ${selected.length} human committee members. Qualified human decision required.` });
     return { app, selected, nextStatus, activeMemberCount: rows.length, alreadySubmitted: false };
   });
 }
@@ -644,8 +657,9 @@ export async function retractApprovedStudy(input: {
         ["digital_reviewer","deleted"].includes(actor.user.loginMethod ?? "") || actor.user.openId.startsWith("digital-reviewer:")) {
       throw new TRPCError({ code:"FORBIDDEN", message:"Independent appointed administrator required." });
     }
-    if (app.status !== "approved" || !app.approvedAt || !app.irbNumber || !app.humanDecisionAt ||
-        !app.humanDecisionByUserId || app.humanDecisionByUserId === app.applicantId ||
+    if (app.status !== "approved" || !app.approvedAt || !app.irbNumber || !/^[A-Za-z0-9-]{6,64}$/.test(app.irbNumber) ||
+        app.retractedAt != null || app.retractedByUserId != null || !app.humanDecisionAt ||
+        !app.humanDecisionByUserId || app.humanDecisionByUserId < 1 || app.humanDecisionByUserId === app.applicantId ||
         input.reason.trim().length < 10 || input.minutesReference.trim().length < 5) {
       throw new TRPCError({ code:"CONFLICT", message:"Check the original approval and withdrawal record." });
     }
@@ -679,7 +693,7 @@ export async function finalizeApplicationDecision(input: {
     if (!["under_review", "pending_admin"].includes(app.status) || !app.submittedAt) throw new TRPCError({ code: "CONFLICT", message: "A decision can only be made on a submitted application awaiting human review." });
     if (input.round!==app.submissionCount || input.assessedCategory!==app.irbCategory || !input.independent || input.minutesReference.trim().length<5 || input.notes.trim().length<20)
       throw new TRPCError({code:"CONFLICT",message:"Check the review round, category and signed decision record."});
-    if (process.env.IRB_ISSUANCE_ENABLED !== "true") throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Certificate issuance is disabled pending institutional authority and qualified committee activation." });
+    if (!issuanceEnabled()) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Certificate issuance is disabled pending institutional authority and qualified committee activation." });
     if (input.decision === "approved") {
       const missing = listMissingRequirements(app);
       if (missing.length) throw new TRPCError({ code: "BAD_REQUEST", message: `Application requirements remain incomplete: ${missing.join(", ")}` });
@@ -748,21 +762,30 @@ const approvalRecord = sql`${signed}
   AND ${applications.approvedAt} IS NOT NULL
   AND ${applications.irbNumber} REGEXP '^[A-Za-z0-9-]{6,64}$'`;
 export const reportedDecisions = {
-  approved: sql`${applications.status} = 'approved' AND ${approvalRecord} AND ${applications.retractedAt} IS NULL`,
+  approved: sql`${applications.status} = 'approved' AND ${approvalRecord} AND ${applications.retractedAt} IS NULL AND ${applications.retractedByUserId} IS NULL`,
   rejected: sql`${applications.status} IN ('rejected','permanently_rejected') AND ${signed}`,
   retracted: sql`${applications.status} = 'retracted' AND ${approvalRecord}
     AND ${applications.retractedByUserId} > 0 AND ${applications.retractedByUserId} <> ${applications.applicantId}
-    AND ${applications.retractedAt} >= ${applications.approvedAt}`,
+    AND ${applications.retractedAt} >= ${applications.approvedAt} AND ${applications.retractedAt} >= ${applications.humanDecisionAt}`,
 };
+
+// Count only submissions for which this round has no recorded decision.
+export const awaitingDecision = sql`(${applications.status} IN ('submitted','under_review','pending_admin')
+  AND ${applications.submittedAt} IS NOT NULL
+  AND (${applications.humanDecisionAt} IS NULL OR ${applications.humanDecisionAt} < ${applications.submittedAt}))`;
 
 export async function getApplicationStats() {
   const database = await getDb();
   if (!database) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Statistics are temporarily unavailable." });
   const [row] = await database.select({
     total: count(),
+    drafts: sql<number>`COALESCE(SUM(${applications.submittedAt} IS NULL AND ${applications.status} IN ('draft','declaration_pending','stage1_pending','stage1_failed','stage2_pending','stage2_failed','submitted')),0)`,
+    revisions: sql<number>`COALESCE(SUM(${applications.status} = 'resubmission_required' OR (${applications.submittedAt} IS NOT NULL AND ${applications.status} IN ('draft','declaration_pending','stage1_pending','stage1_failed','stage2_pending','stage2_failed'))),0)`,
+    archived: sql<number>`COALESCE(SUM(${applications.status} = 'hidden'),0)`,
+    rawDecisions: sql<number>`COALESCE(SUM(${applications.status} IN ('approved','rejected','permanently_rejected','retracted')),0)`,
     approved: sql<number>`COALESCE(SUM(${reportedDecisions.approved}), 0)`,
     rejected: sql<number>`COALESCE(SUM(${reportedDecisions.rejected}), 0)`,
-    pending: sql<number>`COALESCE(SUM(${applications.status} IN ('submitted','under_review','pending_admin') AND ${applications.submittedAt} IS NOT NULL), 0)`,
+    pending: sql<number>`COALESCE(SUM(${awaitingDecision}), 0)`,
     retracted: sql<number>`COALESCE(SUM(${reportedDecisions.retracted}), 0)`,
     submissions: sql<number>`COALESCE(SUM(${applications.submittedAt} IS NOT NULL), 0)`,
     chatbot: sql<number>`COALESCE(SUM(${applications.intakeChannel} = 'chatbot'), 0)`,
@@ -770,6 +793,8 @@ export async function getApplicationStats() {
     avgProcessingDays: sql<number | null>`AVG(CASE WHEN ${reportedDecisions.approved} AND ${applications.approvedAt} >= ${applications.submittedAt} THEN TIMESTAMPDIFF(SECOND, ${applications.submittedAt}, ${applications.approvedAt}) / 86400.0 ELSE NULL END)`,
   }).from(applications);
   return {
+    drafts: Number(row.drafts), revisions: Number(row.revisions), archived: Number(row.archived),
+    unverifiedDecisions: Number(row.rawDecisions) - Number(row.approved) - Number(row.rejected) - Number(row.retracted),
     total: Number(row.total), approved: Number(row.approved), rejected: Number(row.rejected), pending: Number(row.pending),
     retracted: Number(row.retracted), submissions: Number(row.submissions), chatbot: Number(row.chatbot), traditional: Number(row.traditional),
     avgProcessingDays: row.avgProcessingDays == null ? null : Number(row.avgProcessingDays),
@@ -865,6 +890,7 @@ export async function getAdminCommitteeList() {
   if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
   return db.select({
     id: committeeMembers.id, userId: committeeMembers.userId,
+    userRole: users.role,
     userName: users.name, userEmail: users.email,
     title: committeeMembers.title, specialization: committeeMembers.specialization,
     institution: committeeMembers.institution, isActive: committeeMembers.isActive,
@@ -877,7 +903,8 @@ export async function getAdminCommitteeList() {
     totalAssignments: committeeMembers.totalAssignments, totalResponses: committeeMembers.totalResponses,
     totalApprovals: committeeMembers.totalApprovals, totalRejections: committeeMembers.totalRejections,
     averageResponseTimeMs: committeeMembers.averageResponseTimeMs,
-  }).from(committeeMembers).leftJoin(users, eq(committeeMembers.userId, users.id))
+  }).from(committeeMembers).innerJoin(users, eq(committeeMembers.userId, users.id))
+    .where(sql`COALESCE(${users.loginMethod},'') NOT IN ('deleted','digital_reviewer') AND ${users.openId} NOT LIKE 'digital-reviewer:%'`)
     .orderBy(desc(committeeMembers.createdAt), desc(committeeMembers.id));
 }
 
@@ -896,16 +923,30 @@ export async function updateCommitteeMember(id: number, data: Partial<InsertComm
   await db.update(committeeMembers).set(data).where(eq(committeeMembers.id, id));
 }
 
-export async function removeCommitteeMember(id: number, actorId: number) {
+export async function removeCommitteeMember(id: number, actorId: number, expectedSenior?: boolean) {
   const db = await getDb();
   if (!db) throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
   await db.transaction(async tx => {
+    const [actor] = await tx.select({role:users.role, method:users.loginMethod, subject:users.openId})
+      .from(users).where(eq(users.id,actorId)).for("update");
+    if (actor?.role !== "admin" || ["deleted","digital_reviewer"].includes(actor.method || "") || actor.subject.startsWith("digital-reviewer:"))
+      throw new TRPCError({ code:"FORBIDDEN" });
+    const [seat] = await tx.select({userId:committeeMembers.userId})
+      .from(committeeMembers).where(eq(committeeMembers.id,id));
+    if (!seat) throw new TRPCError({code:"CONFLICT", message:"Appointment is unavailable."});
+    // Serialize against appointment changes using the same actor -> target -> seat order.
+    const [target] = await tx.select({role:users.role, subject:users.openId})
+      .from(users).where(eq(users.id,seat.userId)).for("update");
+    if (!target || seat.userId === actorId || target.role === "admin" ||
+        (BOOT_OWNER_OPEN_ID && target.subject === BOOT_OWNER_OPEN_ID))
+      throw new TRPCError({ code:"FORBIDDEN", message:"Protected administrator appointment." });
     const [result] = await tx.update(committeeMembers).set({isActive:false})
-      .where(and(eq(committeeMembers.id,id),eq(committeeMembers.isActive,true)));
+      .where(and(eq(committeeMembers.id,id),eq(committeeMembers.userId,seat.userId),eq(committeeMembers.isActive,true),
+        expectedSenior === undefined ? undefined : eq(committeeMembers.isSenior,expectedSenior)));
     if (result.affectedRows !== 1) throw new TRPCError({code:"CONFLICT", message:"Appointment is already inactive or unavailable."});
     await tx.update(reviewAssignments).set({status:"expired"})
       .where(and(eq(reviewAssignments.committeeMemberId,id),eq(reviewAssignments.status,"pending")));
-    await tx.insert(auditLog).values({userId:actorId,actorRole:"admin",action:"committee_member_removed",details:`Appointment #${id} deactivated`});
+    await tx.insert(auditLog).values({userId:actorId,actorRole:"admin",action:"committee_member_removed",details:`Account #${seat.userId}, appointment #${id} deactivated`});
   });
 }
 
@@ -1141,7 +1182,7 @@ export async function getMonthlyAnalytics(months: number = 12) {
       COUNT(*) as total,
       SUM(CASE WHEN ${reportedDecisions.approved} THEN 1 ELSE 0 END) as approved,
       SUM(CASE WHEN ${reportedDecisions.rejected} THEN 1 ELSE 0 END) as rejected,
-      SUM(CASE WHEN status IN ('under_review', 'pending_admin', 'submitted') AND submittedAt IS NOT NULL THEN 1 ELSE 0 END) as pending,
+      SUM(CASE WHEN ${awaitingDecision} THEN 1 ELSE 0 END) as pending,
       AVG(CASE WHEN ${reportedDecisions.approved} AND approvedAt >= submittedAt
         THEN TIMESTAMPDIFF(SECOND, submittedAt, approvedAt)/3600 ELSE NULL END) as avgReviewHours
     FROM applications
@@ -1173,7 +1214,7 @@ export async function getPeriodAnalytics(granularity: AnalyticsGranularity = "mo
       SUM(CASE WHEN ${reportedDecisions.approved} THEN 1 ELSE 0 END) as approved,
       SUM(CASE WHEN ${reportedDecisions.rejected} THEN 1 ELSE 0 END) as rejected,
       SUM(CASE WHEN ${reportedDecisions.retracted} THEN 1 ELSE 0 END) as retracted,
-      SUM(CASE WHEN status IN ('under_review', 'pending_admin', 'submitted') AND submittedAt IS NOT NULL THEN 1 ELSE 0 END) as pending,
+      SUM(CASE WHEN ${awaitingDecision} THEN 1 ELSE 0 END) as pending,
       SUM(CASE WHEN submittedAt IS NOT NULL THEN 1 ELSE 0 END) as submissions,
       SUM(CASE WHEN intakeChannel = 'chatbot' THEN 1 ELSE 0 END) as chatbot,
       SUM(CASE WHEN intakeChannel = 'traditional' OR intakeChannel IS NULL THEN 1 ELSE 0 END) as traditional,
@@ -1252,10 +1293,12 @@ export async function searchUsersByEmail(query: string) {
   return rows.map(withoutPassword);
 }
 
+export const activeAccount = sql`COALESCE(${users.loginMethod}, '') NOT IN ('deleted','digital_reviewer') AND ${users.openId} NOT LIKE 'digital-reviewer:%'`;
+
 export async function getUserCount() {
   const db = await getDb();
   if (!db) return 0;
-  const result = await db.select({ cnt: count() }).from(users);
+  const result = await db.select({ cnt: count() }).from(users).where(activeAccount);
   return result[0]?.cnt ?? 0;
 }
 
@@ -1265,33 +1308,30 @@ export async function getPublicStats() {
   const db = await getDb();
   if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Statistics are temporarily unavailable." });
   
-  const totalApproved = await db.select({ cnt: count() }).from(applications).where(and(eq(applications.status, "approved"), sql`${applications.humanDecisionAt} IS NOT NULL`, sql`${applications.humanDecisionByUserId} IS NOT NULL`));
-  const totalApplications = await db.select({ cnt: count() }).from(applications).where(ne(applications.status, "draft"));
-  
-  const avgTime = await db.execute(sql`
-    SELECT AVG(TIMESTAMPDIFF(HOUR, submittedAt, approvedAt)) as avgHours
-    FROM applications WHERE approvedAt IS NOT NULL AND submittedAt IS NOT NULL AND humanDecisionAt IS NOT NULL
-  `);
-  
+  const [summary] = await db.select({
+    approved: sql<number>`COUNT(CASE WHEN ${reportedDecisions.approved} THEN 1 END)`.mapWith(Number),
+    total: count(),
+    hours: sql<number | null>`AVG(CASE WHEN ${reportedDecisions.approved} AND approvedAt >= submittedAt THEN TIMESTAMPDIFF(MINUTE, submittedAt, approvedAt)/60 END)`,
+  }).from(applications).where(sql`${applications.submittedAt} IS NOT NULL`);
+
   const researchTypes = await db.execute(sql`
     SELECT COALESCE(researchType, 'other') as type, COUNT(*) as count
-    FROM applications WHERE status != 'draft'
+    FROM applications WHERE submittedAt IS NOT NULL
     GROUP BY researchType ORDER BY count DESC
   `);
-  
+
   const monthlyTrends = await db.execute(sql`
-    SELECT DATE_FORMAT(createdAt, '%Y-%m') as month,
+    SELECT DATE_FORMAT(submittedAt, '%Y-%m') as month,
       COUNT(*) as total,
-      SUM(CASE WHEN status = 'approved' AND humanDecisionAt IS NOT NULL THEN 1 ELSE 0 END) as approved
-    FROM applications WHERE status != 'draft'
-    AND createdAt >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
-    GROUP BY DATE_FORMAT(createdAt, '%Y-%m') ORDER BY month ASC
+      SUM(CASE WHEN ${reportedDecisions.approved} THEN 1 ELSE 0 END) as approved
+    FROM applications WHERE submittedAt >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
+    GROUP BY DATE_FORMAT(submittedAt, '%Y-%m') ORDER BY month ASC
   `);
-  
+
   return {
-    totalApproved: totalApproved[0]?.cnt ?? 0,
-    totalApplications: totalApplications[0]?.cnt ?? 0,
-    avgProcessingHours: (avgTime as any)[0]?.[0]?.avgHours == null ? null : Number((avgTime as any)[0][0].avgHours),
+    totalApproved: summary.approved,
+    totalApplications: summary.total,
+    avgProcessingHours: summary.hours == null ? null : Number(summary.hours),
     researchTypes: (researchTypes as any)[0] || [],
     monthlyTrends: (monthlyTrends as any)[0] || [],
   };
@@ -1504,7 +1544,7 @@ export async function decideAmendment(input: { id: number; actorUserId: number; 
     const [actor] = await tx.select({ user: users, member: committeeMembers }).from(users).innerJoin(committeeMembers, eq(committeeMembers.userId, users.id)).where(and(eq(users.id, input.actorUserId), eq(committeeMembers.isActive, true))).limit(1);
     if (!app || !actor || actor.user.role !== "admin" || !actor.member.appointedAt || (actor.member.qualificationReference?.trim().length ?? 0) < 10 || ["deleted", "digital_reviewer"].includes(actor.user.loginMethod ?? "") || actor.user.openId.startsWith("digital-reviewer:") || actor.user.id === app.applicantId || actor.user.id === amendment.requestedByUserId) throw new TRPCError({ code: "FORBIDDEN", message: "An independent appointed human committee administrator must decide the amendment." });
     if (!["under_review", "pending_admin", "approved"].includes(app.status)) throw new TRPCError({ code: "CONFLICT", message: "Parent application is not active." });
-    if (process.env.IRB_ISSUANCE_ENABLED !== "true" || (app.status === "approved" && (!app.humanDecisionAt || !app.humanDecisionByUserId))) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Institutional authority and an active study with a verified decision record are required." });
+    if (!issuanceEnabled() || (app.status === "approved" && (!app.humanDecisionAt || !app.humanDecisionByUserId))) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Institutional authority and an active study with a verified decision record are required." });
     await tx.update(amendments).set({ status: input.decision, adminNotes: input.adminNotes || null, decidedAt: new Date() }).where(eq(amendments.id, input.id));
     await tx.insert(auditLog).values({ applicationId: app.id, userId: input.actorUserId, actorRole: auditActorRole(input.actorUserId), action: "amendment_decided", details: `Human committee decision on amendment #${input.id}: ${input.decision}. ${input.adminNotes || ""}` });
   });
@@ -1719,17 +1759,17 @@ export async function getObservabilityMetrics() {
 
   const accountsTotal = await getUserCount();
   const [accounts7dRow] = await dbi.select({ cnt: count() }).from(users)
-    .where(sql`${users.createdAt} >= DATE_SUB(NOW(), INTERVAL 7 DAY)`);
+    .where(and(activeAccount, sql`${users.createdAt} >= DATE_SUB(NOW(), INTERVAL 7 DAY)`));
   const [accounts24hRow] = await dbi.select({ cnt: count() }).from(users)
-    .where(sql`${users.createdAt} >= DATE_SUB(NOW(), INTERVAL 1 DAY)`);
+    .where(and(activeAccount, sql`${users.createdAt} >= DATE_SUB(NOW(), INTERVAL 1 DAY)`));
   const [activeUsers7dRow] = await dbi.select({ cnt: count() }).from(users)
-    .where(sql`${users.lastSignedIn} >= DATE_SUB(NOW(), INTERVAL 7 DAY)`);
+    .where(and(activeAccount, sql`${users.lastSignedIn} >= DATE_SUB(NOW(), INTERVAL 7 DAY)`));
 
   const [appsTotalRow] = await dbi.select({ cnt: count() }).from(applications)
-    .where(ne(applications.status, "draft"));
+    .where(sql`${applications.submittedAt} IS NOT NULL`);
   const statusRows = await dbi.execute(sql`
     SELECT status, COUNT(*) as count FROM applications
-    WHERE status != 'draft'
+    WHERE submittedAt IS NOT NULL
     GROUP BY status ORDER BY count DESC
   `);
   const pathRows = await dbi.execute(sql`
@@ -1767,16 +1807,15 @@ export async function getObservabilityMetrics() {
   const [sub7] = await dbi.select({ cnt: count() }).from(applications)
     .where(sql`${applications.submittedAt} >= DATE_SUB(NOW(), INTERVAL 7 DAY)`);
   const [appr7] = await dbi.select({ cnt: count() }).from(applications)
-    .where(and(eq(applications.status, "approved"), sql`${applications.approvedAt} >= DATE_SUB(NOW(), INTERVAL 7 DAY)`));
+    .where(and(reportedDecisions.approved, sql`${applications.approvedAt} >= DATE_SUB(NOW(), INTERVAL 7 DAY)`));
   const [retr] = await dbi.select({ cnt: count() }).from(applications)
-    .where(eq(applications.status, "retracted"));
+    .where(reportedDecisions.retracted);
 
   // Review operations against the 24-hour first-review target.
   const [awaiting] = await dbi.select({
     total: count(),
     overdue: sql<number>`COALESCE(SUM(CASE WHEN ${applications.submittedAt} <= DATE_SUB(NOW(), INTERVAL 24 HOUR) THEN 1 ELSE 0 END), 0)`,
-  }).from(applications).where(and(inArray(applications.status, ["under_review", "pending_admin"]), sql`${applications.submittedAt} IS NOT NULL`,
-    sql`(${applications.humanDecisionAt} IS NULL OR ${applications.humanDecisionAt} < ${applications.submittedAt})`));
+  }).from(applications).where(awaitingDecision);
   const [decided30] = await dbi.select({
     total: count(),
     within24h: sql<number>`COALESCE(SUM(CASE WHEN TIMESTAMPDIFF(MINUTE, ${applications.submittedAt}, ${applications.humanDecisionAt}) <= 1440 THEN 1 ELSE 0 END), 0)`,

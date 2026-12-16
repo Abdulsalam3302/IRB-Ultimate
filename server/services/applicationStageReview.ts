@@ -70,8 +70,11 @@ export async function evaluateStageSnapshot(
     // Submitted jobs never send titles or objectives to third-party literature
     // services or silently repeat a paid provider call.
     const options = { timeoutMs: Math.max(1000, Math.min(index === 0 ? 24_000 : 10_000, remaining - 5500)), skipLiterature: mode === "screening" || index > 0 };
+    const gateway = mode === "screening" && stage === 1
+      ? { ...data, principalInvestigator: "Provided, withheld for privacy", piInstitution: "Provided, withheld for privacy", piDepartment: "Provided, withheld for privacy" }
+      : data;
     result = stage === 1
-      ? await runStage1AiReview(data as unknown as Parameters<typeof runStage1AiReview>[0], options)
+      ? await runStage1AiReview(gateway as unknown as Parameters<typeof runStage1AiReview>[0], options)
       : await runStage2AiReview(data as unknown as Parameters<typeof runStage2AiReview>[0], options);
     if (mode === "screening" || result.status !== "unavailable" || !result.retryable || index >= 1 || deadline - Date.now() < 7000) break;
   }

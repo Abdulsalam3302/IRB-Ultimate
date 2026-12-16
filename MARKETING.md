@@ -76,9 +76,9 @@ Monthly evidence review prompts:
 
 Record the date, engine, exact question, observed response, cited URL, claim accuracy, and whether a citation was present. A mention, citation, search impression, site visit, draft, and approved decision are separate measurements. Missing data is unknown, not zero. Do not submit private protocols to external brand-monitoring tools.
 
-### What the build publishes for search and answer engines (2.6)
+### What the build publishes for search and answer engines
 
-- Every public route is pre-rendered with bilingual answer-first content, a canonical URL on `irb-sa.org`, Open Graph/Twitter large cards (`/og-image.jpg`) and one schema.org `@graph`: `Organization`, `WebSite`, `WebPage`/`Article`, `BreadcrumbList`, plus `Service` and `FAQPage` on the home and resources pages. None of it asserts licensing, accreditation, pricing, reviews or guaranteed turnaround.
+- Every public route is pre-rendered with bilingual answer-first content, a canonical URL on `irb-sa.org`, Open Graph and Twitter summary cards with the IRB logo (`/email-logo.png`) and one schema.org `@graph`: `Organization`, `WebSite`, `WebPage`/`Article`, `BreadcrumbList`, plus `Service` and `FAQPage` on the home and resources pages. None of it asserts licensing, accreditation, pricing, reviews or guaranteed turnaround.
 - New answer-first guides target the questions researchers actually ask: *How to get IRB approval in Saudi Arabia*, *IRB application checklist*, and *Exempt vs expedited vs full board review*.
 - `sitemap.xml` carries `lastmod`; `robots.txt` welcomes all crawlers (including AI search crawlers) to public pages and keeps the workspace out; `llms.txt` summarises key facts and links, and `llms-full.txt` carries the full public guide text for engines that do not run JavaScript.
 - `www.irb-sa.org` permanently redirects to `irb-sa.org`, and the `*.vercel.app` alias sends `X-Robots-Tag: noindex` so only the canonical host is indexed.

@@ -42,6 +42,9 @@ export function WebMcpProvider() {
         annotations: { readOnlyHint: true },
         execute: async () => ({
           platform: "IRB Saudi Arabia",
+          intake: import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
+            ? "Non-confidential drafts only. The researcher can confirm a private receipt in the browser. No submission or approval."
+            : "Check the current requirements before acting.",
           scope:
             "Independent research ethics workflow software for Saudi Arabia. AI assessments are advisory; authorized human review determines ethics decisions.",
           pages: {
@@ -195,19 +198,20 @@ export function WebMcpProvider() {
         {
           name: "irb_submit_application",
           description:
-            "Submit the current researcher's complete application for screening and committee review. Call only after the researcher explicitly authorizes submission. Saves the active editor first; existing declarations must already be recorded. This action never issues an approval.",
+            "Submit for human committee review only after the researcher explicitly authorizes submission. Optional allowAiScreening defaults to false. Set true only with separate explicit permission for external MiniMax screening and follow-up of this version's non-confidential protocol text without participant identifiers or attachments. Processing may occur outside Saudi Arabia.",
           inputSchema: {
             type: "object",
             properties: {
               ...idProperties,
               confirmSubmission: { type: "boolean", const: true },
+              allowAiScreening: { type: "boolean" },
             },
             required: ["applicationId", "confirmSubmission"],
             additionalProperties: false,
           },
           validateInput: input =>
             idSchema
-              .extend({ confirmSubmission: z.literal(true) })
+              .extend({ confirmSubmission: z.literal(true), allowAiScreening: z.boolean().optional() })
               .strict()
               .parse(input),
           annotations: { readOnlyHint: false },
@@ -221,6 +225,7 @@ export function WebMcpProvider() {
                 try {
                   return await utils.client.application.submit.mutate({
                     id: applicationId,
+                    allowAiScreening: input.allowAiScreening === true,
                   });
                 } finally {
                   // Refresh even after an uncertain response before releasing the editor.
@@ -232,7 +237,10 @@ export function WebMcpProvider() {
         }
       );
     }
-    return registerBrowserTools(context, tools);
+    const mode = import.meta.env.VITE_IRB_INTAKE_MODE;
+    return registerBrowserTools(context, mode === "preparation" || mode === "draft"
+      ? tools.filter(tool => tool.name !== "irb_submit_application")
+      : tools);
   }, [userId, utils.client]);
   return null;
 }

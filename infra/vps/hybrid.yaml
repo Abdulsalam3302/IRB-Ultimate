@@ -53,7 +53,7 @@ services:
       HOME: /tmp
       PORT: "3000"
       IRB_HOST: vps
-      IRB_INTAKE_MODE: draft
+      IRB_INTAKE_MODE: preparation
       IRB_SYNTHETIC_PILOT: "false"
       VITE_APP_ID: irb-sa-prod
       PUBLIC_APP_URL: https://irb-sa.org

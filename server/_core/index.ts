@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { draftOnly } from "../services/intake";
+import { draftOnly, operationalScope } from "../services/intake";
 import { safeErrorCode, safeLogError } from "./safeLog";
 import { isDatabaseAvailabilityError } from "./dbAvailability";
 import express, { type Request, type Response, type NextFunction } from "express";
@@ -199,7 +199,8 @@ async function startServer() {
         chatApplicationSendMessage: procedurePaths.includes("chatApplication.sendMessage"),
         applicationSendChatMessage: procedurePaths.includes("application.sendChatMessage"),
         certificateHtmlFallback: true,
-        acceleratedDigitalReview: true,
+        acceleratedDigitalReview: !draftOnly(),
+        ...operationalScope(),
       },
     });
   });

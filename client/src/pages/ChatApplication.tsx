@@ -263,6 +263,8 @@ export default function ChatApplication() {
           >
             {!editable ? (isAr ? "عرض حالة الطلب" : "View status")
               : nextField ? labelFor(nextField, isAr)
+              : import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
+                ? isAr ? "التسجيل الأولي للمسودة" : "Draft pre-registration"
               : isAr ? "مراجعة الطلب قبل التقديم" : "Review before submitting"}
           </Button>
         </div>
@@ -283,7 +285,7 @@ export default function ChatApplication() {
               )}
               {(hasDeclarations || studyGaps.length > 0) && (
                 <p className="text-xs text-muted-foreground">
-                  {isAr ? "أكمل الإقرارات وبيانات الدراسة والباحث في النموذج قبل التقديم." : "Complete the declarations and study and investigator details in the form before submission."}
+                  {isAr ? "أكمل بيانات الدراسة والباحث في النموذج." : "Complete the study and investigator details in the form."}
                 </p>
               )}
               <div className="flex flex-wrap gap-2">

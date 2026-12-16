@@ -2,7 +2,7 @@ import { draftOnly } from "./intake";
 import type { Application } from "../../drizzle/schema";
 import { STAGE2_FIELDS as FIELD_LABELS } from "../../shared/stage2Fields";
 import {
-  listMissingRequirements,
+  applicantChecklist,
   STAGE2_FIELDS,
   validateApplicationReadiness,
 } from "./irb.validation";
@@ -54,7 +54,7 @@ export function getSubmissionReadiness(app: Application) {
       "hidden",
     ].includes(app.status)
   );
-  const missingFields = listMissingRequirements(app).map(field => {
+  const missingFields = applicantChecklist(app).map(field => {
     const protocolField = FIELD_LABELS.find(item => item.key === field);
     const labels = protocolField
       ? [protocolField.en, protocolField.ar]

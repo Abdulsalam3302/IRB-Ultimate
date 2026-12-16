@@ -1,4 +1,5 @@
-import { PLATFORM_FAQS } from "@shared/platformFaqs";
+import { getPublicOffer } from "@shared/publicOffer";
+import { getPlatformFaqs } from "@shared/platformFaqs";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { useAuth } from "@/_core/hooks/useAuth";
@@ -13,8 +14,11 @@ import { useT } from "@/contexts/LanguageContext";
 import {
   Shield, Brain, FileCheck, Users, ArrowRight,
   Target, Eye, Lightbulb, BarChart3, Globe,
-  ChevronRight, Search, Sparkles, ArrowLeft, Check, Scale, Zap, LogOut,
+  ChevronRight, Search, ArrowLeft, Check, Scale, Zap, LogOut,
 } from "lucide-react";
+
+const offer = getPublicOffer(import.meta.env.VITE_IRB_INTAKE_MODE);
+const faqs = getPlatformFaqs(offer.scope);
 
 export default function Home() {
   const { isAuthenticated, logout } = useAuth();
@@ -78,6 +82,7 @@ export default function Home() {
               {t("hero.subtitle")}
             </h1>
             <p className="mt-6 text-lg text-ink-soft max-w-xl leading-relaxed">{t("hero.desc")}</p>
+            <p className="mt-4 max-w-xl text-sm leading-relaxed font-medium text-forest-900">{isRtl ? offer.scope.ar : offer.scope.en}</p>
             <div className="mt-8 flex flex-col sm:flex-row gap-3">
               <Button size="lg" className="bg-forest-900 hover:bg-forest-800 text-cream-50 h-12 px-8" onClick={handleStartApplication}>
                 {t("hero.apply")} <ArrowIcon className="ms-2 h-5 w-5" />
@@ -86,6 +91,10 @@ export default function Home() {
                 <Shield className="h-4 w-4 me-2" /> {t("hero.verify")}
               </Button>
             </div>
+            <Link href="/institutions" className="mt-6 inline-flex items-center gap-2 text-forest-900 font-medium underline underline-offset-4">
+              {isRtl ? "للجهات · طلب المشاركة في مبادرة Digital IRB" : "For institutions · Apply to Digital IRB"}
+              <ArrowIcon aria-hidden className="h-4 w-4" />
+            </Link>
             <div className="mt-8 flex flex-wrap gap-4 text-[12.5px] text-ink-muted">
               {[t("footer.stamp.pdpl"), t("footer.stamp.nbceGuidelines"), t("footer.stamp.helsinki")].map(item => (
                 <span key={item} className="inline-flex items-center gap-1.5">
@@ -96,33 +105,26 @@ export default function Home() {
           </div>
           <div className="lg:col-span-5">
             <div className="irb-card p-8 shadow-lift relative">
-              <div className="absolute -top-4 -start-4 z-10">
-                <div className="seal">{isRtl ? "نموذج توضيحي" : "Illustration only"}</div>
-              </div>
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <div className="font-mono text-[10.5px] tracking-[0.18em] uppercase text-ink-muted">
-                    {isRtl ? "شهادة موافقة IRB — نموذج توضيحي" : "Certificate of IRB approval — sample"}
-                  </div>
-                  <div className="font-display text-xl font-semibold text-forest-900 mt-1 num">IRB-SA-XXXX-00000</div>
-                </div>
+              <div className="flex items-center justify-between gap-4">
+                <h2 className="font-display text-xl font-semibold text-forest-900">
+                  {isRtl ? "قائمة تحقّق المسودة" : "Draft checklist"}
+                </h2>
                 <Logo size={36} withText={false} />
               </div>
-              <div className="hair h-px my-5" />
-              <dl className="grid grid-cols-2 gap-y-2 text-[12.5px]">
-                <dt className="text-ink-muted">{isRtl ? "القرار" : "Decision"}</dt>
-                <dd className="text-jade-700 font-semibold flex items-center gap-1">
-                  <Check className="h-3.5 w-3.5" /> {isRtl ? "بانتظار المراجعة" : "Awaiting review"}
-                </dd>
-                <dt className="text-ink-muted">{isRtl ? "صاحب القرار" : "Decision maker"}</dt>
-                <dd className="text-forest-900 font-medium">{isRtl ? "اللجنة البشرية المختصة" : "Responsible human committee"}</dd>
-              </dl>
+              <ul className="mt-5 divide-y divide-forest-900/10">
+                {[
+                  isRtl ? "سؤال البحث وأهداف الدراسة" : "Research question and objectives",
+                  isRtl ? "المنهجية واختيار المشاركين" : "Methods and participant selection",
+                  isRtl ? "الموافقة المستنيرة وتقييم المخاطر" : "Consent and risk assessment",
+                  isRtl ? "السرية وحماية البيانات" : "Confidentiality and data protection",
+                ].map(item => <li key={item} className="flex items-center gap-3 py-3 text-sm">
+                  <FileCheck aria-hidden className="h-4 w-4 shrink-0 text-jade-700" /> {item}
+                </li>)}
+              </ul>
+              <Link href="/resources/guideline/irb-application-checklist" className="mt-4 inline-flex items-center gap-2 font-medium text-forest-900 hover:underline">
+                {isRtl ? "افتح القائمة الكاملة" : "Open the full checklist"} <ArrowIcon aria-hidden className="h-4 w-4" />
+              </Link>
             </div>
-            <p className="mt-4 text-[12.5px] text-ink-soft leading-relaxed text-center px-2">
-              {isRtl
-                ? "تُصدر السجلات بعد القرار المخول. يؤكد التحقق الإلكتروني سجل المنصة، ويعتمد قبوله لدى مؤسسة أخرى أو دولة أخرى على المتطلبات المنطبقة."
-                : "Records follow an authorized decision. Online verification confirms the platform record; acceptance by another institution or country depends on applicable requirements."}
-            </p>
           </div>
         </div>
       </section>
@@ -207,45 +209,22 @@ export default function Home() {
           </p>
         </div>
         <ol className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {[
-            { step: "01", titleKey: "how.step1.title", descKey: "how.step1.desc", icon: FileCheck },
-            { step: "02", titleKey: "how.step2.title", descKey: "how.step2.desc", icon: Brain },
-            { step: "03", titleKey: "how.step3.title", descKey: "how.step3.desc", icon: Scale },
-            { step: "04", titleKey: "how.step4.title", descKey: "how.step4.desc", icon: Check },
-          ].map((s, i) => (
-            <li key={i} className="irb-card p-6 flex flex-col gap-3 relative overflow-hidden">
-              <div className="absolute -end-4 -top-6 font-display font-bold text-7xl text-forest-900/[0.04] num pointer-events-none">
-                {s.step}
-              </div>
-              <span className="w-10 h-10 rounded-lg bg-forest-50 text-forest-900 flex items-center justify-center">
-                <s.icon className="h-5 w-5" />
-              </span>
-              <h3 className="font-display text-lg font-bold text-forest-900">{t(s.titleKey)}</h3>
-              <p className="text-[13.5px] text-ink-soft leading-relaxed flex-1">{t(s.descKey)}</p>
-            </li>
-          ))}
-        </ol>
-      </section>
-
-      {/* Stats — Apple-style with rounded card */}
-      <section className="py-24">
-        <div className="container">
-          <div className="gradient-accent rounded-3xl p-12 lg:p-16 shadow-2xl">
-            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-10 text-center">
-              {[
-                { valueKey: "stats.target", labelKey: "stats.targetDesc" },
-                { valueKey: "stats.ai", labelKey: "stats.aiDesc" },
-                { valueKey: "stats.committee", labelKey: "stats.committeeDesc" },
-                { valueKey: "stats.digital", labelKey: "stats.digitalDesc" },
-              ].map((s, i) => (
-                <div key={i}>
-                  <div className="text-3xl lg:text-4xl font-extrabold text-white mb-2 tracking-tight">{t(s.valueKey)}</div>
-                  <div className="text-white/75 text-sm font-medium">{t(s.labelKey)}</div>
+          {offer.steps.map(([titleEn, titleAr, bodyEn, bodyAr], i) => {
+            const Icon = [FileCheck, Brain, Scale, Check][i];
+            return (
+              <li key={titleEn} className="irb-card p-6 flex flex-col gap-3 relative overflow-hidden">
+                <div className="absolute -end-4 -top-6 font-display font-bold text-7xl text-forest-900/[0.04] num pointer-events-none">
+                  {String(i + 1).padStart(2, "0")}
                 </div>
-              ))}
-            </div>
-          </div>
-        </div>
+                <span className="w-10 h-10 rounded-lg bg-forest-50 text-forest-900 flex items-center justify-center">
+                  <Icon className="h-5 w-5" />
+                </span>
+                <h3 className="font-display text-lg font-bold text-forest-900">{isRtl ? titleAr : titleEn}</h3>
+                <p className="text-[13.5px] text-ink-soft leading-relaxed flex-1">{isRtl ? bodyAr : bodyEn}</p>
+              </li>
+            );
+          })}
+        </ol>
       </section>
 
       {/* CTA — Apple-style clean */}
@@ -267,7 +246,7 @@ export default function Home() {
 
       <section className="container py-16 max-w-4xl" aria-labelledby="faq-heading">
         <h2 id="faq-heading" className="text-3xl font-bold mb-6">{isRtl ? "أسئلة شائعة" : "Common questions"}</h2>
-        <div className="space-y-4">{PLATFORM_FAQS.map(faq => <details key={faq.qEn} className="rounded-xl border p-5 bg-white"><summary className="cursor-pointer font-semibold">{isRtl ? faq.qAr : faq.qEn}</summary><p className="mt-3 text-ink-soft leading-relaxed">{isRtl ? faq.aAr : faq.aEn}</p></details>)}</div>
+        <div className="space-y-4">{faqs.map(faq => <details key={faq.qEn} className="rounded-xl border p-5 bg-white"><summary className="cursor-pointer font-semibold">{isRtl ? faq.qAr : faq.qEn}</summary><p className="mt-3 text-ink-soft leading-relaxed">{isRtl ? faq.aAr : faq.aEn}</p></details>)}</div>
         <p className="mt-6 text-sm"><Link href="/policy" className="underline">{t("nav.policy")}</Link> · <Link href="/resources/guideline/privacy-policy" className="underline">{t("footer.privacy")}</Link> · <Link href="/support" className="underline">{t("nav.support")}</Link></p>
       </section>
       <SiteFooter />

@@ -26,7 +26,11 @@ function assessment(stage: 1 | 2) {
   return { score: 90, feedback: "Synthetic advisory assessment.", recommendations: [], hasRedFlags: false,
     fieldScores: (stage === 1 ? STAGE1_REVIEW_FIELDS : STAGE2_FIELDS).map(field => ({ field, score: 90, feedback: "Supplied evidence reviewed.", suggestion: "" })) };
 }
-const response = (stage: 1 | 2) => ({ choices: [{ message: { content: JSON.stringify(assessment(stage)) } }] });
+const response = (stage: 1 | 2) => {
+  const { score, ...review } = assessment(stage);
+  const content = JSON.stringify(stage === 1 ? { ...review, score } : review);
+  return { choices: [{ message: { content } }] };
+};
 const clearPanel = () => Object.fromEntries(swarmDomains.map(domain => [domain, {
   signal: "clear", finding: `Protocol evidence for ${domain}`, action: "",
 }]));

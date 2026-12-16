@@ -12,10 +12,11 @@ import { STAGE2_FIELDS } from "./services/irb.validation";
 import { STAGE1_REVIEW_FIELDS } from "./aiReview";
 import { runApplicationStageReview } from "./services/applicationStageReview";
 import { appRouter } from "./routers";
+import { searchLiterature } from "./literature";
 
 let app: Application;
 function assessment(stage: 1 | 2 = 2, changes = {}) {
-  return { score: 90, feedback: "Advisory assessment of supplied study details.", recommendations: [], hasRedFlags: false,
+  return { ...(stage === 1 ? { score: 90 } : {}), feedback: "Advisory assessment of supplied study details.", recommendations: [], hasRedFlags: false,
     fieldScores: (stage === 1 ? STAGE1_REVIEW_FIELDS : STAGE2_FIELDS).map(field => ({ field, score: 90, feedback: "Supplied evidence reviewed", suggestion: "" })), ...changes };
 }
 const response = (value: unknown) => ({ choices: [{ message: { content: JSON.stringify(value) } }] });
@@ -52,7 +53,9 @@ describe("stage review outcomes and model accounting", () => {
     expect(mocks.model).toHaveBeenCalledTimes(1); expect(mocks.reserve).toHaveBeenCalledTimes(1);
     expect(app.status).toBe("stage2_pending"); // AI pass does not lock or submit a draft.
     const parameters = mocks.model.mock.calls[0][0];
-    expect(parameters.maxTokens).toBeLessThanOrEqual(3584); expect(parameters.timeoutMs).toBeLessThanOrEqual(24_000);
+    expect(parameters.maxTokens).toBeLessThanOrEqual(3584); expect(parameters.timeoutMs).toBe(32_000);
+    expect(parameters.response_format.json_schema.schema.properties).not.toHaveProperty("score");
+    expect(searchLiterature).not.toHaveBeenCalled();
     expect(Buffer.byteLength(JSON.stringify(parameters.messages))).toBeLessThan(12_000);
   });
   it("optional Stage1 funding and duration do not become mandatory blank failures", async () => {
@@ -88,7 +91,7 @@ describe("stage review outcomes and model accounting", () => {
     expect(await run()).toMatchObject({ status: "unavailable", unavailableReason: "invalid_response", score: null });
     expect(mocks.model).toHaveBeenCalledTimes(2); expect(mocks.update).not.toHaveBeenCalled();
   });
-  it.each([0, 40, 100])("contradictory overall score%s remains an invalid assessment rather than a protocol failure", async score => {
+  it.each([0, 40, 90, 100])("rejects unsolicited overall score %s and leaves the draft untouched", async score => {
     mocks.model.mockResolvedValue(response(assessment(2, { score })));
     expect(await run()).toMatchObject({ status: "unavailable", unavailableReason: "invalid_response", score: null, fieldScores: [] });
     expect(mocks.model).toHaveBeenCalledTimes(2); expect(mocks.reserve).toHaveBeenCalledTimes(2); expect(mocks.update).not.toHaveBeenCalled();
@@ -107,18 +110,35 @@ describe("stage review outcomes and model accounting", () => {
       expect(mocks.model).not.toHaveBeenCalled(); expect(mocks.update).not.toHaveBeenCalled();
     } finally { clock.mockRestore(); }
   });
-  it.each(["exhausted", "unavailable"])("retry accounting %s returns original unavailable result without a free attempt", async reason => {
+  it("does not charge a second time for a timed-out protocol review", async () => {
     mocks.model.mockRejectedValue(new Error("LLM request timed out"));
+    expect(await run()).toMatchObject({ status: "unavailable", score: null, unavailableReason: "timeout" });
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    expect(mocks.model).toHaveBeenCalledTimes(1);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it.each(["duplicate", "blank", "fraction", "missing"])("rejects %s field evidence before computing a mean", async reason => {
+    const review = assessment();
+    if (reason === "missing") review.fieldScores.pop();
+    if (reason === "duplicate") review.fieldScores[1] = review.fieldScores[0];
+    if (reason === "blank") review.fieldScores[1].feedback = " ";
+    if (reason === "fraction") review.fieldScores[1].score = 85.5;
+    mocks.model.mockResolvedValue(response(review));
+    expect(await run()).toMatchObject({ status: "unavailable", score: null, unavailableReason: "invalid_response" });
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it.each(["exhausted", "unavailable"])("retry accounting %s returns original unavailable result without a free attempt", async reason => {
+    mocks.model.mockRejectedValue(new Error("LLM provider unavailable (HTTP 503)"));
     if (reason === "exhausted") mocks.reserve.mockResolvedValueOnce({ ok: true }).mockResolvedValue({ ok: false });
     else mocks.reserve.mockResolvedValueOnce({ ok: true }).mockRejectedValue(new Error("Accounting unavailable"));
-    expect(await run()).toMatchObject({ status: "unavailable", unavailableReason: "timeout", score: null });
-    expect(mocks.model).toHaveBeenCalledTimes(1); expect(mocks.update).not.toHaveBeenCalled();
+    expect(await run()).toMatchObject({ status: "unavailable", unavailableReason: "provider_unavailable", score: null });
+    expect(mocks.reserve).toHaveBeenCalledTimes(2); expect(mocks.model).toHaveBeenCalledTimes(1); expect(mocks.update).not.toHaveBeenCalled();
   });
   it("a critical field still blocks preparation even if the model omits its red flag", async () => {
     const review = assessment(); review.fieldScores.find(field => field.field === "riskAssessment")!.score = 20;
-    review.score = Math.round(review.fieldScores.reduce((sum, field) => sum + field.score, 0) / review.fieldScores.length);
     mocks.model.mockResolvedValue(response(review));
     expect(await run()).toMatchObject({ status: "completed", passed: false, hasRedFlags: true });
+    expect(app.stage2AiScore).toBe(84);
     expect(app.stage2Passed).toBe(false); expect(app.status).toBe("stage2_failed");
   });
 });

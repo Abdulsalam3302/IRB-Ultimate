@@ -8,7 +8,7 @@ import { reserveLlmCall } from "../_core/budget";
 import { runStage1AiReview, runStage2AiReview, stageReviewPreflight, normalizeReviewJson, STAGE1_REVIEW_FIELDS, type AiReviewResult } from "../aiReview";
 import { STAGE2_FIELDS } from "./irb.validation";
 
-export const STAGE_REVIEW_VERSION = "2026-09-15.2";
+export const STAGE_REVIEW_VERSION = "2026-12-16.1";
 const CACHE_TTL_MS = 24 * 60 * 60_000;
 const REVIEW_DEADLINE_MS = 39_000;
 const inFlight = new Map<string, Promise<AiReviewResult>>();
@@ -69,14 +69,19 @@ export async function evaluateStageSnapshot(
     if (remaining < 6500) break; // Slow accounting must not start work after the bounded review window.
     // Submitted jobs never send titles or objectives to third-party literature
     // services or silently repeat a paid provider call.
-    const options = { timeoutMs: Math.max(1000, Math.min(index === 0 ? 24_000 : 10_000, remaining - 5500)), skipLiterature: mode === "screening" || index > 0 };
+    // Give a slow twelve-field review one useful window within the existing
+    // deadline. Never spend another allowance replaying it after a timeout.
+    const limit = index > 0 ? 10_000 : stage === 2 ? 32_000 : 24_000;
+    const options = { timeoutMs: Math.min(limit, remaining - 5500), skipLiterature: mode === "screening" || index > 0 };
     const gateway = mode === "screening" && stage === 1
       ? { ...data, principalInvestigator: "Provided, withheld for privacy", piInstitution: "Provided, withheld for privacy", piDepartment: "Provided, withheld for privacy" }
       : data;
     result = stage === 1
       ? await runStage1AiReview(gateway as unknown as Parameters<typeof runStage1AiReview>[0], options)
       : await runStage2AiReview(data as unknown as Parameters<typeof runStage2AiReview>[0], options);
-    if (mode === "screening" || result.status !== "unavailable" || !result.retryable || index >= 1 || deadline - Date.now() < 7000) break;
+    if (mode === "screening" || result.status !== "unavailable" || !result.retryable || index >= 1) break;
+    if (stage === 2 && (result.unavailableReason === "timeout" || deadline - Date.now() < 15_500)) break;
+    if (deadline - Date.now() < 7000) break;
   }
   return result.status === "completed" ? { ...result, reviewedAt: new Date().toISOString(), cached: false } : result;
 }

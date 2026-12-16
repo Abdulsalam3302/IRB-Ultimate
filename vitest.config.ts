@@ -23,7 +23,9 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["server/**/*.test.ts", "server/**/*.spec.ts", "client/**/*.test.ts", "shared/**/*.test.ts"],
-    maxWorkers: 4,
+    // Integration suites share one loopback schema and notification queue.
+    // Keep concurrency within each transaction/race test, isolate test files.
+    maxWorkers: databaseUrl ? 1 : 4,
     env: {
       ...process.env as Record<string, string>,
       DATABASE_URL: databaseUrl,

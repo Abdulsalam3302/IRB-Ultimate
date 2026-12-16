@@ -1,3 +1,4 @@
+import { runErasureTransaction } from "./services/erasureTransaction";
 import { draftOnly, issuanceEnabled } from "./services/intake";
 import { appeals, directory } from "../drizzle/governanceSchema";
 import { canEditApplication } from "../shared/applicationWorkflow";
@@ -356,7 +357,7 @@ export async function eraseUserAccount(userId: number): Promise<{
 }> {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  return db.transaction(async tx => {
+  return runErasureTransaction(() => db.transaction(async tx => {
     const db = tx;
     await lockStorageQuota(tx);
     const [account] = await db.select().from(users).where(eq(users.id, userId)).for("update");
@@ -424,7 +425,7 @@ export async function eraseUserAccount(userId: number): Promise<{
   }).where(eq(users.id, userId));
 
   return { deletedDraftApplications: draftIds.length, retainedRegulatoryApplications: retained, ...storageErasure, ...identityErasure, storageDeletionStatus: storageErasure.queuedStorageDeletions + storageErasure.blockedStorageDeletions > 0 ? "pending" as const : "not_required" as const };
-  });
+  }));
 }
 
 // ─── Application helpers ────────────────────────────────────────────────────

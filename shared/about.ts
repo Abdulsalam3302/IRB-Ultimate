@@ -300,8 +300,8 @@ export const about = {
     entry(
       ["Receive a formal decision", "تسلّم القرار الرسمي"],
       [
-        "The committee decides whether to approve your study and sets any conditions. Once the authorized signatory records approval, the platform generates your certificate automatically. Check its scope and validity before starting.",
-        "تبتّ اللجنة في طلبك وتحدّد شروط الموافقة. بعد أن يُسجّل المفوّض بالتوقيع قرار الموافقة، تُنشئ المنصة الشهادة تلقائيًا. تحقّق من نطاقها ومدّة سريانها قبل بدء البحث.",
+        "The authorized committee decides whether to approve your study and sets any conditions. Once the committee records its approval, the platform generates your certificate automatically. Check its scope and validity before starting.",
+        "تبتّ اللجنة المخوّلة في طلبك وتحدّد شروط الموافقة. بعد أن تُسجّل اللجنة موافقتها، تُنشئ المنصة الشهادة تلقائيًا. تحقّق من نطاقها ومدّة سريانها قبل بدء البحث.",
       ]
     ),
     entry(

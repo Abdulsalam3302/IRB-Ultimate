@@ -34,6 +34,8 @@ const field = (min: number, max = 200) =>
 export const chairRecord = z
   .object({
     revision: z.number().int().nonnegative(),
+    profileId: z.number().int().positive().optional(),
+    newProfile: z.literal(true).optional(),
     issuingInstitution: field(2),
     committeeName: field(2),
     ncbeRegistrationReference: field(3),
@@ -45,9 +47,22 @@ export const chairRecord = z
   })
   .strict()
   .refine(
+    input => !(input.profileId && input.newProfile),
+    "Select a record or add a new one."
+  )
+  .refine(
     input => currentTerm(input),
     "Check the effective date and expiry of the appointment and registration."
   );
+
+export const removeChairProfile = z
+  .object({
+    revision: z.number().int().positive(),
+    profileId: z.number().int().positive(),
+    profileRevision: z.number().int().positive(),
+    confirmed: z.literal(true),
+  })
+  .strict();
 
 type Authority = typeof chairAuthority.$inferSelect;
 export function currentTerm(

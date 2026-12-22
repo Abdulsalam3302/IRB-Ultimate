@@ -40,6 +40,7 @@ export function useCommitteeRefresh() {
       utils.governance.cases.invalidate(),
       utils.governance.pending.invalidate(),
       utils.work.list.invalidate(),
+      utils.certificateRegister.list.invalidate(),
       utils.review.invalidate(),
       utils.admin.invalidate(),
       utils.memberStatistics.invalidate(),

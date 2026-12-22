@@ -132,9 +132,9 @@ export const RESOURCES: ResourceItem[] = [
         headingEn: "Contacts",
         headingAr: "جهات الاتصال",
         bodyEn:
-          "PI contact for study questions; IRB chair contact for rights / complaints; 24-hour line for adverse events when applicable.",
+          "Provide contact details for the principal investigator for study questions and the ethics committee for participant rights and complaints. Include a 24-hour line for adverse events when applicable.",
         bodyAr:
-          "جهة اتصال الباحث الرئيسي لأسئلة الدراسة؛ جهة اتصال رئيس IRB للحقوق/الشكاوى؛ خط على مدار ٢٤ ساعة للأحداث الضارة عند الحاجة.",
+          "أدرج بيانات التواصل مع الباحث الرئيسي لأسئلة الدراسة، ومع لجنة الأخلاقيات للاستفسار عن حقوق المشاركين وتقديم الشكاوى. أدرج رقمًا متاحًا على مدار ٢٤ ساعة للإبلاغ عن الأحداث الضارة عند الحاجة.",
       },
       {
         headingEn: "Consent Statement",

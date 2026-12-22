@@ -1,5 +1,6 @@
 import { AppointmentSearch, SeniorQueues } from "@/components/Governance";
 import { CommitteeWork, SeniorActionNotice } from "@/components/CommitteeWork";
+import { CertificateRegister } from "@/components/CertificateRegister";
 import { ChairWorkspace } from "@/components/ChairWorkspace";
 import { ChairDecision } from "@/components/ChairDecision";
 import { StaffMfaNotice } from "@/components/StaffMfaNotice";
@@ -36,6 +37,7 @@ export default function ReviewDashboard() {
 
   const utils = trpc.useUtils();
   const search = useSearch();
+  const openRegister = new URLSearchParams(search).get("tab") === "certificates";
   const [target, setTarget] = useState(() => Number(new URLSearchParams(search).get("assignment")));
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -67,7 +69,10 @@ export default function ReviewDashboard() {
     void pending.refetch();
     void history.refetch();
     void profile.refetch();
-    if (chair) void utils.chair.profile.invalidate();
+    if (chair) {
+      void utils.chair.profile.invalidate();
+      void utils.certificateRegister.list.invalidate();
+    }
     void utils.work.list.invalidate();
     void utils.governance.cases.invalidate();
     void utils.governance.pending.invalidate();
@@ -138,13 +143,15 @@ export default function ReviewDashboard() {
 
         {chair && <ChairWorkspace />}
         {user?.role !== "admin" && senior && <div className="mb-4"><SeniorActionNotice /></div>}
-        <Tabs defaultValue="pending" className="space-y-6">
+        <Tabs key={chair && openRegister ? "register" : "queue"} defaultValue={chair && openRegister ? "certificates" : "pending"} className="space-y-6">
           <TabsList className="flex flex-wrap h-auto w-fit max-w-full">
             <TabsTrigger value="pending">{isAr ? "القائمة والتكليفات" : "Queue & assignments"}</TabsTrigger>
             <TabsTrigger value="history">{isAr ? "السجل" : "History"} ({count(history, recommended.length)})</TabsTrigger>
             {senior && <TabsTrigger value="decisions">{isAr?"القرارات والتظلمات":"Decisions & appeals"}</TabsTrigger>}
             {senior && <TabsTrigger value="appointment">{isAr?"التعيينات":"Appointments"}</TabsTrigger>}
+            {chair && <TabsTrigger value="certificates">{isAr ? "الشهادات" : "Certificates"}</TabsTrigger>}
           </TabsList>
+          {chair && <TabsContent value="certificates"><CertificateRegister /></TabsContent>}
           {senior && <TabsContent value="decisions"><SeniorQueues/></TabsContent>}
           {senior && <TabsContent value="appointment"><AppointmentSearch admin={user?.role==="admin"}/></TabsContent>}
 

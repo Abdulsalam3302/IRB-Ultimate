@@ -89,11 +89,11 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         titleAr: "الخطوة 5 — المراجعة والقرار",
         bodyEn: [
           "Automatic checks start on submission. A formal application may wait for an appointed reviewer. The responsible committee may request changes or additional information. A draft, receipt or automated check cannot authorize research.",
-          "Wait for documented committee approval and required site permissions before starting research. Where issuance is enabled, the approval certificate is generated automatically after the committee’s authorized signatory records approval. Check its current status on the Verify page.",
+          "Wait for documented committee approval and required site permissions before starting research. Where issuance is enabled, the approval certificate is generated automatically after the authorized committee records its approval. Check its current status on the Verify page.",
         ],
         bodyAr: [
           "تبدأ الفحوص الآلية عند التقديم. قد ينتظر الطلب الرسمي تعيين مراجع. وقد تطلب اللجنة المختصة تعديلات أو معلومات إضافية. لا تمنح المسودة أو الإيصال أو الفحوص الآلية إذناً بإجراء البحث.",
-          "انتظر موافقة اللجنة الموثّقة وأذونات مواقع الدراسة المطلوبة قبل بدء البحث. عند تفعيل إصدار الشهادات، تُنشأ شهادة الموافقة تلقائياً بعد أن يوثّق المفوّض بالتوقيع عن اللجنة قرار الموافقة. راجع حالتها الحالية في صفحة التحقق.",
+          "انتظر موافقة اللجنة الموثّقة وأذونات مواقع الدراسة المطلوبة قبل بدء البحث. عند تفعيل إصدار الشهادات، تُنشأ شهادة الموافقة تلقائياً بعد أن توثّق اللجنة المخوّلة قرار الموافقة. راجع حالتها الحالية في صفحة التحقق.",
         ],
       },
     ],
@@ -182,12 +182,12 @@ export const GUIDELINE_DOCS: GuidelineDoc[] = [
         bodyEn: [
           "Ask the local committee about anonymous surveys, existing records or public data. Explain whether anyone can link the information to a participant.",
           "The Saudi framework permits expedited assessment for qualifying studies, including some non-invasive measurements. A study adding a new drug, new device or invasive procedure cannot use this pathway.",
-          "The chair or designated committee members may approve an eligible study through expedited review. They must refer a proposed rejection to the local committee. An automated check cannot make either decision.",
+          "Committee members authorized to conduct expedited review may approve an eligible study. They must refer a proposed rejection to the local committee. An automated check cannot make either decision.",
         ],
         bodyAr: [
           "استشر اللجنة المحلية بشأن الاستبانات المجهولة والسجلات الموجودة والبيانات المتاحة للعموم. وضّح مدى إمكانية ربط المعلومات بمشارك بعينه.",
           "تجيز اللائحة السعودية التقييم المعجّل للدراسات المستوفية للشروط، ومنها بعض القياسات غير الباضعة. لا يسري هذا المسار على دراسة تتضمن إضافة دواء جديد أو جهاز جديد أو إجراء باضع أو تداخلي.",
-          "يجوز لرئيس اللجنة أو من يختاره من أعضائها الموافقة على دراسة مؤهلة بالتقييم المعجّل. ويجب إحالة أي مقترح بالرفض إلى اللجنة المحلية للبت فيه. لا يملك الفحص الآلي صلاحية إصدار أي من القرارين.",
+          "يجوز لأعضاء اللجنة المخوّلين بإجراء التقييم المعجّل الموافقة على دراسة مؤهلة لهذا المسار. ويجب إحالة أي مقترح بالرفض إلى اللجنة المحلية للبت فيه. لا يملك الفحص الآلي صلاحية إصدار أي من القرارين.",
         ],
       },
       {

@@ -73,3 +73,19 @@ export const chairAuthority = mysqlTable(
   },
   t => [primaryKey({ columns: [t.userId, t.revision] })]
 );
+
+// A profile points to its latest immutable attestation. Only the most recent
+// attestation across all profiles can be used for a new decision.
+export const chairProfiles = mysqlTable(
+  "chair_profiles",
+  {
+    userId: int("userId").notNull(),
+    profileId: int("profileId").notNull(),
+    revision: int("revision").notNull(),
+    removedAt: timestamp("removedAt"),
+  },
+  t => [
+    primaryKey({ columns: [t.userId, t.profileId] }),
+    uniqueIndex("chair_profile_revision").on(t.userId, t.revision),
+  ]
+);

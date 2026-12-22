@@ -684,7 +684,8 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
     if (ended) void utils.application.getById.invalidate({ id: app.id });
   }, [ended, app.id, utils]);
   const [choice, setChoice] = useState("");
-  const [category, setCategory] = useState(preferDirect ? app.irbCategory ?? "" : "");
+  const [chosenCategory, setCategory] = useState("");
+  const category = chosenCategory || ((preferDirect || authority) ? app.irbCategory ?? "" : "");
   const [referred, setReferred] = useState(false);
   const eligibleForDelegation = choice === "approved" && app.irbCategory === "expedited" && app.decisionRoute === "standard";
   const decisionBasis = category !== app.irbCategory || !choice ? undefined
@@ -710,10 +711,15 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
       onResolved?.();
       const documentLink = profile.data?.level === "admin" ? {
         duration: 15000,
-        description: <a className="underline" target="_blank" rel="noopener noreferrer"
-          href={`/api/export/certificate/${app.id}`}>
-          {ar ? "فتح مستخرج القرار" : "Open decision extract"} <bdi>#{app.id}</bdi>
-        </a>,
+        description: <div className="grid gap-1 break-all">
+          {result.irbNumber && <a href={`/verify?n=${encodeURIComponent(result.irbNumber)}`} className="underline" target="_blank" rel="noopener noreferrer">
+            {ar ? "تحقق من الرقم" : "Verify number"} <bdi dir="ltr">{result.irbNumber}</bdi>
+          </a>}
+          <a className="underline" target="_blank" rel="noopener noreferrer"
+            href={`/api/export/certificate/${app.id}`}>
+            {ar ? "فتح مستخرج القرار" : "Open decision extract"} <bdi>#{app.id}</bdi>
+          </a>
+        </div>,
       } : undefined;
       if (result.certificatePending) toast.warning(ar ? "حُفظ القرار. تعذّر حفظ نسخة المستند. لا تكرر القرار." : "Decision recorded. The document copy could not be saved. Do not sign again.", documentLink);
       else toast.success(ar ? "تم توثيق قرار اللجنة وإنشاء المستند" : "Committee decision recorded and document generated", documentLink);
@@ -735,7 +741,7 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
               : "Recording a decision requires a verified appointment and enabled institutional authority."}
             {profile.data.chairWorkspace && <a href="/reviews#chair-workspace" className="block underline">{ar ? "تسجيل التفويض" : "Set up signing"}</a>}
           </p>
-        ) : profile.data.chairWorkspace && (chair.isError || (chair.data?.record && !authority)) ? (
+        ) : profile.data.chairWorkspace && (chair.isError || (!!chair.data?.revision && !authority)) ? (
           <a href="/reviews#chair-workspace" className="underline">{ar ? "تحقق من صلاحية التفويض قبل التوقيع" : "Check or renew your signing authority before recording a decision"}</a>
         ) : queue.isLoading || (profile.data.chairWorkspace && !chair.data) ? (
           <p role="status">{ar ? "جارٍ التحقق من حالة الطلب…" : "Checking case availability…"}</p>
@@ -748,6 +754,8 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
         ) : (
           <form
             className="space-y-4"
+            autoComplete="off"
+            key={`${app.id}-${app.submissionCount}-${chair.data?.revision}`}
             onSubmit={e => {
               e.preventDefault();
               const data = new FormData(e.currentTarget);
@@ -784,9 +792,9 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
                 assessedCategory,
                 notes: String(data.get("reason")),
                 ...(authority && { authorityRevision: chair.data?.revision }),
-                issuingInstitution: String(data.get("issuingInstitution")),
-                ncbeRegistrationReference: String(data.get("ncbeRegistrationReference")),
-                signatoryAuthorizationReference: String(data.get("signatoryAuthorizationReference")),
+                issuingInstitution: authority?.issuingInstitution ?? String(data.get("issuingInstitution")),
+                ncbeRegistrationReference: authority?.ncbeRegistrationReference ?? String(data.get("ncbeRegistrationReference")),
+                signatoryAuthorizationReference: authority?.signatoryAuthorizationReference ?? String(data.get("signatoryAuthorizationReference")),
                 minutesReference: String(data.get("reference")),
                 independent: true,
                 signatoryVerified: true,
@@ -876,6 +884,28 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
               <legend className="px-1 font-medium">
                 {ar ? "توثيق صلاحية إصدار القرار" : "Decision authority"}
               </legend>
+              {authority ? (
+                <div data-prefill="authority" className="space-y-2 text-sm">
+                  <p className="font-medium text-primary">
+                    {ar ? "عُبّئت بيانات التفويض تلقائيًا من سجلك الخاص" : "Signing details filled from your private record"}
+                  </p>
+                  <p className="break-words"><bdi>{authority.committeeName}</bdi> · <bdi>{authority.issuingInstitution}</bdi></p>
+                  <details key={chair.data?.revision}>
+                    <summary className="cursor-pointer underline">{ar ? "مراجعة المراجع الخاصة" : "Review private references"}</summary>
+                    <div className="mt-2 grid gap-3">
+                      <label>{ar ? "مرجع التسجيل" : "Registration reference"}
+                        <Input readOnly dir="auto" autoComplete="off" value={authority.ncbeRegistrationReference} name="ncbeRegistrationReference" />
+                      </label>
+                      <label>{ar ? "مرجع التفويض" : "Authorization reference"}
+                        <Input readOnly dir="auto" autoComplete="off" value={authority.signatoryAuthorizationReference} name="signatoryAuthorizationReference" />
+                      </label>
+                    </div>
+                  </details>
+                  <p className="text-muted-foreground">{ar
+                    ? "أدخل القرار والمرجع والأصوات من السجل الموقّع لهذا الطلب. لا تُنسخ من قرار سابق."
+                    : "Use the signed record for this application. Decisions, minutes and votes are never copied from another case."}</p>
+                </div>
+              ) : <>
               <p className="text-muted-foreground">
                 {ar
                   ? "تُحفظ هذه البيانات في سجل التدقيق الخاص. أدخل المراجع كما وردت في الوثائق الرسمية."
@@ -883,16 +913,17 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
               </p>
               <label>
                 {ar ? "اسم المؤسسة المُصدرة للقرار" : "Issuing institution"}
-                <Input required readOnly={!!authority} key={chair.data?.revision} defaultValue={authority?.issuingInstitution} name="issuingInstitution" dir="auto" autoComplete="off" minLength={2} maxLength={200} />
+                <Input required name="issuingInstitution" dir="auto" autoComplete="off" minLength={2} maxLength={200} />
               </label>
               <label>
                 {ar ? "مرجع تسجيل اللجنة لدى اللجنة الوطنية للأخلاقيات الحيوية (NCBE)" : "NCBE committee registration reference"}
-                <Input required readOnly={!!authority} key={chair.data?.revision} defaultValue={authority?.ncbeRegistrationReference} name="ncbeRegistrationReference" dir="auto" autoComplete="off" maxLength={200} />
+                <Input required name="ncbeRegistrationReference" dir="auto" autoComplete="off" maxLength={200} />
               </label>
               <label>
                 {ar ? "مرجع تفويض الموقّع على القرار" : "Signatory authorization reference"}
-                <Input required readOnly={!!authority} key={chair.data?.revision} defaultValue={authority?.signatoryAuthorizationReference} name="signatoryAuthorizationReference" dir="auto" autoComplete="off" maxLength={200} />
+                <Input required name="signatoryAuthorizationReference" dir="auto" autoComplete="off" maxLength={200} />
               </label>
+              </>}
               <label>
                 {ar ? "مرجع محضر اللجنة أو القرار المفوّض" : "Minutes or delegated decision reference"}
                 <Input key={`${category}-${choice}-${decisionBasis}`} required name="reference" dir="auto" autoComplete="off" minLength={5} maxLength={200} />

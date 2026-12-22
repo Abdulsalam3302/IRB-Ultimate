@@ -6,8 +6,8 @@ export function getPublicOffer(mode?: string) {
     en: "Submit a non-confidential draft for advisory feedback. Submission requires your permission for automatic AI screening of this protocol version. To keep a draft without AI review, pre-register for a private dated receipt. This does not submit it for review, reserve a place or authorize research. Formal intake and certificates are closed.",
     ar: "قدّم مسودتك غير السرية للمراجعة الاستشارية. يتطلب التقديم موافقتك على الفحص التلقائي لهذه النسخة من البروتوكول بالذكاء الاصطناعي. يمكنك حفظ المسودة دون فحص آلي والتسجيل الأولي للحصول على إيصال خاص مؤرّخ. لا يرسل التسجيل المسودة للمراجعة ولا يحجز دوراً ولا يجيز إجراء البحث. التقديم الرسمي وإصدار الشهادات غير متاحين حالياً.",
   } : formal ? {
-    en: "We accept formal applications. Your application may wait for reviewer assignment. The platform generates the certificate automatically only after an authorized committee signatory records approval.",
-    ar: "نستقبل طلبات المراجعة الرسمية. قد يبقى طلبك قيد الانتظار حتى يُكلَّف مراجع مختص. لا تُنشئ المنصة شهادة الموافقة تلقائيًا إلا بعد أن يوثّق المفوّض بالتوقيع عن اللجنة قرار الموافقة.",
+    en: "We accept formal applications. Your application may wait for reviewer assignment. The platform generates the certificate automatically only after the authorized committee records its approval.",
+    ar: "نستقبل طلبات المراجعة الرسمية. قد يبقى طلبك قيد الانتظار حتى يُكلَّف مراجع مختص. لا تُنشئ المنصة شهادة الموافقة تلقائيًا إلا بعد أن توثّق اللجنة المخوّلة قرار الموافقة.",
   } : {
     en: "Use non-confidential examples to prepare a draft. Formal intake and certificates are closed. Contact your institution for ethics review.",
     ar: "استخدم أمثلة غير سرية لإعداد مسودة. التقديم الرسمي وإصدار الشهادات غير متاحين حالياً. تواصل مع مؤسستك لطلب المراجعة الأخلاقية.",

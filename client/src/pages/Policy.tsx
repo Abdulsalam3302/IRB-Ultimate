@@ -26,7 +26,7 @@ const sectionsEn = [
   },
   {
     "title": "6. Documents, certificates, and verification",
-    "text": "Templates are drafts. An approval certificate can be generated automatically only after the committee’s authorized signatory records approval. Check the dates, conditions, scope and current status before relying on a decision. Anyone with the approval number can verify the record, including any withdrawal. Each institution decides whether it accepts the record."
+    "text": "Templates are drafts. An approval certificate can be generated automatically only after the authorized committee records its approval. Check the dates, conditions, scope and current status before relying on a decision. Anyone with the approval number can verify the record, including any withdrawal. Each institution decides whether it accepts the record."
   },
   {
     "title": "7. Confidentiality and data minimization",
@@ -64,7 +64,7 @@ const sectionsAr = [
   },
   {
     "title": "6. المستندات والشهادات والتحقق",
-    "text": "النماذج المنشأة مسودات. لا يمكن إنشاء شهادة الموافقة تلقائياً إلا بعد توثيق الموافقة من المفوّض بالتوقيع عن اللجنة. تحقّق من التواريخ والشروط والنطاق والحالة الحالية قبل الاعتماد على القرار. يستطيع من لديه رقم الموافقة التحقق من السجل وأي سحب للموافقة. تحدد كل مؤسسة مدى قبولها للسجل."
+    "text": "النماذج المنشأة مسودات. لا يمكن إنشاء شهادة الموافقة تلقائياً إلا بعد أن توثّق اللجنة المخوّلة قرار الموافقة. تحقّق من التواريخ والشروط والنطاق والحالة الحالية قبل الاعتماد على القرار. يستطيع من لديه رقم الموافقة التحقق من السجل وأي سحب للموافقة. تحدد كل مؤسسة مدى قبولها للسجل."
   },
   {
     "title": "7. السرية وتقليل البيانات",

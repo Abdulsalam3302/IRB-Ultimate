@@ -3,6 +3,7 @@ import { getPublicOffer } from "./publicOffer";
 import { getPlatformFaqs } from "./platformFaqs";
 import { GUIDELINE_DOCS } from "./guidelineDocs";
 import { about } from "./about";
+import { RESOURCES } from "./resources";
 import { PLATFORM_DISCLAIMER } from "./branding";
 import { PUBLIC_PAGES } from "./seo";
 
@@ -30,8 +31,8 @@ describe("public IRB offer", () => {
     expect(offer.preparation).toBe(false);
     expect(offer.scope.en).toMatch(/accept formal applications.*may wait for reviewer assignment/);
     expect(offer.scope.ar).toMatch(/نستقبل طلبات المراجعة الرسمية.*قيد الانتظار/);
-    expect(offer.scope.en).toMatch(/only after an authorized committee signatory records approval/);
-    expect(offer.scope.ar).toMatch(/لا تُنشئ المنصة شهادة الموافقة تلقائيًا إلا بعد.*المفوّض بالتوقيع/);
+    expect(offer.scope.en).toMatch(/only after the authorized committee records its approval/);
+    expect(offer.scope.ar).toMatch(/لا تُنشئ المنصة شهادة الموافقة تلقائيًا إلا بعد أن توثّق اللجنة المخوّلة قرار الموافقة/);
     expect(offer.steps[3][2]).toMatch(/consent.*automatic AI screening.*Wait for ethics approval/);
     expect(offer.steps[3][3]).toMatch(/وافق.*الذكاء الاصطناعي.*انتظر الموافقة الأخلاقية/);
     const faqs = getPlatformFaqs(offer.scope);
@@ -45,8 +46,14 @@ describe("public IRB offer", () => {
     expect(about.privacy[0]).toMatch(/external AI provider.*outside Saudi Arabia/);
     expect(about.privacy[1]).toMatch(/مزوّد خارجي.*خارج المملكة/);
     const decision = about.journey.find(step => step.title[0] === "Receive a formal decision");
-    expect(decision?.text[0]).toMatch(/authorized signatory records approval.*generates your certificate automatically/);
-    expect(decision?.text[1]).toMatch(/المفوّض بالتوقيع قرار الموافقة.*الشهادة تلقائيًا/);
+    expect(decision?.text[0]).toMatch(/authorized committee decides.*committee records its approval.*generates your certificate automatically/);
+    expect(decision?.text[1]).toMatch(/اللجنة المخوّلة.*تُسجّل اللجنة موافقتها.*الشهادة تلقائيًا/);
+  });
+
+  it("keeps internal signing roles out of public guidance and templates", () => {
+    const offer = getPublicOffer("open");
+    const content = [offer, about, getPlatformFaqs(offer.scope), GUIDELINE_DOCS, RESOURCES];
+    expect(JSON.stringify(content)).not.toMatch(/\bchair\b|signatory|رئيس (?:اللجنة|IRB)|المفوّ?ض بالتوقيع/i);
   });
 
   it("keeps vendor and rollout details out of promotional copy", () => {

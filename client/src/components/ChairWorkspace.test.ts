@@ -15,7 +15,11 @@ vi.mock("@/contexts/LanguageContext", () => ({ useT: mocks.lang }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     useUtils: () => ({}),
-    chair: { profile: { useQuery: mocks.profile }, record: { useMutation: mocks.mutation } },
+    chair: {
+      profile: { useQuery: mocks.profile },
+      record: { useMutation: mocks.mutation },
+      remove: { useMutation: mocks.mutation },
+    },
   },
 }));
 
@@ -29,13 +33,25 @@ const record = {
   validFrom: "2026-01-01",
   validUntil: "2026-12-31",
 };
+const empty = { active: false, record: null, revision: 0, profileId: null, profiles: [] };
+const current = {
+  active: true, record, revision: 2, profileId: 1,
+  profiles: [{ id: 1, revision: 2, record }],
+};
+const alternate = {
+  id: 2, revision: 3,
+  record: {
+    ...record, committeeName: "Other committee", validUntil: null,
+    ncbeRegistrationReference: "OTHER-REG", signatoryAuthorizationReference: "OTHER-SIGN",
+  },
+};
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
   mocks.owner.mockReturnValue({ user: { role: "admin", isOwner: true } });
   mocks.lang.mockReturnValue({ lang: "en" });
   mocks.mutation.mockReturnValue({});
-  mocks.profile.mockReturnValue({ data: { active: false, record: null, revision: 0 } });
+  mocks.profile.mockReturnValue({ data: empty });
 });
 
 afterEach(() => {
@@ -76,21 +92,54 @@ describe("private chair workspace", () => {
 
   it("prefills the saved Arabic update form but always requires fresh confirmation", () => {
     mocks.lang.mockReturnValue({ lang: "ar" });
-    mocks.profile.mockReturnValue({ data: { active: true, record, revision: 2 } });
+    mocks.profile.mockReturnValue({ data: current });
     const html = render();
     expect(html).toContain("رئيس اللجنة والمفوّض بالتوقيع");
     expect(html).toContain("تحديث سجل الرئاسة");
     expect(html).toContain("تبقى المراجع خاصة");
+    expect(html).toContain("إضافة سجل");
+    expect(html).toContain("إزالة");
     expect(html).not.toContain('open=""');
     for (const value of Object.values(record)) expect(html).toContain(`value="${value}"`);
     expect(html).not.toContain("checked=");
     expect(html).toMatch(/<button[^>]+disabled=""/);
   });
 
+  it("offers per-record editing and removal but only preloads the active signing details", () => {
+    mocks.profile.mockReturnValue({ data: {
+      ...current, revision: 4,
+      profiles: [alternate, { id: 1, revision: 4, record }],
+    } });
+    const html = render();
+    expect(html).toContain("Add record");
+    expect(html).toContain("Only one record can be active");
+    expect(html).toContain("Other committee");
+    expect(html).toContain("No expiry");
+    expect(html).toContain("Use / edit");
+    expect(html.match(/data-chair="edit"/g)).toHaveLength(2);
+    expect(html.match(/data-chair="remove"/g)).toHaveLength(2);
+    expect(html).not.toContain('data-chair="confirm-remove"');
+    expect(html).toContain('value="SYNTHETIC-SIGN"');
+    expect(html).not.toContain("OTHER-SIGN");
+    expect(html).not.toContain("OTHER-REG");
+    expect(html).not.toContain("checked=");
+  });
+
+  it("leaves signing inactive and the form blank after removing the current record", () => {
+    mocks.profile.mockReturnValue({ data: { ...empty, revision: 4, profiles: [alternate] } });
+    const html = render();
+    expect(html).toContain("Signing inactive");
+    expect(html).toContain("Other committee");
+    expect(html).toContain("Use / edit");
+    expect(html).not.toContain("OTHER-SIGN");
+    expect(html.match(/<input[^>]*value=""/g)).toHaveLength(7);
+    expect(html).not.toContain("checked=");
+  });
+
   it("distinguishes inactive appointments and hides stale references on query error", () => {
-    mocks.profile.mockReturnValue({ data: { active: false, record, revision: 1 } });
+    mocks.profile.mockReturnValue({ data: { ...current, active: false } });
     expect(render()).toContain("Inactive");
-    mocks.profile.mockReturnValue({ isError: true, data: { active: true, record, revision: 1 } });
+    mocks.profile.mockReturnValue({ isError: true, data: current });
     const html = render();
     expect(html).toContain("Could not confirm signing authority");
     expect(html).not.toContain("SYNTHETIC");

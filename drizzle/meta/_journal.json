@@ -225,6 +225,13 @@
       "when": 1797041300031,
       "tag": "0031_chair_authority",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "5",
+      "when": 1797041300032,
+      "tag": "0032_chair_profiles",
+      "breakpoints": true
     }
   ]
 }

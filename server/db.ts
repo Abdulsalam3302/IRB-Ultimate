@@ -8,7 +8,7 @@ import { draftOnly, issuanceEnabled } from "./services/intake";
 import { isPlatformOwner } from "./_core/ownerAuthority";
 import { blindApplication, blindVersion } from "./services/decisionPrivacy";
 import { checkChair, saudiDay } from "./services/chairRules";
-import { appeals, directory, chairAuthority } from "../drizzle/governanceSchema";
+import { appeals, directory, chairAuthority, chairProfiles } from "../drizzle/governanceSchema";
 import { canEditApplication } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
 import { randomBytes } from "node:crypto";
@@ -335,7 +335,7 @@ export async function exportUserData(userId: number) {
     // Preserve the signer's event history without exporting committee records
     // to a personal download, even after a change in the signer's role.
     auditTrail: myAudit.map(event =>
-      ["admin_approved","admin_rejected","admin_retracted","chair_authority_recorded"].includes(event.action)
+      ["admin_approved","admin_rejected","admin_retracted","chair_authority_recorded","chair_authority_removed"].includes(event.action)
         ? { ...event, details: null }
         : event
     ),
@@ -675,8 +675,7 @@ export async function retractApprovedStudy(input: {
         ["digital_reviewer","deleted"].includes(actor.user.loginMethod ?? "") || actor.user.openId.startsWith("digital-reviewer:")) {
       throw new TRPCError({ code:"FORBIDDEN", message:"Independent appointed decision maker required." });
     }
-    const [authority] = await tx.select().from(chairAuthority)
-      .where(eq(chairAuthority.userId, actor.user.id)).orderBy(desc(chairAuthority.revision)).limit(1).for("update");
+    const authority = await latestSigningAuthority(tx, actor.user.id);
     checkChair(authority, actor.seat, isPlatformOwner(actor.user));
     if (app.status !== "approved" || !app.approvedAt || !app.irbNumber || !/^[A-Za-z0-9-]{6,64}$/.test(app.irbNumber) ||
         app.retractedAt != null || app.retractedByUserId != null || !app.humanDecisionAt ||
@@ -735,8 +734,7 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     }
     if (!["under_review", "pending_admin"].includes(app.status) || !app.submittedAt) throw new TRPCError({ code: "CONFLICT", message: "A decision can only be made on a submitted application awaiting human review." });
     await assertActionable(tx, app, input.actorUserId);
-    const [authority] = await tx.select().from(chairAuthority)
-      .where(eq(chairAuthority.userId, actor.user.id)).orderBy(desc(chairAuthority.revision)).limit(1).for("update");
+    const authority = await latestSigningAuthority(tx, actor.user.id);
     checkChair(authority, actor.member, isPlatformOwner(actor.user), input);
     if (input.signatoryVerified !== true || !validDecisionReferences(input))
       throw new TRPCError({code:"BAD_REQUEST",message:"Check the issuing institution, registration, signatory authorization and minutes references."});
@@ -993,6 +991,22 @@ export async function getCommitteeMemberByUserId(userId: number) {
   return result.length > 0 ? result[0] : undefined;
 }
 
+const profileForRevision = and(
+  eq(chairProfiles.userId, chairAuthority.userId),
+  eq(chairProfiles.revision, chairAuthority.revision)
+);
+
+async function latestSigningAuthority(
+  tx: Parameters<Parameters<NonNullable<Awaited<ReturnType<typeof getDb>>>["transaction"]>[0]>[0],
+  userId:number
+) {
+  const [row] = await tx.select({authority:chairAuthority,removedAt:chairProfiles.removedAt})
+    .from(chairAuthority).leftJoin(chairProfiles,profileForRevision)
+    .where(eq(chairAuthority.userId,userId)).orderBy(desc(chairAuthority.revision)).limit(1).for("update");
+  if (row?.removedAt) throw new TRPCError({code:"CONFLICT",message:"Signing authority was removed. Refresh your appointments."});
+  return row?.authority;
+}
+
 /** Disclose availability to the applicant without exposing staff identities. */
 export async function availableSignerFor(applicantId: number) {
   const db = await getDb();
@@ -1006,7 +1020,8 @@ export async function availableSignerFor(applicantId: number) {
     .innerJoin(users, eq(committeeMembers.userId, users.id))
     .leftJoin(latest, eq(latest.userId, users.id))
     .leftJoin(chairAuthority, and(eq(chairAuthority.userId, users.id), eq(chairAuthority.revision, latest.revision)))
-    .where(and(ne(users.id, applicantId),
+    .leftJoin(chairProfiles,profileForRevision)
+    .where(and(ne(users.id, applicantId), isNull(chairProfiles.removedAt),
       or(isNull(latest.userId), and(
         eq(users.openId, BOOT_OWNER_OPEN_ID || ""), eq(users.role, "admin"),
         eq(committeeMembers.isSenior, true), eq(chairAuthority.seatId, committeeMembers.id),

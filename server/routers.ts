@@ -5,6 +5,7 @@ import { institutionApplication, prepareInstitutionTicket } from "./services/ins
 import { mailboxSchema } from "./email/address";
 import { clientIpKey } from "./_core/security";
 import { blindApplication, blindVersion } from "./services/decisionPrivacy";
+import { certificateRegisterRouter } from "./services/certificateRegister";
 import { chairRouter } from "./services/chair";
 import { governanceRouter, revokeAdministrator, revokeAdministratorInput, seniorProcedure, appointmentInput, appoint, permitRevision, qualified, canReviewAppeal, assignedReviews } from "./services/governance";
 import { canEditApplication, type ApplicationEditState } from "../shared/applicationWorkflow";
@@ -1886,6 +1887,7 @@ export const appRouter = router({
   mailAdmin: mailAdminRouter,
   system: systemRouter,
   chair: chairRouter,
+  certificateRegister: certificateRegisterRouter,
   governance: governanceRouter,
   auth: router({
     me: publicProcedure.query(opts => {

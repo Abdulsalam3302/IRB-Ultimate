@@ -2,6 +2,7 @@ import { workRouter, actOnWork } from "./services/committeeWork";
 import { memberStatisticsRouter } from "./services/memberStatistics";
 import { institutionPrefix } from "../shared/institutions";
 import { institutionApplication, prepareInstitutionTicket } from "./services/institution";
+import { mailboxSchema } from "./email/address";
 import { clientIpKey } from "./_core/security";
 import { blindApplication, blindVersion } from "./services/decisionPrivacy";
 import { chairRouter } from "./services/chair";
@@ -361,7 +362,7 @@ const applicationRouter = router({
       irbCategory: z.enum(IRB_REQUIREMENTS.irbCategories),
       researchTitle: z.string().trim().min(1).max(2000),
       principalInvestigator: z.string().max(255),
-      piEmail: z.string().email(),
+      piEmail: mailboxSchema,
       piInstitution: z.string().max(255),
       piDepartment: z.string().max(255),
       fundingSource: z.string().max(255).optional(),
@@ -1051,7 +1052,7 @@ const authorsRouter = router({
     .input(z.object({
       applicationId: z.number().int().positive(),
       name: z.string().trim().min(1).max(255),
-      email: z.string().email().max(320),
+      email: mailboxSchema,
       phone: z.string().max(64).optional(),
       institution: z.string().max(255).optional(),
       department: z.string().max(255).optional(),
@@ -1150,7 +1151,7 @@ const supportRouter = router({
   create: publicProcedure
     .input(z.union([institutionApplication, z.object({
       name: z.string().trim().min(1).max(200),
-      email: z.string().email().max(320),
+      email: mailboxSchema,
       subject: z.string().trim().min(1).max(200).refine(value => !value.toLowerCase().startsWith(institutionPrefix.toLowerCase())),
       category: z.enum(["issue", "suggestion", "question", "other"]),
       message: z.string().trim().min(1).max(5000),

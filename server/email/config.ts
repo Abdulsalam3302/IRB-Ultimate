@@ -1,11 +1,11 @@
-import { z } from "zod";
+import { mailboxSchema } from "./address";
 import { boundedInt } from "../_core/limits";
 
 export type MailProvider = "resend" | "smtp";
 export function normalizedEmail(value: string): string {
   if (/[\r\n\x00-\x1f\x7f]/.test(value))
     throw new Error("Invalid email address");
-  return z.string().max(320).email().parse(value.trim()).toLowerCase();
+  return mailboxSchema.parse(value.trim()).toLowerCase();
 }
 export function mailConfig() {
   const provider = process.env.MAIL_PROVIDER || "disabled";

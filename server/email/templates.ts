@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { mailboxSchema } from "./address";
 import type { MailConfig } from "./config";
 
 const text = z
@@ -14,7 +15,7 @@ export const attachmentSchema = z
   .strict();
 export const mailPayloadSchema = z
   .object({
-    to: z.string().email().max(320),
+    to: mailboxSchema,
     subject: z
       .string()
       .min(1)

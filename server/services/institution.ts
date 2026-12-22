@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { mailboxSchema } from "../email/address";
 import { TRPCError } from "@trpc/server";
 import { institutionPrefix, institutionTypes, participationInterests } from "../../shared/institutions";
 import { consumeRateLimit } from "../_core/requestLimits";
@@ -10,7 +11,7 @@ const label = z.string().trim().min(2).max(140)
 export const institutionApplication = z.object({
   category: z.literal("institution"),
   name: label,
-  email: z.string().trim().email().max(254),
+  email: z.string().regex(/^[^\x00-\x1f\x7f]*$/).trim().pipe(mailboxSchema.max(254)),
   institution: label,
   role: label.max(100),
   kind: z.enum(["university", "healthcare", "research", "committee", "other"]),

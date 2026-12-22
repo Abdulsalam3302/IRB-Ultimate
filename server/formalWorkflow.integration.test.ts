@@ -19,7 +19,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { chairAuthority } from "../drizzle/governanceSchema";
+import { chairAuthority, chairProfiles } from "../drizzle/governanceSchema";
 import * as schema from "../drizzle/schema";
 import { applicationScreeningJobs } from "../drizzle/screeningSchema";
 import { appeals } from "../drizzle/governanceSchema";
@@ -212,6 +212,9 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
             .where(inArray(schema.applications.id, appIds));
         }
         if (userIds.length) {
+          await db
+            .delete(chairProfiles)
+            .where(inArray(chairProfiles.userId, userIds));
           await db
             .delete(chairAuthority)
             .where(inArray(chairAuthority.userId, userIds));
@@ -1177,6 +1180,14 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         revision: 2,
       });
       await db.update(chairAuthority).set({ validUntil: null }).where(newest);
+      // Simulate a pre-migration installation with an existing appointment
+      // and no saved-profile pointers. Reading it must have no side effects.
+      await db.delete(chairProfiles).where(eq(chairProfiles.userId, owner.id));
+      expect(await chair.chair.profile.query()).toMatchObject({
+        active: true,
+        profileId: 1,
+        profiles: [{ id: 1, revision: 2 }],
+      });
       const applicant = await account("board");
       flagPrivacy = true;
       const id = await submit(
@@ -1249,6 +1260,116 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           await caller(applicant).application.getById.query({ id })
         )
       ).not.toMatch(/private authority|private minutes/i);
+
+      const number = decision.irbNumber!;
+      const lookup = () =>
+        chair.certificateRegister.list.query({ number: number.toLowerCase() });
+      const result = await lookup();
+      expect(result.entries).toMatchObject([
+        { id, number, status: "approved" },
+      ]);
+      expect(JSON.stringify(result)).not.toMatch(
+        /private authority|private minutes/i
+      );
+      const approval = await publicApi.certificateDownload.mutate({
+        irbNumber: number,
+        kind: "certificate",
+      });
+      await checkPdf(
+        approval.url,
+        decision.certificateUrl!,
+        number,
+        "APPROVED"
+      );
+      const removal = {
+        revision: 3,
+        profileId: 3,
+        profileRevision: 3,
+        confirmed: true as const,
+      };
+      for (const user of [signer, admin, reviewer, applicant]) {
+        await expect(
+          caller(user).certificateRegister.list.query({})
+        ).rejects.toMatchObject(forbidden);
+        await expect(
+          caller(user).chair.remove.mutate(removal)
+        ).rejects.toMatchObject(forbidden);
+      }
+      await chair.chair.record.mutate({
+        ...fixture,
+        revision: 2,
+        newProfile: true,
+        committeeName: "Second synthetic board",
+      });
+      expect(await chair.chair.profile.query()).toMatchObject({
+        revision: 3,
+        profileId: 3,
+        profiles: [
+          { id: 3, revision: 3 },
+          { id: 1, revision: 2 },
+        ],
+      });
+      await expect(
+        chair.chair.remove.mutate({ ...removal, profileRevision: 2 })
+      ).rejects.toMatchObject(conflict);
+      await chair.chair.remove.mutate(removal);
+      await expect(chair.chair.remove.mutate(removal)).rejects.toMatchObject(
+        conflict
+      );
+      await expect(
+        chair.chair.record.mutate({ ...fixture, profileId: 3, revision: 3 })
+      ).rejects.toMatchObject(conflict);
+      expect(await chair.chair.profile.query()).toMatchObject({
+        active: false,
+        record: null,
+        profileId: null,
+        profiles: [{ id: 1, revision: 2 }],
+      });
+      expect(await database.availableSignerFor(signer.id)).toBe(false);
+      await chair.chair.record.mutate({
+        ...fixture,
+        revision: 3,
+        profileId: 1,
+      });
+      expect(await database.availableSignerFor(signer.id)).toBe(true);
+      await chair.chair.record.mutate({
+        ...fixture,
+        revision: 4,
+        newProfile: true,
+      });
+      await chair.chair.remove.mutate({
+        revision: 5,
+        profileId: 1,
+        profileRevision: 4,
+        confirmed: true,
+      });
+      expect(await chair.chair.profile.query()).toMatchObject({
+        active: true,
+        profileId: 5,
+        profiles: [{ id: 5, revision: 5 }],
+      });
+      await chair.chair.remove.mutate({
+        revision: 5,
+        profileId: 5,
+        profileRevision: 5,
+        confirmed: true,
+      });
+      expect(await chair.chair.profile.query()).toMatchObject({
+        active: false,
+        record: null,
+        profiles: [],
+      });
+      expect(await lookup()).toEqual(result);
+      expect(
+        await publicApi.verifyIrb.query({ irbNumber: number })
+      ).toMatchObject({
+        found: true,
+        hasCertificate: true,
+        retracted: false,
+      });
+      expect(await db.select().from(chairAuthority).where(newest)).toHaveLength(
+        1
+      );
     }, 60000);
   }
 );

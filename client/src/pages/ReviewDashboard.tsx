@@ -1,4 +1,5 @@
 import { AppointmentSearch, SeniorQueues } from "@/components/Governance";
+import { CommitteeWork, SeniorActionNotice } from "@/components/CommitteeWork";
 import { StaffMfaNotice } from "@/components/StaffMfaNotice";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { trpc } from "@/lib/trpc";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
@@ -28,14 +29,28 @@ export default function ReviewDashboard() {
   const [confirmed,setConfirmed] = useState<Record<number,boolean>>({});
   const needsMfa = Boolean(user?.staffMfaRequired && user.authLevel !== "aal2");
 
+  const utils = trpc.useUtils();
+  const search = useSearch();
+  const [target, setTarget] = useState(() => Number(new URLSearchParams(search).get("assignment")));
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const tick = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(tick);
   }, []);
-  const options = { enabled: authorized && !needsMfa, retry: false, refetchInterval: 60_000 };
+  const options = { enabled: authorized && !needsMfa, retry: false, refetchInterval: 12_000, gcTime: 0 };
   const pending = trpc.review.myPendingReviews.useQuery(undefined, options);
   const history = trpc.review.myAllReviews.useQuery(undefined, options);
+  useEffect(() => {
+    if (!target || !pending.data || pending.isFetching) return;
+    const assignment = document.getElementById("assignment-" + target);
+    if (assignment) {
+      assignment.focus({ preventScroll: true });
+      assignment.scrollIntoView({ block: "center" });
+    } else {
+      toast.info(isAr ? "لم يعد هذا التكليف متاحاً." : "This assignment is no longer available.");
+    }
+    setTarget(0);
+  }, [target, pending.data, pending.isFetching, isAr]);
   const deadline = (review: { expiresAt: Date }) => new Date(review.expiresAt).getTime();
   const active = (pending.data ?? []).filter(r => r.status === "pending" && deadline(r) > now)
     .sort((a, b) => deadline(a) - deadline(b));
@@ -46,6 +61,10 @@ export default function ReviewDashboard() {
     setNow(Date.now());
     void pending.refetch();
     void history.refetch();
+    void utils.work.list.invalidate();
+    void utils.governance.cases.invalidate();
+    void utils.governance.pending.invalidate();
+    void utils.notification.invalidate();
   };
   const failure = (retry: () => unknown) => (
     <div role="alert" className="flex items-center justify-center flex-wrap gap-3 py-8">
@@ -65,7 +84,7 @@ export default function ReviewDashboard() {
       setConfirmed(current => ({ ...current, [reviewId]: false }));
       reload();
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => { toast.error(e.message); reload(); },
   });
 
   if (loading) return spinner;
@@ -110,21 +129,10 @@ export default function ReviewDashboard() {
           </div>
         </div>
 
-        <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6">
-          {[
-            [isAr ? "بانتظار توصيتك" : "Awaiting your recommendation", count(pending, active.length)],
-            [isAr ? "تستحق خلال ٤ ساعات" : "Due within 4 hours", count(pending, soon.length)],
-            [isAr ? "توصياتي للتكليفات السارية" : "Recommendations on active cases", count(history, recommended.length)],
-          ].map(([label, value]) => (
-            <div key={label} className="rounded-xl border p-4 flex items-center justify-between gap-2 sm:block">
-              <dt className="text-sm text-muted-foreground">{label}</dt>
-              <dd className="font-semibold text-2xl tabular-nums">{value}</dd>
-            </div>
-          ))}
-        </dl>
+        {user?.role !== "admin" && senior && <div className="mb-4"><SeniorActionNotice /></div>}
         <Tabs defaultValue="pending" className="space-y-6">
           <TabsList className="flex flex-wrap h-auto w-fit max-w-full">
-            <TabsTrigger value="pending">{isAr ? "قيد الانتظار" : "Pending"} ({count(pending, active.length)})</TabsTrigger>
+            <TabsTrigger value="pending">{isAr ? "القائمة والتكليفات" : "Queue & assignments"}</TabsTrigger>
             <TabsTrigger value="history">{isAr ? "السجل" : "History"} ({count(history, recommended.length)})</TabsTrigger>
             {senior && <TabsTrigger value="decisions">{isAr?"القرارات والتظلمات":"Decisions & appeals"}</TabsTrigger>}
             {senior && <TabsTrigger value="appointment">{isAr?"التعيينات":"Appointments"}</TabsTrigger>}
@@ -133,16 +141,31 @@ export default function ReviewDashboard() {
           {senior && <TabsContent value="appointment"><AppointmentSearch admin={user?.role==="admin"}/></TabsContent>}
 
           <TabsContent value="pending">
-            {pending.isLoading ? spinner : pending.isError ? failure(pending.refetch) : !active?.length ? (
-              <Card><CardContent className="py-12 text-center">
-                <CheckCircle className="h-12 w-12 text-muted-foreground/30 mx-auto mb-4" />
-                <h3 className="text-lg font-semibold mb-2">{isAr ? "لا توجد مراجعات معلقة" : "No Pending Reviews"}</h3>
-                <p className="text-muted-foreground">{isAr ? "ليس لديك طلبات تنتظر مراجعتك." : "You have no applications waiting for your review."}</p>
-              </CardContent></Card>
+            {active.length > 0 && <a className="mb-3 inline-block text-sm font-medium text-primary underline underline-offset-4" href="#personal-work">
+              {isAr ? "الانتقال إلى تكليفاتي" : "Jump to my assignments"} ({active.length})
+            </a>}
+            <CommitteeWork onAssigned={setTarget} />
+            <h2 className="mb-3 mt-7 scroll-mt-24 font-semibold" id="personal-work">{isAr ? "تكليفاتي" : "My assignments"}</h2>
+            <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+              {[
+                [isAr ? "بانتظار توصيتك" : "Awaiting your recommendation", count(pending, active.length)],
+                [isAr ? "تستحق خلال ٤ ساعات" : "Due within 4 hours", count(pending, soon.length)],
+                [isAr ? "توصياتي للتكليفات السارية" : "Recommendations on active cases", count(history, recommended.length)],
+              ].map(([label, value]) => (
+                <div key={label} className="rounded-xl border p-3 flex items-center justify-between gap-2 sm:block">
+                  <dt className="text-sm text-muted-foreground">{label}</dt>
+                  <dd className="font-semibold text-xl tabular-nums">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            {pending.isLoading ? spinner : pending.isError ? failure(pending.refetch) : !active.length ? (
+              <p className="text-sm text-muted-foreground">
+                {isAr ? "لا توجد تكليفات شخصية بانتظار توصيتك. راجع القائمة المشتركة أعلاه." : "No personal assignments need your recommendation. Check the shared queue above."}
+              </p>
             ) : (
               <div className="space-y-4">
                 {active.map((review) => (
-                  <Card key={review.id} className={deadline(review) - now <= 4 * 3600000 ? "border-amber-400" : ""}>
+                  <Card key={review.id} id={"assignment-" + review.applicationId} tabIndex={-1} className={deadline(review) - now <= 4 * 3600000 ? "border-amber-400" : ""}>
                     <CardContent className="py-5">
                       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                         <div className="min-w-0 [overflow-wrap:anywhere]">
@@ -171,6 +194,7 @@ export default function ReviewDashboard() {
                             <DialogTrigger asChild><Button size="sm">{isAr ? "مراجعة" : "Review"}</Button></DialogTrigger>
                             <DialogContent className="max-h-[90dvh] overflow-y-auto [overflow-wrap:anywhere]">
                               <DialogHeader><DialogTitle>{isAr ? "تقديم المراجعة" : "Submit Review"}</DialogTitle></DialogHeader>
+                              {user?.role !== "admin" && senior && <SeniorActionNotice />}
                               <div className="space-y-4 pt-2">
                                 <div className="p-3 rounded-lg bg-muted/50">
                                   <p className="font-medium text-sm">{review.application?.researchTitle}</p>

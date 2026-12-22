@@ -97,7 +97,7 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
       const { appRouter } = await import("./routers");
       db = (await getDb())!;
       const passwordHash = await hashPassword(password);
-      for (const identity of [owner, reviewer]) {
+      for (const identity of [owner, reviewer, {openId:"local:"+randomUUID(),email:randomUUID()+"@example.invalid"}]) {
         const [record] = await db.insert(users).values({
           ...identity,
           role: identity === owner ? "admin" : "user",
@@ -110,7 +110,7 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
       // Seed two existing cases. Leave intake paused and test recommendations only.
       for (let n = 0; n < 2; n++) {
         const [record] = await db.insert(applications).values({
-          applicantId: accounts[0],
+          applicantId: accounts[2],
           status: "under_review",
           submittedAt: new Date(),
           researchTitle: "Synthetic exercise " + n,
@@ -231,6 +231,7 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
       );
       for (const applicationId of cases) {
         await admin.admin.manualAssign.mutate({
+          round: 1,
           applicationId,
           committeeMemberId: id,
         });

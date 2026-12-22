@@ -1,4 +1,9 @@
-import {ApplicantAppeal,DecisionPanel} from "@/components/Governance";
+import { useEffect } from "react";
+import { toast } from "sonner";
+import { ApplicantAppeal, DecisionPanel } from "@/components/Governance";
+import { SeniorActionNotice, CommitteeWork, useCommitteeRefresh } from "@/components/CommitteeWork";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { canEditApplication } from "@shared/applicationWorkflow";
 import {
   applicationStatusLabel,
@@ -35,6 +40,80 @@ import type {
 import RelatedLiterature from "@/components/RelatedLiterature";
 import { StudyLifecycle } from "@/components/StudyLifecycle";
 
+function RetractionPanel({ id, senior }: { id: number; senior: boolean }) {
+  const ar = useT().lang === "ar";
+  const refresh = useCommitteeRefresh();
+  const retract = trpc.admin.retractApplication.useMutation({
+    onSuccess: result => {
+      void refresh(id);
+      if (result.retractionCertificateUrl) {
+        toast.success(ar ? "سُحبت الموافقة وأُصدر مستند السحب." : "Approval retracted and document generated.");
+      } else {
+        toast.warning(ar
+          ? "سُحبت الموافقة. تعذّر تجهيز المستند. لا تكرر السحب."
+          : "Retraction recorded. The document needs a retry. Do not retract again.");
+      }
+    },
+    onError: error => {
+      toast.error(error.message);
+      if (error.data?.code === "CONFLICT" || error.data?.code === "FORBIDDEN") void refresh(id);
+    },
+  });
+  const confirmation = `RETRACT-${id}`;
+  return (
+    <Card id="committee-retract" tabIndex={-1} className="scroll-mt-32 border-destructive/40">
+      <CardHeader>
+        <CardTitle className="text-lg">{ar ? "سحب الموافقة" : "Retract approval"}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form
+          className="grid gap-4 text-sm"
+          onSubmit={event => {
+            event.preventDefault();
+            const data = new FormData(event.currentTarget);
+            if (retract.isPending || retract.isSuccess || !data.has("verified") || data.get("confirm") !== confirmation) return;
+            const reason = String(data.get("reason") ?? "").trim();
+            const minutesReference = String(data.get("minutes") ?? "").trim();
+            if (reason.length < 10 || minutesReference.length < 5) {
+              toast.error(ar ? "تحقق من سبب السحب ومرجع القرار." : "Check the retraction reason and decision reference.");
+              return;
+            }
+            retract.mutate({ applicationId: id, reason, minutesReference, independent: true });
+          }}
+        >
+          {senior && <SeniorActionNotice />}
+          <p className="text-destructive">
+            {ar
+              ? "يلغي السحب سريان الموافقة ويُحفظ في سجل الطلب. لا يمكن التراجع عن هذا الإجراء."
+              : "Retraction ends this approval and becomes part of the case record. This cannot be undone."}
+          </p>
+          <label>
+            {ar ? "السبب المرسل إلى الباحث (١٠ أحرف على الأقل)" : "Reason shared with the applicant (10 characters minimum)"}
+            <Textarea name="reason" required dir="auto" minLength={10} maxLength={2000} />
+          </label>
+          <label>
+            {ar ? "مرجع قرار السحب" : "Retraction decision reference"}
+            <Input name="minutes" required dir="auto" autoComplete="off" minLength={5} maxLength={200} />
+          </label>
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-1" name="verified" required />
+            {ar
+              ? "تحققت من قرار اللجنة بسحب الموافقة ولا يوجد لديّ تعارض مصالح."
+              : "I verified the committee’s decision to retract approval and have no conflict of interest."}
+          </label>
+          <label>
+            {ar ? "لتأكيد السحب اكتب" : "To confirm retraction type"} <bdi>{confirmation}</bdi>
+            <Input name="confirm" required pattern={confirmation} autoComplete="off" dir="ltr" />
+          </label>
+          <Button type="submit" variant="destructive" disabled={retract.isPending || retract.isSuccess}>
+            {ar ? "تأكيد سحب الموافقة" : "Confirm retraction"}
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function ApplicationDetail() {
   const { id } = useParams<{ id: string }>();
   const appId = parseInt(id || "0");
@@ -42,20 +121,9 @@ export default function ApplicationDetail() {
   const { isAuthenticated, user } = useAuth();
   const { lang } = useT();
   const isAr = lang === "ar";
-  // Smart back target — admins came from /admin, regular users from /dashboard.
-  // Reviewers landing here came from /reviews. Pick by role.
-  const backTo = user?.role === "admin" ? "/admin" : "/dashboard";
-  const backLabel =
-    user?.role === "admin"
-      ? isAr
-        ? "لوحة الإدارة"
-        : "Admin Panel"
-      : isAr
-        ? "لوحة التحكم"
-        : "Dashboard";
-
   const {
     data: app,
+    error: applicationError,
     isLoading,
     refetch,
     isFetching,
@@ -63,6 +131,8 @@ export default function ApplicationDetail() {
     { id: appId },
     {
       enabled: isAuthenticated && appId > 0,
+      gcTime: 0,
+      retry: (count, error) => count < 1 && !["FORBIDDEN", "UNAUTHORIZED", "NOT_FOUND"].includes(error.data?.code ?? ""),
       refetchInterval: query => {
         const data = query.state.data;
         const screening = screeningView(
@@ -75,11 +145,45 @@ export default function ApplicationDetail() {
       refetchIntervalInBackground: false,
     }
   );
+  const authors = app?.authors;
+  const staffView = !!app && !!user && app.applicantId !== user.id;
   const { data: reviews } = trpc.review.getByApplication.useQuery(
     { applicationId: appId },
-    { enabled: isAuthenticated && appId > 0 }
+    { enabled: staffView && !applicationError, retry: false, gcTime: 0 }
   );
-  const authors = app?.authors;
+  const profile = trpc.governance.profile.useQuery(undefined, {
+    enabled: staffView,
+    retry: false,
+  });
+  const senior = profile.data?.level === "senior";
+  const editor = staffView && !applicationError && !profile.isError && (profile.data?.level === "admin" || senior);
+  const active = editor && ["pending_admin", "under_review"].includes(app.status);
+  const retractable = editor && profile.data?.appointed && app.status === "approved" &&
+    !!app.approvedAt && !!app.irbNumber && !app.retractedAt && !app.retractedByUserId && !!app.humanDecisionAt &&
+    !!app.humanDecisionByUserId && app.humanDecisionByUserId !== app.applicantId;
+  const backTo = user?.role === "admin" ? "/admin" : staffView ? "/reviews" : "/dashboard";
+  const backLabel = user?.role === "admin"
+    ? isAr ? "لوحة الإدارة" : "Admin panel"
+    : staffView ? isAr ? "قائمة اللجنة" : "Committee queue"
+    : isAr ? "لوحة التحكم" : "Dashboard";
+
+  // A deep link can arrive before the permission and application queries finish.
+  useEffect(() => {
+    if (!active && !retractable) return;
+    const focusPanel = () => {
+      const hash = window.location.hash;
+      if (hash !== "#committee-decision" && hash !== "#committee-retract") return;
+      const target = document.getElementById(hash.slice(1));
+      target?.scrollIntoView({ block: "start" });
+      target?.focus({ preventScroll: true });
+    };
+    const frame = requestAnimationFrame(focusPanel);
+    window.addEventListener("hashchange", focusPanel);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("hashchange", focusPanel);
+    };
+  }, [appId, active, retractable]);
 
   if (isLoading) {
     return (
@@ -89,16 +193,18 @@ export default function ApplicationDetail() {
     );
   }
 
-  if (!app) {
+  // After a rejection or revision request, an editor can immediately lose
+  // access. A failed refetch must not leave the cached protocol on screen.
+  if (!isAuthenticated || !app || applicationError) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <Card className="max-w-md">
           <CardContent className="py-8 text-center">
             <p className="text-muted-foreground">
-              {isAr ? "الطلب غير موجود." : "Application not found."}
+              {isAr ? "هذا الطلب غير متاح لك حالياً." : "This application is no longer available to you."}
             </p>
-            <Button className="mt-4" onClick={() => setLocation("/dashboard")}>
-              {isAr ? "العودة" : "Back"}
+            <Button className="mt-4" onClick={() => setLocation(backTo)}>
+              {backLabel}
             </Button>
           </CardContent>
         </Card>
@@ -210,7 +316,24 @@ export default function ApplicationDetail() {
                 : "This historical decision has no recorded authorized human decision provenance. Institutional revalidation is required before a certificate can be issued or downloaded, or the record relied on as ethics approval."}
             </div>
           )}
-        {app.applicantId===user?.id && (app.status==="resubmission_required" || (["rejected","permanently_rejected"].includes(app.status) && !!app.humanDecisionByUserId && !!app.humanDecisionAt)) && <ApplicantAppeal app={app} key={app.id} />}
+        {active && <div className="mb-6"><CommitteeWork applicationId={app.id} /></div>}
+        {app.applicantId === user?.id && app.status === "resubmission_required" && !app.humanDecisionAt && (
+          <Card className="mb-6">
+            <CardHeader>
+              <CardTitle>{isAr ? "طلب تعديل" : "Revision requested"}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm">
+              {app.rejectionReason && <p dir="auto" className="whitespace-pre-wrap break-words">{app.rejectionReason}</p>}
+              <Button onClick={() => setLocation(`/apply/${app.id}/stage1`)}>
+                {isAr ? "تعديل الطلب وإعادة تقديمه" : "Revise and resubmit"}
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+        {app.applicantId === user?.id && !!app.humanDecisionAt &&
+          (app.status === "resubmission_required" ||
+            (["rejected", "permanently_rejected"].includes(app.status) && !!app.humanDecisionByUserId)) &&
+          <ApplicantAppeal app={app} key={app.id} />}
         {screening && (
           <SubmissionScreeningPanel
             screening={screening}
@@ -518,7 +641,6 @@ export default function ApplicationDetail() {
               </Card>
             )}
 
-            {app.applicantId!==user?.id && ["pending_admin","under_review"].includes(app.status) && <DecisionPanel app={app} key={`${app.id}-${app.submissionCount}-${app.decisionRoute}`} />}
             {app.rejectionReason && (app.applicantId!==user?.id||!app.humanDecisionByUserId||!app.humanDecisionAt) && app.status!=="resubmission_required" && (
               <Card className="border-red-200">
                 <CardHeader>
@@ -562,6 +684,10 @@ export default function ApplicationDetail() {
               </CardContent>
             </Card>
           </div>
+        </div>
+        <div className="mt-6">
+          {active && <DecisionPanel app={app} key={`${app.id}-${app.submissionCount}-${app.decisionRoute}`} />}
+          {retractable && <RetractionPanel id={app.id} key={app.id} senior={senior} />}
         </div>
       </div>
     </div>

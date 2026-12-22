@@ -4,6 +4,7 @@ import {
   count,
   countDistinct,
   desc,
+  eq,
   gte,
   lt,
   sql,
@@ -11,7 +12,8 @@ import {
 } from "drizzle-orm";
 import { advisorySubmissions as requests } from "../../drizzle/advisorySchema";
 import { applications } from "../../drizzle/schema";
-import { getDb, reportedDecisions } from "../db";
+import { workClaims } from "../../drizzle/workSchema";
+import { awaitingDecision, getDb, reportedDecisions } from "../db";
 
 const sumIf = (condition: SQL) =>
   sql<number>`COUNT(CASE WHEN ${condition} THEN 1 END)`.mapWith(Number);
@@ -69,6 +71,18 @@ export async function ownerStatistics(asOf = new Date()) {
         total: count(),
         approved: sumIf(reportedDecisions.approved),
         rejected: sumIf(reportedDecisions.rejected),
+        retracted: sumIf(reportedDecisions.retracted),
+        rawDecisions: sumIf(
+          sql`${applications.status} IN ('approved','rejected','permanently_rejected','retracted')`
+        ),
+        pending: sumIf(awaitingDecision),
+        revisions: sumIf(
+          sql`${applications.status} IN ('resubmission_required','draft','declaration_pending','stage1_pending','stage1_failed','stage2_pending','stage2_failed')`
+        ),
+        held: sumIf(sql`${workClaims.state} = 'held'`),
+        archived: sumIf(
+          sql`${applications.status} = 'hidden' OR ${workClaims.state} = 'archived'`
+        ),
         timed: sumIf(timed),
         seconds:
           sql<number>`COALESCE(SUM(CASE WHEN ${timed} THEN TIMESTAMPDIFF(SECOND, ${applications.submittedAt}, ${applications.approvedAt}) END),0)`.mapWith(
@@ -76,6 +90,14 @@ export async function ownerStatistics(asOf = new Date()) {
           ),
       })
       .from(applications)
+      .leftJoin(
+        workClaims,
+        and(
+          eq(workClaims.applicationId, applications.id),
+          eq(workClaims.round, applications.submissionCount),
+          sql`${applications.status} IN ('submitted','under_review','pending_admin')`
+        )
+      )
       .where(lt(applications.submittedAt, asOf))
       .groupBy(applications.researchType)
       .orderBy(desc(count()), applications.researchType),
@@ -99,9 +121,8 @@ export async function ownerStatistics(asOf = new Date()) {
       .where(and(gte(requests.createdAt, since), lt(requests.createdAt, asOf)))
       .groupBy(requestMonth),
   ]);
-  const total = (
-    key: "total" | "approved" | "rejected" | "timed" | "seconds"
-  ) => byType.reduce((sum, row) => sum + row[key], 0);
+  const total = (key: Exclude<keyof (typeof byType)[number], "type">) =>
+    byType.reduce((sum, row) => sum + row[key], 0);
   const approved = total("approved");
   const decided = approved + total("rejected");
   const timedCount = total("timed");
@@ -111,6 +132,12 @@ export async function ownerStatistics(asOf = new Date()) {
       applications: total("total"),
       approved,
       decided,
+      pending: total("pending"),
+      held: total("held"),
+      revisions: total("revisions"),
+      archived: total("archived"),
+      retracted: total("retracted"),
+      unverifiedDecisions: total("rawDecisions") - decided - total("retracted"),
       averageHours: timedCount ? total("seconds") / timedCount / 3600 : null,
       researchTypes: byType.map(({ type, total }) => ({ type, total })),
     },

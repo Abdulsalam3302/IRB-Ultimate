@@ -43,7 +43,7 @@ async function fixture(options: { snapshot?: string; patch?: Record<string, unkn
   userIds.push(owner);
   const reviewer = (await db.insert(users).values({ openId: `screening-reviewer-${token}`, loginMethod: "test", role: "user" }))[0].insertId;
   userIds.push(reviewer);
-  const member = (await db.insert(committeeMembers).values({ userId: reviewer, isActive: true, specialization: "Synthetic research ethics" }))[0].insertId; memberIds.push(member);
+  const member = (await db.insert(committeeMembers).values({ userId: reviewer, isActive: true, appointedAt:new Date(), qualificationReference:"Synthetic test appointment", specialization: "Synthetic research ethics" }))[0].insertId; memberIds.push(member);
   const app = (await db.insert(applications).values({ applicantId: owner, status: "under_review", submittedAt: new Date(), ...protocol() }))[0].insertId; appIds.push(app);
   await db.insert(reviewAssignments).values({ applicationId: app, committeeMemberId: member, assignedBy: "system", expiresAt: new Date(Date.now() + 3600_000) });
   const snapshot = options.snapshot ?? JSON.stringify({ ...protocol(), allowAiScreening: true, ...options.patch, applicantId: owner, id: app, status: "under_review" });

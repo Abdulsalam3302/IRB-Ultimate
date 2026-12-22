@@ -134,7 +134,7 @@ export function OperationsOverview({
       l("Retractions", "الموافقات المسحوبة"),
       totals?.retracted,
     ],
-    ["hidden", l("Archived", "المؤرشفة"), totals?.archived],
+    ["hidden", l("Hidden records", "السجلات المخفية"), totals?.archived],
   ] as const;
   return (
     <div className="space-y-5">

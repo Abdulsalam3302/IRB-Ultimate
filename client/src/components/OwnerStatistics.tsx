@@ -2,6 +2,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { useT } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
 import { RefreshCw } from "lucide-react";
+import { PrivilegedMembers } from "./PrivilegedMembers";
 import { ReadError } from "./OwnerOversight";
 import { Button } from "./ui/button";
 import {
@@ -50,10 +51,12 @@ export function OwnerStatistics() {
     timeZone: "UTC",
   });
   const owner = user?.isOwner === true && user.role === "admin";
+  const utils = trpc.useUtils();
   const query = trpc.reports.statistics.useQuery(undefined, {
     enabled: owner,
     retry: false,
     staleTime: 30000,
+    refetchInterval: 60_000,
   });
   if (!owner) return null;
   if (query.isLoading)
@@ -62,7 +65,13 @@ export function OwnerStatistics() {
         {l("Loading statistics…", "جارٍ تحميل الإحصائيات…")}
       </p>
     );
-  if (query.isError || !query.data) return <ReadError retry={query.refetch} />;
+  if (query.isError || !query.data)
+    return (
+      <>
+        <ReadError retry={query.refetch} />
+        <PrivilegedMembers />
+      </>
+    );
   const { advisory, formal, months } = query.data;
   const peak = Math.max(
     1,
@@ -105,52 +114,16 @@ export function OwnerStatistics() {
         <Button
           variant="outline"
           size="sm"
-          onClick={() => void query.refetch()}
+          onClick={() => {
+            void query.refetch();
+            void utils.memberStatistics.invalidate();
+          }}
           disabled={query.isFetching}
         >
           <RefreshCw className="size-4" aria-hidden />
           {l("Refresh", "تحديث")}
         </Button>
       </div>
-      <Card className="border-primary/20">
-        <CardHeader>
-          <CardTitle>
-            {l("Advisory submissions", "الطلبات الاستشارية")}
-          </CardTitle>
-          <CardDescription>
-            {l(
-              "Each submitted revision counts once. Saved drafts and private pre-registration receipts are excluded.",
-              "تُحتسب كل نسخة مُرسلة مرة واحدة. تُستبعد المسودات المحفوظة وإيصالات التسجيل الأولي الخاصة."
-            )}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Totals
-            values={[
-              [
-                l("Distinct applications", "الطلبات دون تكرار"),
-                number.format(advisory.applications),
-              ],
-              [
-                l("Submitted versions", "النسخ المرسلة"),
-                number.format(advisory.versions),
-              ],
-              [
-                l("Queued or running", "في الانتظار أو قيد الفحص"),
-                number.format(advisory.processing),
-              ],
-              [
-                l("Flagged without feedback", "تحتاج متابعة دون ملاحظات"),
-                number.format(advisory.attention),
-              ],
-              [
-                l("With feedback", "نسخ بملاحظات"),
-                number.format(advisory.feedback),
-              ],
-            ]}
-          />
-        </CardContent>
-      </Card>
       <Card>
         <CardHeader>
           <CardTitle>{l("Formal applications", "الطلبات الرسمية")}</CardTitle>
@@ -180,10 +153,67 @@ export function OwnerStatistics() {
                   : "—",
               ],
               [l("Mean time to approval", "متوسط مدة الموافقة"), average],
+              [
+                l("Awaiting decision", "بانتظار القرار"),
+                number.format(formal.pending),
+              ],
+              [l("On hold", "معلّقة"), number.format(formal.held)],
+              [
+                l("In revision", "قيد التعديل"),
+                number.format(formal.revisions),
+              ],
+              [l("Retracted", "المسحوبة"), number.format(formal.retracted)],
+              [l("Archived", "المؤرشفة"), number.format(formal.archived)],
+              [
+                l("Unverified decisions", "قرارات غير موثّقة"),
+                number.format(formal.unverifiedDecisions),
+              ],
             ]}
           />
         </CardContent>
       </Card>
+      <PrivilegedMembers />
+      {advisory.versions > 0 && (
+        <Card className="border-primary/20">
+          <CardHeader>
+            <CardTitle>
+              {l("Advisory submissions", "الطلبات الاستشارية")}
+            </CardTitle>
+            <CardDescription>
+              {l(
+                "Each submitted revision counts once. Saved drafts and private pre-registration receipts are excluded.",
+                "تُحتسب كل نسخة مُرسلة مرة واحدة. تُستبعد المسودات المحفوظة وإيصالات التسجيل الأولي الخاصة."
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Totals
+              values={[
+                [
+                  l("Distinct applications", "الطلبات دون تكرار"),
+                  number.format(advisory.applications),
+                ],
+                [
+                  l("Submitted versions", "النسخ المرسلة"),
+                  number.format(advisory.versions),
+                ],
+                [
+                  l("Queued or running", "في الانتظار أو قيد الفحص"),
+                  number.format(advisory.processing),
+                ],
+                [
+                  l("Flagged without feedback", "تحتاج متابعة دون ملاحظات"),
+                  number.format(advisory.attention),
+                ],
+                [
+                  l("With feedback", "نسخ بملاحظات"),
+                  number.format(advisory.feedback),
+                ],
+              ]}
+            />
+          </CardContent>
+        </Card>
+      )}
       <div className="grid gap-5 lg:grid-cols-2 items-start">
         <Card>
           <CardHeader>

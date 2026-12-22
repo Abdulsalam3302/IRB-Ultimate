@@ -1,3 +1,5 @@
+import { availableWork, assertActionable, notifyPool, notifyAdministrators } from "./services/workControl";
+import { workClaims } from "../drizzle/workSchema";
 import { committeeVote, type CommitteeVote } from "../shared/committeeVote";
 import { draftRevision, formalSubmissionRevision } from "./services/submissionRevision";
 import type { ScreeningConsent } from "../shared/submissionConsent";
@@ -490,7 +492,7 @@ export async function getAdminApplicationList() {
   const db = await getDb();
   if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
   return db.select({
-    id: applications.id, applicantId: applications.applicantId,
+    id: applications.id, applicantId: applications.applicantId, submissionCount: applications.submissionCount,
     applicantName: users.name, applicantEmail: users.email,
     awaitingDecision: sql<boolean>`CASE WHEN ${awaitingDecision} THEN 1 ELSE 0 END`.mapWith(value => Number(value) === 1),
     recordedDecision: recordedDecisionColumn(),
@@ -629,21 +631,13 @@ export async function submitApplicationForReview(applicationId: number, applican
     if (consent.revision !== await formalSubmissionRevision(tx, app)) throw new TRPCError({
       code: "CONFLICT", message: "The application changed. Review the new version and confirm screening again.",
     });
-    const rows = await tx.select({ member: committeeMembers }).from(committeeMembers)
-      .innerJoin(users, eq(users.id, committeeMembers.userId))
-      .where(and(eq(committeeMembers.isActive, true), sql`${committeeMembers.appointedAt} IS NOT NULL`, sql`CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10`, ne(committeeMembers.userId, applicantId), sql`COALESCE(${users.loginMethod}, '') NOT IN ('digital_reviewer', 'deleted')`, sql`${users.openId} NOT LIKE 'digital-reviewer:%'`))
-      .orderBy(committeeMembers.totalAssignments, committeeMembers.id);
-    const requiredMembers = app.irbCategory === "full_board" ? 5 : 1;
-    const selected = Array.from(new Map(rows.map(r => [r.member.userId, r.member])).values()).slice(0, requiredMembers);
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-    // Previous-round votes must never count towards a revised protocol.
+    // Open reviewer slots to all independent appointees. Retire the prior
+    // round atomically. No staff account receives automatic access to the packet.
     await tx.update(reviewAssignments).set({ status: "expired" }).where(eq(reviewAssignments.applicationId, applicationId));
-    for (const member of selected) {
-      await tx.insert(reviewAssignments).values({ applicationId, committeeMemberId: member.id, assignedBy: "system", status: "pending", expiresAt });
-      await tx.update(committeeMembers).set({ totalAssignments: sql`${committeeMembers.totalAssignments} + 1` }).where(eq(committeeMembers.id, member.id));
-    }
-    const nextStatus = selected.length >= requiredMembers ? "under_review" : "pending_admin";
+    await tx.delete(workClaims).where(eq(workClaims.applicationId, applicationId));
+    const nextStatus = "pending_admin" as const;
+    await notifyPool(tx, applicantId, applicationId);
     await tx.update(applications).set({ status: nextStatus, submittedAt: now, humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null, ...(app.submittedAt ? { submissionCount: sql`${applications.submissionCount} + 1` } : {}) }).where(eq(applications.id, applicationId));
     const [version] = await tx.select({ max: sql<number>`COALESCE(MAX(${applicationVersions.version}), 0)` }).from(applicationVersions).where(eq(applicationVersions.applicationId, applicationId));
     const snapshot = Object.fromEntries([...GATEWAY_FIELDS, ...STAGE2_FIELDS, "nbceCertificateUrl",
@@ -652,15 +646,15 @@ export async function submitApplicationForReview(applicationId: number, applican
     const submittedContent = await draftRevision(tx, app);
     await tx.insert(applicationVersions).values({ applicationId, version: Number(version.max) + 1, snapshot: JSON.stringify(snapshot), status: nextStatus, stage1AiScore: app.stage1AiScore, stage2AiScore: app.stage2AiScore });
     await tx.insert(applicationScreeningJobs).values({ applicationId, applicantId, applicationVersion: Number(version.max) + 1,
-      snapshotJson: JSON.stringify({ ...app, submittedContent, allowAiScreening: consent.allowAiScreening, status: nextStatus, submittedAt: now.toISOString(), humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null,
+      snapshotJson: JSON.stringify({ ...app, submittedContent, poolNotified:true, allowAiScreening: consent.allowAiScreening, status: nextStatus, submittedAt: now.toISOString(), humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null,
         submissionCount: app.submittedAt ? app.submissionCount + 1 : app.submissionCount }) });
-    await tx.insert(auditLog).values({ applicationId, userId: applicantId, actorRole: auditActorRole(applicantId), action: "application_submitted", details: `Submission v${Number(version.max) + 1}. MiniMax screening authorized for this version. Assigned to ${selected.length} human committee members. Qualified human decision required.` });
-    return { app, selected, nextStatus, activeMemberCount: rows.length, alreadySubmitted: false };
+    await tx.insert(auditLog).values({ applicationId, userId: applicantId, actorRole: auditActorRole(applicantId), action: "application_submitted", details: `Submission v${Number(version.max) + 1}. Screening authorized for this version. Opened shared queue. Qualified human decision required.` });
+    return { app, selected: [], nextStatus, alreadySubmitted: false };
   });
 }
 
 /** Preserve the original decision and append the withdrawal attribution atomically.
- * Keep withdrawal available to appointed administrators while new issuance is paused. */
+ * Keep withdrawal available to appointed decision makers while new issuance is paused. */
 export async function retractApprovedStudy(input: {
   actorUserId: number; applicationId: number; reason: string; minutesReference: string;
 }) {
@@ -673,10 +667,10 @@ export async function retractApprovedStudy(input: {
     const [actor] = await tx.select({user: users, seat: committeeMembers}).from(users)
       .innerJoin(committeeMembers, eq(committeeMembers.userId,users.id))
       .where(and(eq(users.id,input.actorUserId),eq(committeeMembers.isActive,true))).limit(1).for("update");
-    if (!actor || actor.user.role !== "admin" || actor.user.id === app.applicantId ||
+    if (!actor || (actor.user.role !== "admin" && !actor.seat.isSenior) || actor.user.id === app.applicantId ||
         !actor.seat.appointedAt || (actor.seat.qualificationReference?.trim().length ?? 0) < 10 ||
         ["digital_reviewer","deleted"].includes(actor.user.loginMethod ?? "") || actor.user.openId.startsWith("digital-reviewer:")) {
-      throw new TRPCError({ code:"FORBIDDEN", message:"Independent appointed administrator required." });
+      throw new TRPCError({ code:"FORBIDDEN", message:"Independent appointed decision maker required." });
     }
     if (app.status !== "approved" || !app.approvedAt || !app.irbNumber || !/^[A-Za-z0-9-]{6,64}$/.test(app.irbNumber) ||
         app.retractedAt != null || app.retractedByUserId != null || !app.humanDecisionAt ||
@@ -689,9 +683,10 @@ export async function retractApprovedStudy(input: {
       retractionReason:input.reason, retractionCertificateUrl:null,
     }).where(eq(applications.id,app.id));
     await tx.insert(auditLog).values({
-      applicationId:app.id, userId:actor.user.id, actorRole:"admin", action:"admin_retracted",
+      applicationId:app.id, userId:actor.user.id, actorRole:actor.user.role==="admin"?"admin":"senior", action:"admin_retracted",
       details:`Withdrawal record ${input.minutesReference}`,
     });
+    if (actor.user.role !== "admin") await notifyAdministrators(tx, actor.user.id, "admin_retracted", app.id);
     return app;
   });
 }
@@ -716,6 +711,7 @@ export function validDecisionReferences(record: DecisionReferences) {
 
 /** Final decisions require an explicitly appointed independent human signer. */
 export async function finalizeApplicationDecision(input: DecisionReferences & {
+  decisionBasis?: "delegated" | "minutes";
   escalationResolution?: string; committeeVote?: CommitteeVote; approvalPacketVerified?: true;
   applicationId: number; actorUserId: number; decision: "approved" | "rejected"; notes: string; round:number; assessedCategory:NonNullable<Application["irbCategory"]>; independent:true; signatoryVerified: true;
 }) {
@@ -731,6 +727,7 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
       throw new TRPCError({ code: "FORBIDDEN", message: "An independent, appointed senior committee member must record the decision." });
     }
     if (!["under_review", "pending_admin"].includes(app.status) || !app.submittedAt) throw new TRPCError({ code: "CONFLICT", message: "A decision can only be made on a submitted application awaiting human review." });
+    await assertActionable(tx, app, input.actorUserId);
     if (input.signatoryVerified !== true || !validDecisionReferences(input))
       throw new TRPCError({code:"BAD_REQUEST",message:"Check the issuing institution, registration, signatory authorization and minutes references."});
     if (input.round!==app.submissionCount || input.assessedCategory!==app.irbCategory || input.independent !== true || input.notes.trim().length<20)
@@ -751,10 +748,12 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     const required = app.irbCategory === "full_board" ? 3 : 1;
     const approvals = recommendations("approved");
     const rejections = recommendations("rejected");
-    if (input.decision === "rejected" && (rejections < required || rejections <= approvals)) {
+    if (input.decisionBasis !== undefined && !["delegated","minutes"].includes(input.decisionBasis))
+      throw new TRPCError({ code:"BAD_REQUEST", message:"Unsupported decision process." });
+    if (!input.decisionBasis && input.decision === "rejected" && (rejections < required || rejections <= approvals)) {
       throw new TRPCError({ code: "PRECONDITION_FAILED", message: `At least ${required} independent rejection recommendation(s) and a majority are required.` });
     }
-    if (input.decision === "approved" && (approvals < required || rejections > 0)) {
+    if (!input.decisionBasis && input.decision === "approved" && (approvals < required || rejections > 0)) {
       throw new TRPCError({ code: "PRECONDITION_FAILED", message: `At least ${required} independent human approval(s) and resolution of committee rejections are required.` });
     }
     // Lock the current version and its job in the same transaction as the
@@ -779,12 +778,21 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"Verify the complete study packet and signed resolution before recording approval."});
     // Expedited reviewers can refer for rejection, never reject alone.
     const requireVote = app.irbCategory === "full_board" || input.decision === "rejected";
+    // One authorized signer may record an existing signed committee decision
+    // without duplicating its votes online. Delegation never covers rejections.
+    if (input.decisionBasis === "delegated" &&
+        (app.irbCategory !== "expedited" || input.decision !== "approved" || route !== "standard" || rejections > 0))
+      throw new TRPCError({code:"PRECONDITION_FAILED",message:"Delegated review requires an eligible expedited approval with no unresolved concerns."});
+    if (input.decisionBasis === "minutes" && !requireVote)
+      throw new TRPCError({code:"PRECONDITION_FAILED",message:"Select the applicable decision process for this category."});
     if (requireVote && !committeeVote.safeParse(input.committeeVote).success)
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"Record the full committee's quorum and majority from the signed minutes."});
     const status = input.decision === "approved" ? "approved" : app.submissionCount >= 2 ? "permanently_rejected" : "rejected";
     const irbNumber = input.decision === "approved" ? `IRB-SA-${new Date().getUTCFullYear()}-${randomBytes(10).toString("hex").toUpperCase()}` : null;
     await tx.update(applications).set({ status, irbNumber, humanDecisionAt: new Date(), humanDecisionByUserId: input.actorUserId, adminNotes: input.notes || null, approvedAt: input.decision === "approved" ? new Date() : null, rejectionReason: input.decision === "rejected" ? input.notes || "Application rejected by the human committee" : null, certificateUrl: null }).where(eq(applications.id, app.id));
     await tx.update(reviewAssignments).set({ status: "expired" }).where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "pending")));
+    await tx.delete(workClaims).where(eq(workClaims.applicationId, app.id));
+    if (actor.user.role !== "admin") await notifyAdministrators(tx, actor.user.id, input.decision === "approved" ? "admin_approved" : "admin_rejected", app.id);
     // These references belong only to the private decision audit, never to the
     // application fields used in certificates, public verification or email.
     await tx.insert(auditLog).values({
@@ -797,6 +805,7 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
         ncbeRegistrationReference: input.ncbeRegistrationReference.trim(),
         signatoryAuthorizationReference: input.signatoryAuthorizationReference.trim(),
         minutesReference: input.minutesReference.trim(),
+        decisionBasis: input.decisionBasis ?? "recommendations",
         signatoryVerified: input.signatoryVerified,
         approvalPacketVerified: input.decision === "approved" ? true : undefined,
         screeningVersion: job.applicationVersion,
@@ -861,7 +870,7 @@ export const reportedDecisions = {
 };
 
 // Count only submissions for which this round has no recorded decision.
-export const awaitingDecision = sql`(${applications.status} IN ('submitted','under_review','pending_admin')
+export const awaitingDecision = sql`(${availableWork()} AND ${applications.status} IN ('submitted','under_review','pending_admin')
   AND ${applications.submittedAt} IS NOT NULL
   AND (${applications.humanDecisionAt} IS NULL OR ${applications.humanDecisionAt} < ${applications.submittedAt}))`;
 
@@ -1065,24 +1074,6 @@ export async function createReviewAssignment(data: InsertReviewAssignment) {
   return result[0].insertId;
 }
 
-/** Lock the parent before assigning to serialize assignments with final decisions. */
-export async function assignHumanReviewer(applicationId: number, committeeMemberId: number) {
-  const dbi = await getDb();
-  if (!dbi) throw new Error("Database not available");
-  return dbi.transaction(async tx => {
-    const [app] = await tx.select().from(applications).where(eq(applications.id, applicationId)).for("update");
-    if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-    if (!["under_review", "pending_admin"].includes(app.status)) throw new TRPCError({ code: "CONFLICT", message: "Application is not awaiting committee review." });
-    const [record] = await tx.select({ member: committeeMembers, user: users }).from(committeeMembers).innerJoin(users, eq(users.id, committeeMembers.userId)).where(eq(committeeMembers.id, committeeMemberId));
-    if (!record || !record.member.isActive || !record.member.appointedAt || !record.member.qualificationReference || record.user.loginMethod === "digital_reviewer" || record.user.openId.startsWith("digital-reviewer:") || record.user.id === app.applicantId) throw new TRPCError({ code: "BAD_REQUEST", message: "Select an independently appointed human reviewer." });
-    const existing = await tx.select().from(reviewAssignments).where(and(eq(reviewAssignments.applicationId, applicationId), eq(reviewAssignments.committeeMemberId, committeeMemberId), ne(reviewAssignments.status, "expired")));
-    if (existing.length) throw new TRPCError({ code: "CONFLICT", message: "Reviewer already assigned to this submission." });
-    const inserted = await tx.insert(reviewAssignments).values({ applicationId, committeeMemberId, assignedBy: "admin", status: "pending", expiresAt: new Date(Date.now() + 86_400_000) });
-    await tx.update(committeeMembers).set({ totalAssignments: sql`${committeeMembers.totalAssignments} + 1` }).where(eq(committeeMembers.id, committeeMemberId));
-    return inserted[0].insertId;
-  });
-}
-
 /** A single vote and its counters are committed together, exactly once. */
 export async function recordHumanReview(input: { reviewId: number; userId: number; decision: "approved" | "rejected"; comments?: string }) {
   const dbi = await getDb();
@@ -1092,9 +1083,10 @@ export async function recordHumanReview(input: { reviewId: number; userId: numbe
   return dbi.transaction(async tx => {
     const [app] = await tx.select().from(applications).where(eq(applications.id, lookup.applicationId)).for("update");
     if (!app || !["under_review", "pending_admin"].includes(app.status)) throw new TRPCError({ code: "CONFLICT", message: "Application is no longer accepting committee votes." });
+    await assertActionable(tx, app);
     const [review] = await tx.select().from(reviewAssignments).where(eq(reviewAssignments.id, input.reviewId)).for("update");
-    const [record] = await tx.select({ member: committeeMembers, user: users }).from(committeeMembers).innerJoin(users, eq(users.id, committeeMembers.userId)).where(eq(committeeMembers.id, review.committeeMemberId));
-    if (!record || record.user.id !== input.userId || !record.member.isActive || !record.member.appointedAt || !record.member.qualificationReference || record.user.loginMethod === "digital_reviewer" || record.user.openId.startsWith("digital-reviewer:") || record.user.id === app.applicantId) throw new TRPCError({ code: "FORBIDDEN", message: "Only the independent appointed human reviewer may vote." });
+    const [record] = await tx.select({ member: committeeMembers, user: users }).from(committeeMembers).innerJoin(users, eq(users.id, committeeMembers.userId)).where(eq(committeeMembers.id, review.committeeMemberId)).for("update");
+    if (!record || record.user.id !== input.userId || !record.member.isActive || !record.member.appointedAt || (record.member.qualificationReference?.trim().length ?? 0) < 10 || ["digital_reviewer","deleted"].includes(record.user.loginMethod ?? "") || record.user.openId.startsWith("digital-reviewer:") || record.user.id === app.applicantId) throw new TRPCError({ code: "FORBIDDEN", message: "Only the independent appointed human reviewer may vote." });
     const now = new Date();
     if (review.status !== "pending" || review.expiresAt.getTime() <= now.getTime()) throw new TRPCError({ code: "CONFLICT", message: "Review is already completed or expired." });
     await tx.update(reviewAssignments).set({ status: input.decision, comments: input.comments || null, respondedAt: now }).where(eq(reviewAssignments.id, input.reviewId));
@@ -1114,13 +1106,17 @@ export async function recordHumanReview(input: { reviewId: number; userId: numbe
     const threshold = app.irbCategory === "full_board" ? 3 : 1;
     if (approvals >= threshold || rejections >= threshold) await tx.update(applications).set({ status: "pending_admin" }).where(eq(applications.id, app.id));
     await tx.insert(auditLog).values({ applicationId: app.id, userId: input.userId, actorRole: auditActorRole(input.userId), action: `review_${input.decision}`, details: input.comments || `Human committee reviewer ${input.decision} the application.` });
+    if (record.member.isSenior && record.user.role !== "admin") await notifyAdministrators(tx, input.userId, `review_${input.decision}`, app.id);
     return { success: true, approvals, rejections, applicationId: app.id, applicantId: app.applicantId };
   });
 }
 
-export async function getReviewsByApplication(applicationId: number) {
+export async function getReviewsByApplication(applicationId: number, activeOnly=false) {
   const db = await getDb();
   if (!db) return [];
+  if (activeOnly) return db.select(getTableColumns(reviewAssignments)).from(reviewAssignments)
+    .innerJoin(applications,eq(applications.id,reviewAssignments.applicationId))
+    .where(and(eq(reviewAssignments.applicationId,applicationId),availableWork(),inArray(applications.status,["pending_admin","under_review"])));
   return db.select().from(reviewAssignments).where(eq(reviewAssignments.applicationId, applicationId)).orderBy(desc(reviewAssignments.assignedAt));
 }
 

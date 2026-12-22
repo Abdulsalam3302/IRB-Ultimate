@@ -1,3 +1,4 @@
+import { availableWork } from "./workControl";
 import { and, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { applications, auditLog, committeeMembers, notifications, reviewAssignments, users } from "../../drizzle/schema";
 import { auditActorRole, getDb } from "../db";
@@ -7,8 +8,8 @@ import { safeLogError } from "../_core/safeLog";
 
 /**
  * 24-hour review service standard. Automated screening starts at submission;
- * this sweep keeps human review moving. It is self-healing: every awaiting
- * application is topped up to its required number of independent reviewers
+ * the shared queue gets first choice. After 24 hours or a lapsed assignment,
+ * the sweep tops up to the required number of independent reviewers
  * (5 for full board, otherwise 1) counting live assignments and votes already
  * cast, so a lapse, a crash mid-sweep or an older orphaned record is repaired
  * on the next run. Each application is handled under its row lock, so
@@ -50,6 +51,7 @@ const scoped = (ids?: number[]) => (ids && ids.length ? inArray(applications.id,
 
 /** Awaiting applications (never a decision on the current submission). Legacy resubmissions may retain an older humanDecisionAt. */
 const awaitingDecision = () => and(
+  availableWork(),
   inArray(applications.status, [...AWAITING]),
   sql`${applications.submittedAt} IS NOT NULL`,
   or(isNull(applications.humanDecisionAt), lt(applications.humanDecisionAt, applications.submittedAt)),
@@ -62,7 +64,7 @@ async function topUpApplication(applicationId: number, now: Date, scope: SweepSc
   const db = await getDb(); if (!db) return [];
   return db.transaction(async tx => {
     const [app] = await tx.select({ id: applications.id, status: applications.status, applicantId: applications.applicantId, irbCategory: applications.irbCategory })
-      .from(applications).where(eq(applications.id, applicationId)).for("update");
+      .from(applications).where(and(eq(applications.id, applicationId),awaitingDecision())).for("update");
     if (!app || !AWAITING.includes(app.status as typeof AWAITING[number])) return [];
     // Retire lapsed pending assignments for this application only.
     await tx.update(reviewAssignments).set({ status: "expired" })
@@ -110,7 +112,12 @@ export async function reassignExpiredReviews(actorUserId: number | null = null, 
     .leftJoin(reviewAssignments, and(eq(reviewAssignments.applicationId, applications.id),
       or(inArray(reviewAssignments.status, ["approved", "rejected"]), and(eq(reviewAssignments.status, "pending"), gt(reviewAssignments.expiresAt, now)))))
     .leftJoin(committeeMembers, and(eq(committeeMembers.id,reviewAssignments.committeeMemberId),eq(committeeMembers.isActive,true)))
-    .where(and(awaitingDecision(), scoped(scope.applicationIds)))
+    // Leave the first 24 hours to voluntary claims. Recover an expired
+    // assignment immediately, and fall back to load balancing for overdue cases.
+    .where(and(awaitingDecision(), scoped(scope.applicationIds), or(
+      lte(applications.submittedAt,new Date(now.getTime()-ASSIGNMENT_MS)),
+      sql`EXISTS (SELECT 1 FROM review_assignments past WHERE past.applicationId=${applications.id} AND (past.expiresAt >= ${applications.submittedAt} OR (${applications.submissionCount}=1 AND ${applications.status}='under_review')) AND past.expiresAt <= CURRENT_TIMESTAMP)`
+    )))
     .groupBy(applications.id, applications.irbCategory, applications.submittedAt)
     .having(sql`COUNT(DISTINCT ${committeeMembers.userId}) < CASE WHEN ${applications.irbCategory} = 'full_board' THEN 5 ELSE 1 END`)
     .orderBy(applications.submittedAt).limit(SWEEP_LIMIT);
@@ -149,7 +156,7 @@ async function remindDueSoon(now: Date, scope: SweepScope): Promise<number> {
     .innerJoin(committeeMembers, eq(committeeMembers.id, reviewAssignments.committeeMemberId))
     .innerJoin(applications, eq(applications.id, reviewAssignments.applicationId))
     .where(and(eq(reviewAssignments.status, "pending"), gt(reviewAssignments.expiresAt, now), lte(reviewAssignments.expiresAt, new Date(now.getTime() + DUE_SOON_MS)),
-      eq(committeeMembers.isActive, true), inArray(applications.status, [...AWAITING]), scoped(scope.applicationIds)))
+      eq(committeeMembers.isActive, true), availableWork(), inArray(applications.status, [...AWAITING]), scoped(scope.applicationIds)))
     .orderBy(reviewAssignments.expiresAt).limit(SWEEP_LIMIT);
   let sent = 0;
   for (const row of due) {

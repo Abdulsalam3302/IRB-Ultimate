@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
@@ -7,6 +7,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
+import { SeniorActionNotice, useCommitteeRefresh } from "@/components/CommitteeWork";
+import { committeeVote } from "@shared/committeeVote";
 
 export function levelLabel(level: string | undefined, ar: boolean) {
   switch (level) {
@@ -140,6 +142,8 @@ export function AppointmentForm({
   const applied = async () => {
     await Promise.all([
       utils.governance.profile.invalidate(),
+      utils.work.invalidate(),
+      utils.memberStatistics.invalidate(),
       ...(admin
         ? [
             utils.admin.allCommitteeMembers.invalidate(),
@@ -176,8 +180,10 @@ export function AppointmentForm({
     onError: failed,
   });
   const pending = add.isPending || remove.isPending;
-  const choices = ["committee", "senior"].filter(l => l !== current);
-  if (person.seat && person.role !== "admin") choices.push("user");
+  const choices = (admin ? ["committee", "senior"] : ["committee"]).filter(l => l !== current);
+  if (admin && person.seat && person.role !== "admin") choices.push("user");
+  if (!admin && (person.seat || person.role !== "user"))
+    return <p>{ar ? "يمكنك تعيين مقدم طلب بلا عضوية في اللجنة كمراجع فقط." : "You can appoint only applicants without a committee seat as reviewers."}</p>;
   if (person.role === "admin" && active)
     return <p>{ar ? "حساب إداري محمي" : "Protected administrator account"}</p>;
   return (
@@ -229,6 +235,7 @@ export function AppointmentForm({
         {levelLabel(person.role === "admin" ? "admin" : current, ar)}
       </p>
       <fieldset disabled={pending} className="grid gap-3">
+        {!admin && <p>{ar ? "التعيين بصفة مراجع في اللجنة" : "Appoint as committee reviewer"}</p>}
         {admin && (
           <label>
             {ar ? "الدور الجديد" : "New role"}
@@ -419,14 +426,16 @@ export function SeniorQueues({
   appealsOnly?: boolean;
 }) {
   const ar = useArabic();
+  const refresh = useCommitteeRefresh();
   const cases = trpc.governance.cases.useQuery(undefined, {
     enabled: !appealsOnly,
+    refetchInterval: 12_000,
   });
-  const appeals = trpc.governance.pending.useQuery();
+  const appeals = trpc.governance.pending.useQuery(undefined, { refetchInterval: 12_000 });
   const resolve = trpc.governance.resolve.useMutation({
     onError: problem,
-    onSuccess: () => {
-      void appeals.refetch();
+    onSuccess: (_, input) => {
+      void refresh(input.applicationId);
       toast.success(ar ? "تم تسجيل النتيجة" : "Outcome recorded");
     },
   });
@@ -651,18 +660,37 @@ export function ApplicantAppeal({ app }: { app: CaseInfo }) {
 }
 
 export function DecisionPanel({ app }: { app: CaseInfo }) {
-  const ar = useArabic(),
-    utils = trpc.useUtils();
+  const ar = useArabic();
+  const refresh = useCommitteeRefresh();
+  const utils = trpc.useUtils();
   const profile = trpc.governance.profile.useQuery();
+  const queue = trpc.work.list.useQuery({ applicationId: app.id }, {
+    enabled: !!profile.data?.appointed && ["admin", "senior"].includes(profile.data.level),
+    gcTime: 0,
+    retry: false,
+  });
+  const entry = queue.data?.entries.find(item => item.id === app.id && item.round === app.submissionCount);
+  const available = !queue.isError && queue.data?.editor && (entry?.claim === "open" || entry?.claim === "mine");
+  // A decision or new round in another tab ends this view, even if the
+  // application itself finished screening and no longer polls for updates.
+  const ended = queue.isSuccess && queue.data.editor && !entry;
+  useEffect(() => {
+    if (ended) void utils.application.getById.invalidate({ id: app.id });
+  }, [ended, app.id, utils]);
   const [choice, setChoice] = useState("");
+  const [category, setCategory] = useState("");
   const needsVote = app.irbCategory === "full_board" || choice === "rejected";
+  const decisionBasis = category !== app.irbCategory || !choice ? undefined
+    : needsVote ? "minutes"
+    : choice === "approved" && app.irbCategory === "expedited" && app.decisionRoute === "standard"
+      ? "delegated" : undefined;
   const decide = trpc.admin.finalDecision.useMutation({
-    onError: problem,
+    onError: error => {
+      problem(error);
+      if (error.data?.code === "CONFLICT" || error.data?.code === "FORBIDDEN") void refresh(app.id);
+    },
     onSuccess: result => {
-      void utils.application.getById.invalidate({ id: app.id });
-      void utils.governance.cases.invalidate();
-      void utils.admin.invalidate();
-      void utils.aiSwarm.formalQueue.invalidate();
+      void refresh(app.id);
       if (result.certificatePending) toast.warning(ar ? "حُفظ القرار. تعذّر تجهيز المستند. لا تكرر القرار." : "Decision saved. The document needs a retry. Do not sign again.");
       else toast.success(ar ? "تم توثيق قرار اللجنة وإنشاء المستند" : "Committee decision recorded and document generated");
     },
@@ -670,17 +698,22 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
   if (!profile.data || !["admin", "senior"].includes(profile.data.level))
     return null;
   return (
-    <Card>
+    <Card id="committee-decision" tabIndex={-1} className="scroll-mt-32">
       <CardContent className={block}>
         <h2 className="text-lg font-semibold">
           {ar ? "قرار اللجنة" : "Committee decision"}
         </h2>
+        {profile.data.level === "senior" && <SeniorActionNotice />}
         {!profile.data.appointed || !profile.data.issuanceEnabled ? (
           <p>
             {ar
               ? "يتطلب تسجيل القرارات تعييناً موثقاً وتفعيل الصلاحية المؤسسية."
               : "Recording a decision requires a verified appointment and enabled institutional authority."}
           </p>
+        ) : queue.isLoading ? (
+          <p role="status">{ar ? "جارٍ التحقق من حالة الطلب…" : "Checking case availability…"}</p>
+        ) : !available ? (
+          <p role="status">{ar ? "الطلب غير متاح للبت فيه الآن. راجع قائمة العمل لمعرفة حالته الحالية." : "This case is unavailable for a decision. Check its current status in the work queue."}</p>
         ) : !app.decisionRoute || app.decisionRoute === "blocked" ? (
           <p role="status">{ar ? "يلزم التحقق من سجل الفحص لهذه النسخة قبل القرار." : "Verify this version’s screening record before a decision."}</p>
         ) : app.decisionRoute === "pending" ? (
@@ -692,18 +725,35 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
               e.preventDefault();
               const data = new FormData(e.currentTarget);
               const assessedCategory = data.get("category");
-              if (!data.has("verified")) return;
+              const decision = data.get("decision");
+              if (!available || decide.isPending || decide.isSuccess || !data.has("verified") ||
+                  (decision !== "approved" && decision !== "rejected") || decision !== choice ||
+                  (decision === "approved" && !data.has("packet")) ||
+                  (needsVote && !data.has("chair"))) return;
               if (
                 assessedCategory !== "full_board" &&
                 assessedCategory !== "exempt" &&
                 assessedCategory !== "expedited"
               )
                 return;
+              if (assessedCategory !== app.irbCategory) {
+                toast.error(ar ? "تحقّق من تطابق فئة المراجعة مع الطلب." : "The review path must match the submitted category.");
+                return;
+              }
+              const vote = needsVote ? committeeVote.safeParse({
+                roster: Number(data.get("roster")), attending: Number(data.get("attending")),
+                supporting: Number(data.get("supporting")), chairOrDelegatePresent: true,
+                castingVoteForDecision: data.has("castingVote"),
+              }) : null;
+              if (vote && !vote.success) {
+                toast.error(ar ? "تحقق من النصاب والأغلبية. لا يُستخدم صوت الترجيح إلا عند التعادل." : "Check quorum and the majority in the signed minutes. A casting vote is valid only for a tie.");
+                return;
+              }
               decide.mutate({
                 applicationId: app.id,
                 round: app.submissionCount,
-                decision:
-                  data.get("decision") === "approved" ? "approved" : "rejected",
+                decision,
+                ...(decisionBasis && data.get("decisionBasis") === decisionBasis && { decisionBasis }),
                 assessedCategory,
                 notes: String(data.get("reason")),
                 issuingInstitution: String(data.get("issuingInstitution")),
@@ -714,11 +764,7 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
                 signatoryVerified: true,
                 ...(data.has("packet") && { approvalPacketVerified: true as const }),
                 ...(app.decisionRoute === "attention" && { escalationResolution: String(data.get("resolution")) }),
-                ...(needsVote && { committeeVote: {
-                  roster: Number(data.get("roster")), attending: Number(data.get("attending")),
-                  supporting: Number(data.get("supporting")), chairOrDelegatePresent: true as const,
-                  castingVoteForDecision: data.has("castingVote"),
-                }}),
+                ...(vote?.success && { committeeVote: vote.data }),
                 confirm: String(data.get("confirm")),
               });
             }}
@@ -727,8 +773,9 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
               {ar ? "مسار المراجعة الموثق" : "Verified review path"}
               <select
                 name="category"
+                onChange={e => setCategory(e.target.value)}
                 required
-                defaultValue=""
+                value={category}
                 className="block w-full rounded-md border bg-background p-2"
               >
                 <option value="" disabled>
@@ -749,7 +796,7 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
                 name="decision"
                 onChange={e => setChoice(e.target.value)}
                 required
-                defaultValue=""
+                value={choice}
                 className="block w-full rounded-md border bg-background p-2"
               >
                 <option value="" disabled>
@@ -759,6 +806,31 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
                 <option value="rejected">{ar ? "رفض" : "Reject"}</option>
               </select>
             </label>
+            {category && category !== app.irbCategory && (
+              <p role="alert" className="text-destructive">
+                {ar ? "يجب أن يتطابق المسار مع الفئة المقدّمة." : "The review path must match the submitted category."}
+              </p>
+            )}
+            {decisionBasis && (
+              <fieldset key={`${category}-${choice}`} className="rounded-lg border bg-muted/25 p-4">
+                <legend className="px-1 font-medium">
+                  {ar ? "تسجيل قرار مباشر (اختياري)" : "Record a direct decision (optional)"}
+                </legend>
+                <label className="flex items-start gap-2">
+                  <input name="decisionBasis" type="checkbox" value={decisionBasis} className="mt-1 shrink-0" />
+                  {decisionBasis === "delegated"
+                    ? ar
+                      ? "بصفتي رئيس اللجنة أو مفوّضاً منه، راجعت هذه النسخة شخصياً وأُجيزها ضمن صلاحيات المراجعة المعجّلة الموثّقة."
+                      : "As the chair or an authorized delegate, I personally reviewed this version and approve it under my documented expedited review authority."
+                    : ar
+                      ? "أنقل قرار اللجنة من محضر موقّع لهذه النسخة. سأُدخل عدد الحضور والأصوات الفعلية أدناه."
+                      : "I am recording the committee’s decision from signed minutes for this version. I will enter the actual attendance and vote counts below."}
+                </label>
+                <p className="mt-2 text-muted-foreground">
+                  {ar ? "اترك الخيار دون تحديد لاعتماد توصيات المراجعين المسجّلة في المنصة." : "Leave unchecked to use the reviewer recommendations recorded on the platform."}
+                </p>
+              </fieldset>
+            )}
             <fieldset className="grid gap-3 rounded-lg border p-4">
               <legend className="px-1 font-medium">
                 {ar ? "توثيق صلاحية إصدار القرار" : "Decision authority"}
@@ -834,7 +906,7 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
                 pattern={`DECIDE-${app.id}`}
               />
             </label>
-            <Button disabled={decide.isPending || decide.isSuccess}>
+            <Button disabled={decide.isPending || decide.isSuccess || (!!category && category !== app.irbCategory)}>
               {ar ? "إصدار القرار" : "Issue decision"}
             </Button>
           </form>

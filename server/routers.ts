@@ -1,3 +1,5 @@
+import { workRouter, actOnWork } from "./services/committeeWork";
+import { memberStatisticsRouter } from "./services/memberStatistics";
 import { institutionPrefix } from "../shared/institutions";
 import { institutionApplication, prepareInstitutionTicket } from "./services/institution";
 import { clientIpKey } from "./_core/security";
@@ -71,9 +73,10 @@ export async function loadApplicationForViewer(ctx: { user: { id: number; role: 
   if (member && qualified(member) && app.submittedAt) {
     if (["under_review","pending_admin"].includes(app.status)) {
       if (member.isSenior) return app;
-      const reviews = await db.getReviewsByApplication(applicationId);
+      const reviews = await db.getReviewsByApplication(applicationId, true);
       if (reviews.some(r => r.committeeMemberId === member.id && r.status !== "expired" && r.expiresAt.getTime() > Date.now())) return app;
-    } else if (member.isSenior && ["rejected", "permanently_rejected"].includes(app.status)
+    } else if (member.isSenior && app.status === "approved" && app.humanDecisionAt && app.humanDecisionByUserId) return app;
+    else if (member.isSenior && ["rejected", "permanently_rejected"].includes(app.status)
         && await canReviewAppeal(ctx.user.id, applicationId)) return app;
   }
   throw new TRPCError({ code: "FORBIDDEN" });
@@ -1292,6 +1295,7 @@ const adminRouter = router({
     signatoryAuthorizationReference:z.string().min(1).max(200),
     minutesReference:z.string().min(5).max(200),
     independent:z.literal(true), signatoryVerified:z.literal(true),
+    decisionBasis: z.enum(["delegated","minutes"]).optional(),
     committeeVote: committeeVote.optional(), approvalPacketVerified: z.literal(true).optional(),
     escalationResolution: z.string().trim().min(20).max(2000).optional(),
     assessedCategory:z.enum(["full_board","expedited","exempt"]), confirm:z.string().max(64)
@@ -1304,7 +1308,7 @@ const adminRouter = router({
   }),
 
   // Retract an approved application (generates red/white retraction PDF)
-  retractApplication: adminProcedure
+  retractApplication: seniorProcedure
     .input(z.object({
       applicationId: z.number().int().positive(),
       reason: z.string().trim().min(10).max(2000),
@@ -1370,23 +1374,12 @@ const adminRouter = router({
     .input(z.object({ applicationId: z.number().int().positive() }))
     .mutation(({ctx,input}) => permitRevision(ctx.user.id,input.applicationId)),
 
-  manualAssign: adminProcedure
-    .input(z.object({
+  manualAssign: adminProcedure.input(z.object({
       applicationId: z.number().int().positive(),
+      round: z.number().int().positive(),
       committeeMemberId: z.number().int().positive(),
-    }))
-    .mutation(async ({ ctx, input }) => {
-      await db.assignHumanReviewer(input.applicationId, input.committeeMemberId);
-
-      await db.addAuditLog({
-        applicationId: input.applicationId,
-        userId: ctx.user.id,
-        action: "manual_assignment",
-        details: `Admin manually assigned committee member #${input.committeeMemberId}`,
-      });
-
-      return { success: true };
-    }),
+    }).strict()).mutation(({ ctx, input }) =>
+      actOnWork(ctx.user.id, {...input, action: "assign"}, true)),
 
   allCommitteeMembers: adminProcedure.query(() => db.getAdminCommitteeList()),
 
@@ -1882,6 +1875,8 @@ const chatApplicationRouter = router({
 // ─── Main Router ────────────────────────────────────────────────────────────
 
 export const appRouter = router({
+  work: workRouter,
+  memberStatistics: memberStatisticsRouter,
   mailAdmin: mailAdminRouter,
   system: systemRouter,
   governance: governanceRouter,

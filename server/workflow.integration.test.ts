@@ -137,6 +137,8 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     const results = await Promise.allSettled(Array.from({ length: 8 }, () => db.submitApplicationForReview(app.id, applicant.id, confirmation)));
     expect(results.filter(r => r.status === "fulfilled")).toHaveLength(8);
     expect(results.filter(r => r.status === "fulfilled" && r.value.alreadySubmitted)).toHaveLength(7);
+    const claimed=await Promise.allSettled(humans.map(member=>caller(member).work.act({applicationId:app.id,round:1,action:"review"})));
+    expect(claimed.filter(r=>r.status==="fulfilled")).toHaveLength(5);
     expect(await db.getReviewsByApplication(app.id)).toHaveLength(5);
     expect(await db.getApplicationVersions(app.id)).toHaveLength(1);
     expect((await db.getApplicationById(app.id))?.submissionCount).toBe(1);
@@ -181,13 +183,14 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     await expect(caller(outsider).application.getSubmissionReadiness({ id: app.id })).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(readiness.submissionRevision).toMatch(/^[a-f0-9]{64}$/);
     const result = await caller(applicant).application.submit({id:app.id,allowAiScreening:true,revision:readiness.submissionRevision!});
-    expect(result).toMatchObject({ success: true, assignedMembers: 1, reviewStatus: "queued" });
+    expect(result).toMatchObject({ success: true, assignedMembers: 0, reviewStatus: "queued" });
     expect((await db.getApplicationById(app.id))?.humanDecisionAt).toBeNull();
     // Screening is a confidential reviewer aid; the applicant receives progress only.
     const view = await caller(applicant).application.getById({ id: app.id });
     expect(view.screening).toEqual({ status: "pending", audience: "applicant" });
     const [job] = await (await db.getDb())!.select().from(applicationScreeningJobs).where(inArray(applicationScreeningJobs.applicationId, [app.id]));
     expect(JSON.parse(job.snapshotJson).allowAiScreening).toBe(true);
+    await caller(humans[0]).work.act({applicationId:app.id,round:1,action:"review"});
     expect((await caller(humans[0]).application.getById({id:app.id})).screening).toEqual(view.screening);
     expect(readiness.quality).toMatchObject({ score: expect.any(Number), items: expect.any(Array) });
   });
@@ -264,6 +267,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
   it("records one vote under concurrent retries and never reopens a terminal application", async () => {
     const app = await application();
     await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
+    for (const member of humans.slice(0,5)) await caller(member).work.act({applicationId:app.id,round:1,action:"review"});
     const [review] = await db.getReviewsByApplication(app.id);
     const member = (await db.getAllCommitteeMembers()).find(m => m.id === review.committeeMemberId)!;
     const input = { reviewId: review.id, userId: member.userId, decision: "approved" as const };
@@ -291,9 +295,25 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     signatoryVerified: true,
   } as const;
 
+  it("requires a verified quorum to directly record a full-board outcome, even for the administrator",async()=>{
+    process.env.IRB_ISSUANCE_ENABLED="true";
+    for (const decision of ["approved","rejected"] as const) {
+      const app=await application();
+      await db.submitApplicationForReview(app.id,applicant.id,await permission(app));
+      await escalate(app.id);
+      const input={...authority,applicationId:app.id,actorUserId:humans[0].id,decision,notes:"Synthetic signed committee resolution",minutesReference:"Test-Full",round:1,independent:true,assessedCategory:"full_board",approvalPacketVerified:true} as const;
+      await expect(db.finalizeApplicationDecision({...input,decisionBasis:"delegated"})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+      await expect(db.finalizeApplicationDecision({...input,decisionBasis:"minutes",committeeVote:undefined})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+      await expect(db.finalizeApplicationDecision({...input,decisionBasis:"minutes",committeeVote:{...authority.committeeVote,attending:2}})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+      await expect(db.finalizeApplicationDecision({...input,decisionBasis:"minutes"})).resolves.toMatchObject({status:decision});
+      expect((await caller(humans[1]).work.list({applicationId:app.id})).entries).toEqual([]);
+    }
+  });
+
   it("requires institutional activation and human quorum, then commits approval once", async () => {
     const app = await application();
     await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
+    for (const member of humans.slice(0,5)) await caller(member).work.act({applicationId:app.id,round:1,action:"review"});
     const decide = () => db.finalizeApplicationDecision({ ...authority, approvalPacketVerified: true, applicationId: app.id, actorUserId: humans[0].id, decision: "approved", notes: "Synthetic human committee decision", minutesReference:"Test-1",round:1,independent:true,assessedCategory:"full_board" });
     delete process.env.IRB_ISSUANCE_ENABLED;
     await expect(decide()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
@@ -314,6 +334,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     process.env.IRB_ISSUANCE_ENABLED = "true";
     const app = await application();
     await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
+    for (const member of humans.slice(0,5)) await caller(member).work.act({applicationId:app.id,round:1,action:"review"});
     const reviews = await db.getReviewsByApplication(app.id);
     const members = await db.getAllCommitteeMembers();
     const vote = (i: number) => db.recordHumanReview({

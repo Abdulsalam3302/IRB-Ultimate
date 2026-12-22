@@ -1,3 +1,4 @@
+import { PrivilegedMembers } from "@/components/PrivilegedMembers";
 import { isInstitutionTicket } from "@shared/institutions";
 import { AppointmentForm, AppointmentSearch, SeniorQueues, levelLabel, type AppointmentTarget } from "@/components/Governance";
 import { OperationsOverview, OwnerOversight, PageNavigation, ReadError } from "@/components/OwnerOversight";
@@ -85,6 +86,7 @@ export default function AdminDashboard() {
                 <Activity className="h-4 w-4 me-1" /> {isAr ? "الخدمات" : "Services"}
               </Button>
             )}
+            <Button size="sm" onClick={() => setLocation("/reviews")}>{isAr ? "قائمة اللجنة" : "Committee queue"}</Button>
             <Button variant="outline" size="sm" onClick={() => setLocation("/admin/email")}>{isAr ? "البريد" : "Email"}</Button>
             <Button variant="ghost" size="sm" onClick={() => setLocation("/dashboard")}>
               <ArrowLeft className="h-4 w-4 me-1" /> {isAr ? "لوحة المستخدم" : "User Dashboard"}
@@ -125,7 +127,7 @@ export default function AdminDashboard() {
 
           <TabsContent value="overview"><OperationsOverview open={setSection} filter={status => {setInitialFilter(status);setSection("applications");}} /></TabsContent>
           <TabsContent value="applications"><ApplicationsTab initialFilter={initialFilter} /></TabsContent>
-          <TabsContent value="committee"><CommitteeTab /></TabsContent>
+          <TabsContent value="committee"><CommitteeTab />{!isOwner && <PrivilegedMembers />}</TabsContent>
           <TabsContent value="tickets"><SupportTicketsTab /></TabsContent>
           {isOwner && <TabsContent value="oversight"><OwnerOversight safety={<SafetyTab />} /></TabsContent>}
           <TabsContent value="users"><UsersTab owner={isOwner} /></TabsContent>
@@ -493,7 +495,7 @@ function ApplicationsTab({initialFilter}: {initialFilter:string}) {
                         </Select>
                         <Button
                           className="w-full"
-                          onClick={() => manualAssign.mutate({ applicationId: app.id, committeeMemberId: parseInt(assignMemberId) })}
+                          onClick={() => manualAssign.mutate({ applicationId: app.id, round: app.submissionCount, committeeMemberId: parseInt(assignMemberId) })}
                           disabled={!assignMemberId || manualAssign.isPending}
                         >
                           {isAr ? "تعيين العضو" : "Assign Member"}

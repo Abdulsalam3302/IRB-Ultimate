@@ -21,7 +21,7 @@ const otherSubject = "22222222-2222-4222-8222-222222222222";
 const storageKey = "sb-synthetic-auth-auth-token";
 const checks = [];
 const sourceFiles = ["client/src/pages/Auth.tsx", "client/src/pages/Profile.tsx", "client/src/components/StaffMfaNotice.tsx", "client/src/components/MfaSettings.tsx", "client/src/lib/institutionalAuth.ts", "client/src/lib/mfa.ts", "client/src/lib/supabase.ts", "client/src/main.tsx"];
-sourceFiles.push("client/src/pages/AdminDashboard.tsx", "client/src/components/OwnerOversight.tsx", "client/src/components/NativeStaffTotp.tsx");
+sourceFiles.push("client/src/components/OwnerStatistics.tsx", "client/src/components/PrivilegedMembers.tsx", "client/src/pages/AdminDashboard.tsx", "client/src/components/OwnerOversight.tsx", "client/src/components/NativeStaffTotp.tsx");
 const sourceHashes = Object.fromEntries(await Promise.all(sourceFiles.map(async file => [file, createHash("sha256").update(await readFile(path.join(root, file))).digest("hex")])));
 const user = (id = subject, extra = {}) => ({ id: 123, openId: `sb:${id}`, name: "Synthetic Reviewer", email: "synthetic@example.invalid", role: "admin", authLevel: "aal1", staffMfaRequired: true, isOwner: false, createdAt: "2026-01-01T00:00:00.000Z", ...extra });
 const providerUser = id => ({ id, aud: "authenticated", role: "authenticated", email: "synthetic@example.invalid", app_metadata: { provider: "email" }, user_metadata: {}, factors: [{ id: "factor-synthetic", factor_type: "totp", status: "verified", friendly_name: "Synthetic authenticator" }] });
@@ -104,10 +104,18 @@ async function fixture(lang, options = {}) {
           const event = { id: 42, action: "fixture_" + role, actorRole: role === "all" ? null : role, userId: 15, applicationId: 44, createdAt: "2026-01-01T00:00:00.000Z" };
           return { result: { data: { json: { entries: [event], next: null } } } };
         }
+        if (name === "memberStatistics.directory") {
+          const entries = [{ id: 302, name: "Synthetic Editor", role: "senior", memberNumber: 8, reviews: 4, decisions: 2, retractions: 1 }];
+          return { result: { data: { json: { entries, next: null } } } };
+        }
+        if (name === "memberStatistics.activity" && input?.userId === 302) {
+          const entries = [{ id: 109, actorRole: "senior", applicationId: 804, action: "admin_approved", createdAt: "2026-09-01T10:00:00Z" }];
+          return { result: { data: { json: { entries, next: null } } } };
+        }
         if (name === "reports.statistics") {
           return { result: { data: { json: {
             advisory: { versions: 12, applications: 10, processing: 3, attention: 2, feedback: 4 },
-            formal: { applications: 8, approved: 3, decided: 4, averageHours: 1.5, researchTypes: [{ type: "observational", total: 8 }] },
+            formal: { applications: 8, approved: 3, decided: 4, pending: 1, held: 0, revisions: 1, archived: 1, retracted: 1, unverifiedDecisions: 0, averageHours: 1.5, researchTypes: [{ type: "observational", total: 8 }] },
             months: [{ month: "2026-03", requests: 12, applications: 8, approved: 3 }],
           } } } };
         }
@@ -253,6 +261,16 @@ try {
       await f.page.screenshot({path:path.join(output, `statistics-${lang}.png`), fullPage:true, animations:"disabled"});
       await f.page.setViewportSize({ width: 320, height: 760 });
       check(`${lang} statistics fit a narrow viewport`, await f.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+      const members = f.page.locator("#privileged-members");
+      await members.getByText("Synthetic Editor", { exact: false }).waitFor();
+      check(`${lang} member credits exclude retractions`, await members.locator("dd").last().innerText() === "6");
+      check(`${lang} member history loads only on request`, !f.state.procedures.includes("memberStatistics.activity"));
+      await members.getByRole("button", { name:/Synthetic Editor/ }).click();
+      const detail = f.page.getByRole("dialog");
+      await detail.getByText("#804", { exact: true }).waitFor();
+      check(`${lang} member history shows action and time`, !!await detail.getByText(lang === "ar" ? "وافق على الطلب" : "Approved application").count() && !!await detail.locator("time").count());
+      check(`${lang} history fits a narrow viewport`, await detail.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+      await f.page.keyboard.press("Escape");
       await f.finish("owner presentation");
     }
     {
@@ -289,6 +307,11 @@ try {
       check(`${lang} verified challenge bridges once and unlocks staff view`, f.state.challenge === 1 && f.state.verify === 1 && f.state.bridges === 1 && f.state.currentUser.authLevel === "aal2");
       check(`${lang} nonowner has no statistics panel or query`, !f.state.procedures.includes("reports.statistics") && await f.page.locator('[id$="-trigger-statistics"]').count()===0);
       check(`${lang} verified nonowner has no oversight tab`, await f.page.getByRole("tab", { name: lang === "ar" ? "التدقيق والسلامة" : "Audit & safety", exact: true }).count() === 0);
+      await f.page.locator('[id$="-trigger-committee"]').click();
+      const directory = f.page.locator("#privileged-members");
+      await directory.getByRole("button", { name: /Synthetic Editor/ }).click();
+      await f.page.getByRole("dialog").getByText("#804").waitFor();
+      check(`${lang} admin sees privileged work without loading private platform statistics`, f.state.procedures.includes("memberStatistics.activity") && !f.state.procedures.includes("reports.statistics"));
       await f.finish("MFA challenge completion");
     }
   }

@@ -289,7 +289,8 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
     async function submit(
       applicant: schema.User,
       intakeChannel: "traditional" | "chatbot",
-      allowAiScreening: boolean
+      allowAiScreening: boolean,
+      claimReview = true
     ) {
       const api = caller(applicant).application;
       const { id } = await api.create.mutate({ intakeChannel });
@@ -329,7 +330,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         await api.submit.mutate({ id, revision, allowAiScreening })
       ).toMatchObject({
         success: true,
-        assignedMembers: 1,
+        assignedMembers: 0,
         alreadySubmitted: false,
         reviewStatus: "queued",
       });
@@ -338,6 +339,12 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       ).toMatchObject({
         alreadySubmitted: true,
       });
+      if (claimReview)
+        await caller(reviewer).work.act.mutate({
+          applicationId: id,
+          round: 1,
+          action: "review",
+        });
       return id;
     }
 
@@ -398,7 +405,9 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         decision,
         notes: "Synthetic committee rationale verified.",
         ...authority,
-        ...(decision === "approved" && { approvalPacketVerified: true as const }),
+        ...(decision === "approved" && {
+          approvalPacketVerified: true as const,
+        }),
         minutesReference: "Synthetic private minutes",
         independent: true,
         assessedCategory: "expedited",
@@ -468,16 +477,24 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           standards: { privacy: { signal: "clear" } },
         },
       });
-      expect((await caller(owner).aiSwarm.formalQueue.query({})).entries)
-        .toContainEqual({id, version: 1, route:"standard"});
-      expect((await caller(signer).application.getById.query({id})).decisionRoute).toEqual("standard");
-      expect((await caller(applicant).application.getById.query({id})).decisionRoute).toBeUndefined();
+      expect(
+        (await caller(owner).aiSwarm.formalQueue.query({})).entries
+      ).toContainEqual({ id, version: 1, route: "standard" });
+      expect(
+        (await caller(signer).application.getById.query({ id })).decisionRoute
+      ).toEqual("standard");
+      expect(
+        (await caller(applicant).application.getById.query({ id }))
+          .decisionRoute
+      ).toBeUndefined();
       for (const user of [applicant, reviewer, signer, admin]) {
         expect(
           (await caller(user).application.getById.query({ id })).screening
         ).toEqual({ status: "completed", audience: "applicant" });
         const restricted = caller(user).aiSwarm;
-        await expect(restricted.formalQueue.query({})).rejects.toMatchObject(forbidden);
+        await expect(restricted.formalQueue.query({})).rejects.toMatchObject(
+          forbidden
+        );
         await expect(
           restricted.byApplication.query({ applicationId: id })
         ).rejects.toMatchObject(forbidden);
@@ -534,14 +551,24 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           data: { code: "BAD_REQUEST" },
         });
       }
-      for (const invalid of ["    ", "a".repeat(201), "test\nentry", "test\u202Eentry"]) {
-        await expect(api.mutate({ ...proposed, ncbeRegistrationReference: invalid }))
-          .rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
+      for (const invalid of [
+        "    ",
+        "a".repeat(201),
+        "test\nentry",
+        "test\u202Eentry",
+      ]) {
+        await expect(
+          api.mutate({ ...proposed, ncbeRegistrationReference: invalid })
+        ).rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
       }
-      expect((await database.getAuditLogByApplication(id)).some(
-        row => row.action === "admin_approved"
-      )).toBe(false);
-      await expect(api.mutate({...proposed, approvalPacketVerified: undefined})).rejects.toMatchObject(precondition);
+      expect(
+        (await database.getAuditLogByApplication(id)).some(
+          row => row.action === "admin_approved"
+        )
+      ).toBe(false);
+      await expect(
+        api.mutate({ ...proposed, approvalPacketVerified: undefined })
+      ).rejects.toMatchObject(precondition);
       expect(await database.availableSignerFor(applicant.id)).toBe(true);
       const result = await decide(signer);
       expect(result).toMatchObject({
@@ -562,7 +589,9 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         retracted: false,
         hasCertificate: true,
       });
-      const applicantView = await caller(applicant).application.getById.query({ id });
+      const applicantView = await caller(applicant).application.getById.query({
+        id,
+      });
       expect(JSON.stringify([result, applicantView, verification])).not.toMatch(
         /private minutes|private authority/i
       );
@@ -617,11 +646,16 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       const audit = await database.getAuditLogByApplication(id);
       const record = audit.find(row => row.action === "admin_approved");
       expect(JSON.parse(record!.details!)).toMatchObject({
-        ...authority, minutesReference: proposed.minutesReference, independent: true,
+        ...authority,
+        minutesReference: proposed.minutesReference,
+        independent: true,
       });
       const signerExport = await database.exportUserData(signer.id);
-      expect(signerExport.auditTrail.find(row => row.id === record!.id)).toMatchObject({
-        action: "admin_approved", details: null,
+      expect(
+        signerExport.auditTrail.find(row => row.id === record!.id)
+      ).toMatchObject({
+        action: "admin_approved",
+        details: null,
       });
       expect(JSON.stringify(signerExport)).not.toMatch(/private authority/i);
       expect(audit.map(row => row.action)).toEqual(
@@ -666,17 +700,46 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       await caller(reviewer).review.submitReview.mutate(
         vote(second.id, "rejected")
       );
-      expect((await caller(owner).aiSwarm.formalQueue.query({})).entries)
-        .toContainEqual({id:flagged, version:1, route:"attention"});
-      expect((await chair.application.getById.query({id:flagged})).decisionRoute).toEqual("attention");
-      await expect(chair.admin.finalDecision.mutate(reject)).rejects.toMatchObject(precondition);
-      const escalationResolution = "Private escalation reviewed against the committee record.";
-      await expect(chair.admin.finalDecision.mutate({...reject, escalationResolution})).rejects.toMatchObject(precondition);
-      const committeeVote = {roster:7, attending:5, supporting:4, chairOrDelegatePresent:true, castingVoteForDecision:false} as const;
-      const negative = await chair.admin.finalDecision.mutate({...reject, escalationResolution, committeeVote});
-      const noticeLog = (await database.getAuditLogByApplication(flagged)).find(row => row.action === "admin_rejected");
-      expect(JSON.parse(noticeLog!.details!)).toMatchObject({screeningVersion:1, screeningRoute:"attention", escalationResolution, committeeVote});
-      expect(JSON.stringify(await caller(applicant).application.getById.query({id:flagged}))).not.toContain(escalationResolution);
+      expect(
+        (await caller(owner).aiSwarm.formalQueue.query({})).entries
+      ).toContainEqual({ id: flagged, version: 1, route: "attention" });
+      expect(
+        (await chair.application.getById.query({ id: flagged })).decisionRoute
+      ).toEqual("attention");
+      await expect(
+        chair.admin.finalDecision.mutate(reject)
+      ).rejects.toMatchObject(precondition);
+      const escalationResolution =
+        "Private escalation reviewed against the committee record.";
+      await expect(
+        chair.admin.finalDecision.mutate({ ...reject, escalationResolution })
+      ).rejects.toMatchObject(precondition);
+      const committeeVote = {
+        roster: 7,
+        attending: 5,
+        supporting: 4,
+        chairOrDelegatePresent: true,
+        castingVoteForDecision: false,
+      } as const;
+      const negative = await chair.admin.finalDecision.mutate({
+        ...reject,
+        escalationResolution,
+        committeeVote,
+      });
+      const noticeLog = (await database.getAuditLogByApplication(flagged)).find(
+        row => row.action === "admin_rejected"
+      );
+      expect(JSON.parse(noticeLog!.details!)).toMatchObject({
+        screeningVersion: 1,
+        screeningRoute: "attention",
+        escalationResolution,
+        committeeVote,
+      });
+      expect(
+        JSON.stringify(
+          await caller(applicant).application.getById.query({ id: flagged })
+        )
+      ).not.toContain(escalationResolution);
       expect(negative).toMatchObject({
         success: true,
         irbNumber: null,
@@ -762,6 +825,11 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         irbNumber: null,
         certificateUrl: null,
       });
+      await caller(reviewer).work.act.mutate({
+        applicationId: flagged,
+        round: 2,
+        action: "review",
+      });
       expect(
         (await database.getReviewsByApplication(flagged))
           .map(row => row.status)
@@ -774,6 +842,214 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         chair.admin.finalDecision.mutate(reject)
       ).rejects.toMatchObject({ data: { code: "CONFLICT" } });
       await assertUsage(applicant, 8);
+    }, 60_000);
+
+    it("gives one editor the lease, one reviewer the slot, and one signer the delegated decision", async () => {
+      const applicant = await account("shared");
+      const id = await submit(applicant, "traditional", true, false);
+      const editor = caller(signer),
+        management = caller(owner),
+        reader = caller(reviewer);
+      const ticket = { applicationId: id, round: 1 };
+      const entries = async (user: schema.User) =>
+        (await caller(user).work.list.query({})).entries.filter(
+          row => row.id === id
+        );
+      await expect(caller(applicant).work.list.query({})).rejects.toMatchObject(
+        forbidden
+      );
+      await expect(
+        reader.application.getById.query({ id })
+      ).rejects.toMatchObject(forbidden);
+      expect(await entries(reviewer)).toMatchObject([
+        { title: null, claim: "open", canReview: true },
+      ]);
+      expect(await entries(admin)).toMatchObject([{ id, claim: "open" }]);
+      const alerts = (
+        await db
+          .select()
+          .from(schema.notifications)
+          .where(eq(schema.notifications.applicationId, id))
+      ).filter(item => item.title.startsWith("New committee work"));
+      expect(alerts.map(item => item.userId).sort()).toEqual(
+        [owner.id, admin.id, signer.id, reviewer.id].sort()
+      );
+      expect(JSON.stringify(alerts)).not.toContain(applicant.email!);
+      const conflict = { data: { code: "CONFLICT" } };
+      await expect(
+        reader.work.act.mutate({ ...ticket, action: "take" })
+      ).rejects.toMatchObject(forbidden);
+      const take = { ...ticket, action: "take" as const };
+      const claims = await Promise.allSettled([
+        editor.work.act.mutate(take),
+        management.work.act.mutate(take),
+      ]);
+      expect(claims.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      const [initial] = await entries(owner);
+      const release = {
+        ...ticket,
+        action: "release" as const,
+        expectedClaim: initial.claimToken!,
+      };
+      await management.work.act.mutate(release);
+      await editor.work.act.mutate(take);
+      await expect(management.work.act.mutate(release)).rejects.toMatchObject(
+        conflict
+      );
+      expect(await entries(owner)).toMatchObject([{ claim: "taken" }]);
+      expect(await entries(signer)).toMatchObject([{ claim: "mine" }]);
+      await expect(
+        management.work.plan.query({ ...ticket, lang: "en" })
+      ).rejects.toMatchObject(conflict);
+      const reviews = await Promise.allSettled(
+        [reader, management].map(api =>
+          api.work.act.mutate({ ...ticket, action: "review" })
+        )
+      );
+      expect(reviews.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      expect(await entries(reviewer)).toEqual([]);
+      const [review] = await database.getReviewsByApplication(id);
+      const assigned =
+        review.committeeMemberId === memberId ? reader : management;
+      await vi.waitFor(
+        async () =>
+          expect(await getSubmissionScreeningStatus(id)).toMatchObject({
+            route: "standard",
+          }),
+        { timeout: 10000 }
+      );
+      const direct = {
+        ...proposal(id, "approved"),
+        decisionBasis: "delegated" as const,
+      };
+      await expect(
+        management.admin.finalDecision.mutate(direct)
+      ).rejects.toMatchObject(conflict);
+      await expect(
+        editor.admin.finalDecision.mutate({
+          ...proposal(id, "rejected"),
+          decisionBasis: "delegated",
+        })
+      ).rejects.toMatchObject(precondition);
+      const reason = "Waiting for a signed supporting record.";
+      for (const [pause, resume] of [
+        ["hold", "resume"],
+        ["archive", "restore"],
+      ] as const) {
+        await editor.work.act.mutate({ ...ticket, action: pause, reason });
+        expect(await entries(signer)).toHaveLength(0);
+        expect(
+          (
+            await management.work.list.query(
+              pause === "hold" ? { held: true } : { archived: true }
+            )
+          ).entries
+        ).toContainEqual(expect.objectContaining({ id, reason }));
+        expect(
+          (await assigned.review.myPendingReviews.query()).some(
+            x => x.id === review.id
+          )
+        ).toBe(false);
+        await expect(
+          assigned.review.submitReview.mutate(vote(review.id, "approved"))
+        ).rejects.toMatchObject(conflict);
+        await expect(
+          editor.admin.finalDecision.mutate(direct)
+        ).rejects.toMatchObject(conflict);
+        await editor.work.act.mutate({ ...ticket, action: resume });
+        await editor.work.act.mutate(take);
+      }
+      const decisions = await Promise.allSettled([
+        editor.admin.finalDecision.mutate(direct),
+        editor.admin.finalDecision.mutate(direct),
+      ]);
+      expect(decisions.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      const signed = await database.getApplicationById(id);
+      expect(signed).toMatchObject({
+        status: "approved",
+        humanDecisionByUserId: signer.id,
+        irbNumber: expect.any(String),
+      });
+      for (const user of [owner, signer, admin, reviewer])
+        expect(await entries(user)).toHaveLength(0);
+      expect(
+        (await assigned.review.myPendingReviews.query()).some(
+          r => r.applicationId === id
+        )
+      ).toBe(false);
+      expect(
+        (await editor.work.list.query({ approved: true })).entries.some(
+          row => row.id === id
+        )
+      ).toBe(true);
+      await editor.admin.retractApplication.mutate({
+        applicationId: id,
+        reason: "Synthetic documented withdrawal",
+        minutesReference: "Synthetic meeting record",
+        independent: true,
+      });
+      expect(await database.getApplicationById(id)).toMatchObject({
+        status: "retracted",
+        retractedByUserId: signer.id,
+      });
+      const activity = (
+        await management.memberStatistics.activity.query({ userId: signer.id })
+      ).entries.filter(x => x.applicationId === id);
+      expect(
+        activity.filter(
+          x => x.action === "admin_approved" && x.actorRole === "senior"
+        )
+      ).toHaveLength(1);
+      expect(activity.some(x => x.action === "admin_retracted")).toBe(true);
+      const notified = (
+        await db
+          .select()
+          .from(schema.notifications)
+          .where(eq(schema.notifications.applicationId, id))
+      ).filter(item => item.message.includes("admin_approved"));
+      expect(notified.map(row => row.userId).sort()).toEqual(
+        [owner.id, admin.id].sort()
+      );
+      await assertUsage(applicant, 4);
+    }, 60_000);
+
+    it("permits a senior editor to request a revision without overwriting the submission", async () => {
+      flagPrivacy = true;
+      const applicant = await account("revise");
+      const id = await submit(applicant, "chatbot", true, false);
+      const ticket = { applicationId: id, round: 1 };
+      const staff = caller(signer).work;
+      await staff.act.mutate({ ...ticket, action: "take" });
+      await vi.waitFor(
+        async () =>
+          expect(await getSubmissionScreeningStatus(id)).toMatchObject({
+            route: "attention",
+          }),
+        { timeout: 10000 }
+      );
+      const original = await database.getApplicationById(id);
+      const before = await database.getApplicationVersions(id);
+      const { draft } = await staff.plan.query({ ...ticket, lang: "en" });
+      expect(draft.length).toBeGreaterThan(20);
+      await expect(
+        caller(applicant).work.plan.query({ ...ticket, lang: "en" })
+      ).rejects.toMatchObject(forbidden);
+      await expect(
+        staff.act.mutate({ ...ticket, action: "revise", reason: "Fix" })
+      ).rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
+      await staff.act.mutate({ ...ticket, action: "revise", reason: draft });
+      expect(await database.getApplicationVersions(id)).toEqual(before);
+      expect(await database.getApplicationById(id)).toMatchObject({
+        status: "resubmission_required",
+        methodology: original!.methodology,
+        rejectionReason: draft,
+        irbNumber: null,
+        humanDecisionAt: null,
+      });
+      await expect(
+        staff.act.mutate({ ...ticket, action: "take" })
+      ).rejects.toMatchObject({ data: { code: "CONFLICT" } });
+      await assertUsage(applicant, 4);
     }, 60_000);
 
     it("preserves a draft without any job or model charge when screening consent is declined", async () => {

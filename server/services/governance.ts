@@ -1,3 +1,4 @@
+import { availableWork, notifyAdministrators } from "./workControl";
 import { issuanceEnabled } from "./intake";
 import { TRPCError } from "@trpc/server";
 import {
@@ -268,6 +269,7 @@ export async function appoint(
           : "committee_member_added",
       details: `Account #${input.userId}, appointment #${seatId}`,
     });
+    if (!actor.admin) await notifyAdministrators(tx, actorId, "committee_member_added");
     return { id: seatId };
   });
 }
@@ -357,7 +359,7 @@ export async function revokeAdministrator(
   });
 }
 
-const revisionFields = {
+export const revisionFields = {
   status: "resubmission_required",
   stage1Passed: false,
   stage2Passed: false,
@@ -500,6 +502,7 @@ export async function assignedReviews(
     )
     .where(
       and(
+        availableWork(),
         eq(reviewAssignments.committeeMemberId, member.id),
         ne(applications.applicantId, member.userId),
         pendingOnly
@@ -652,6 +655,7 @@ export const governanceRouter = router({
       .from(applications)
       .where(
         and(
+          availableWork(ctx.user.id),
           ne(applications.applicantId, ctx.user.id),
           inArray(applications.status, ["pending_admin", "under_review"]),
           sql`${applications.submittedAt} IS NOT NULL`
@@ -774,7 +778,7 @@ export const governanceRouter = router({
           ctx.user.id === item.originalSignerId
         )
           throw forbidden();
-        await actorInTransaction(tx, ctx.user.id, true);
+        const actor = await actorInTransaction(tx, ctx.user.id, true);
         if (
           !app.submittedAt ||
           item.applicantId !== app.applicantId ||
@@ -823,6 +827,7 @@ export const governanceRouter = router({
           action: `appeal_${input.outcome}`,
           details: `Appeal #${item.id}. Independence declared.`,
         });
+        if (!actor.admin) await notifyAdministrators(tx, ctx.user.id, `appeal_${input.outcome}`, app.id);
         await tx.insert(notifications).values({
           userId: app.applicantId,
           applicationId: app.id,

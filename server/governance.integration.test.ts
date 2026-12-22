@@ -513,12 +513,9 @@ describe.skipIf(!process.env.DATABASE_URL)(
       expect(
         await caller(applicant).governance.myAppeal({ applicationId })
       ).toMatchObject({ outcome: "reopened", resolution: input.resolution });
-      expect(
-        await db
-          .select()
-          .from(notifications)
-          .where(eq(notifications.applicationId, applicationId))
-      ).toHaveLength(1);
+      const notices = await db.select().from(notifications).where(eq(notifications.applicationId, applicationId));
+      expect(notices.filter(item => item.userId === applicant.id)).toHaveLength(1);
+      expect(notices.some(item => item.userId === owner.id && item.message.includes("appeal_reopened"))).toBe(true);
       const events = await db
         .select()
         .from(auditLog)

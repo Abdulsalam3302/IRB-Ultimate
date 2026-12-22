@@ -1,3 +1,4 @@
+import { availableWork, eligibleSeat, humanAccount } from "./workControl";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gt, inArray, lt, lte, ne, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -98,15 +99,21 @@ async function checkpoint(job: ApplicationScreeningJob, result: Record<string, u
       await tx.insert(notifications).values({ userId: job.applicantId, applicationId: job.applicationId, type: "application_submitted",
         title: "Application received | تم استلام الطلب",
         message: `#${job.applicationId} · ${job.createdAt.toISOString().slice(0, 10)} UTC · v${job.applicationVersion}. Receipt only. An authorized committee decision is required before research begins. إشعار استلام فقط. يلزم صدور قرار اللجنة المخوّلة قبل بدء البحث.` });
-      const assigned = await tx.select({ userId: committeeMembers.userId }).from(reviewAssignments)
-        .innerJoin(committeeMembers, eq(committeeMembers.id, reviewAssignments.committeeMemberId))
-        .innerJoin(users, eq(users.id, committeeMembers.userId))
-        .where(and(eq(reviewAssignments.applicationId, job.applicationId), eq(reviewAssignments.status, "pending"), gt(reviewAssignments.expiresAt, new Date()), eq(committeeMembers.isActive, true), sql`COALESCE(${users.loginMethod}, '') <> 'deleted'`)).limit(20);
-      const recipients = assigned.length ? [...new Set(assigned.map(row => row.userId))] :
-        (await tx.select({ id: users.id }).from(users).where(and(eq(users.role, "admin"), sql`COALESCE(${users.loginMethod}, '') <> 'deleted'`)).limit(10)).map(row => row.id);
-      if (recipients.length) await tx.insert(notifications).values(recipients.map(userId => ({ userId, applicationId: job.applicationId, type: "review_assignment" as const,
-        title: "Application awaiting review | طلب بانتظار المراجعة",
-        message: "A submitted application requires attention in your authorized worklist. Automated findings are advisory. يوجد طلب مُقدّم يتطلب المتابعة في قائمة أعمالك المصرح بها. نتائج الفحص الآلي استشارية." })));
+      // A pre-migration job may still have pending reviewers who never got
+      // the new pool notice. Keep its receipt idempotent across worker retries.
+      let notified = false;
+      try { notified = JSON.parse(job.snapshotJson).poolNotified === true; } catch { /* invalid snapshot */ }
+      if (!notified) {
+        const priorAssignments=await tx.selectDistinct({userId:committeeMembers.userId}).from(reviewAssignments)
+          .innerJoin(committeeMembers,eq(committeeMembers.id,reviewAssignments.committeeMemberId))
+          .innerJoin(users,eq(users.id,committeeMembers.userId))
+          .where(and(eq(reviewAssignments.applicationId,job.applicationId),eq(reviewAssignments.status,"pending"),
+            gt(reviewAssignments.expiresAt,new Date()),eligibleSeat,humanAccount,ne(users.id,job.applicantId)));
+        if(priorAssignments.length) await tx.insert(notifications).values(priorAssignments.map(({userId})=>({
+          userId,applicationId:job.applicationId,type:"review_assignment" as const,title:"Review assigned | تكليف بالمراجعة",
+          message:"Open your committee queue. افتح قائمة اللجنة لمراجعة التكليفات."
+        })));
+      }
       inAppNotificationsQueued = true;
     }
     if (!prior.outcome && (result.outcome === "ready_for_human_decision" || result.outcome === "human_review_required")) {
@@ -133,9 +140,10 @@ async function queueSubmissionNotices(job: ApplicationScreeningJob) {
   const db = await getDb(); if (!db) throw new Error("screening_storage_unavailable");
   const assigned = await db.select({ userId: committeeMembers.userId }).from(reviewAssignments)
     .innerJoin(committeeMembers, eq(committeeMembers.id, reviewAssignments.committeeMemberId))
-    .where(and(eq(reviewAssignments.applicationId, job.applicationId), eq(reviewAssignments.status, "pending"), gt(reviewAssignments.expiresAt, new Date()), eq(committeeMembers.isActive, true))).limit(20);
+    .innerJoin(users,eq(users.id,committeeMembers.userId))
+    .where(and(eq(reviewAssignments.applicationId, job.applicationId), eq(reviewAssignments.status, "pending"), gt(reviewAssignments.expiresAt, new Date()), eligibleSeat, humanAccount, ne(users.id,job.applicantId))).limit(20);
   const recipients = assigned.length ? [...new Set(assigned.map(row => row.userId))] :
-    (await db.select({ id: users.id }).from(users).where(and(eq(users.role, "admin"), sql`COALESCE(${users.loginMethod}, '') <> 'deleted'`)).limit(10)).map(row => row.id);
+    (await db.select({ id: users.id }).from(users).where(and(ne(users.id, job.applicantId), eq(users.role, "admin"), sql`COALESCE(${users.loginMethod}, '') <> 'deleted'`)).limit(10)).map(row => row.id);
   const assignments = [];
   for (const userId of recipients) {
     const queued = await enqueueAdministrativeEmail({ userId, eventId: `${eventId}:worklist:${userId}`, category: "transactional",
@@ -329,7 +337,7 @@ export async function formalScreeningQueue(ownerId: number, before?: number) {
     .leftJoin(applicationScreeningJobs, and(eq(applicationScreeningJobs.applicationId, applications.id),
       eq(applicationScreeningJobs.applicantId, applications.applicantId),
       eq(applicationScreeningJobs.applicationVersion, applicationVersions.version)))
-    .where(and(inArray(applications.status, ["pending_admin", "under_review"]),
+    .where(and(availableWork(), inArray(applications.status, ["pending_admin", "under_review"]),
       sql`${applications.submittedAt} IS NOT NULL`, ne(applications.applicantId, ownerId),
       before ? lt(applications.id, before) : undefined)).orderBy(desc(applications.id)).limit(16);
   return {

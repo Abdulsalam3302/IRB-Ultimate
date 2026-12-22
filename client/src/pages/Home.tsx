@@ -98,7 +98,12 @@ export default function Home() {
                 <Shield className="h-4 w-4 me-2" /> {t("hero.verify")}
               </Button>
             </div>
-            <div className="mt-8 flex flex-wrap gap-4 text-[12.5px] text-ink-muted dark:text-muted-foreground">
+            <Link href="/resources#international" className="mt-4 inline-flex items-center gap-2 py-2 text-sm font-medium text-primary hover:underline underline-offset-4">
+              <Globe aria-hidden className="h-4 w-4 shrink-0" />
+              {isRtl ? "الدراسات الدولية • تحقّق من متطلبات كل موقع" : "International studies • Check site requirements"}
+              <ArrowIcon aria-hidden className="h-4 w-4 shrink-0" />
+            </Link>
+            <div className="mt-4 flex flex-wrap gap-4 text-[12.5px] text-ink-muted dark:text-muted-foreground">
               {[t("footer.stamp.pdpl"), t("footer.stamp.nbceGuidelines"), t("footer.stamp.helsinki")].map(item => (
                 <span key={item} className="inline-flex items-center gap-1.5">
                   <Check className="h-3.5 w-3.5 text-jade-600" /> {item}

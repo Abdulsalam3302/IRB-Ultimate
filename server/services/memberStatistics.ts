@@ -37,6 +37,7 @@ const operations = [
   "committee_member_added",
   "committee_member_removed",
   "senior_appointed",
+  "chair_authority_recorded",
   "senior_changed_to_committee",
   "administrator_revoked",
   "committee_directory_search",

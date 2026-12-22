@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./_core/env", () => ({ ENV: { isProduction: true, llmApiKey: "unit-test-key", llmApiUrl: "https://provider.example/v1", llmModel: "test-model", llmProvider: "openai", llmMaxTokens: 8192, llmFastMaxTokens: 4096, llmTimeoutMs: 1000 } }));
 vi.mock("./_core/ssrfGuard", () => ({ assertSafeEgress: async (value: string) => new URL(value) }));
 import { safeJsonParse } from "./_core/llm";
+import { containsChatIdentifier, protectModelText } from "./_core/modelPrivacy";
 let invokeLLM: typeof import("./_core/llm").invokeLLM;
 beforeEach(async () => {
   vi.resetModules(); // Each test starts with an independent process cooldown.
@@ -17,13 +18,30 @@ describe("LLM transport and incomplete evidence", () => {
   it("withholds identified records and scrubs contact details before transport", async () => {
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "OK" }, finish_reason: "stop" }] })));
     vi.stubGlobal("fetch", fetcher);
-    for (const content of ['{"MRN":"123456"}', "رقم الملف الطبي: ١٢٣٤"]) {
+    for (const content of [
+      '{"MRN":"123456"}', "رقم الملف الطبي: ١٢٣٤",
+      '{"passportNumber":"AB123456"}', "رقم جواز السفر: X١٢٣٤٥٦",
+      "Mobile: (202) 555-0118", "Phone: +1.202.555.0118", "رقم الهاتف: ٢٠٢ ٥٥٥ ٠١١٨",
+    ]) {
       await expect(invokeLLM({ messages: [{ role: "user", content }] })).rejects.toThrow("identifying information");
     }
     expect(fetcher).not.toHaveBeenCalled();
     await invokeLLM({ messages: [{ role: "user", content: "Contact test@example.org or +966512345678 password=example" }] });
     const [, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
     expect(String(init.body)).not.toMatch(/test@example|966512345678|password=example/);
+  });
+  it.each([
+    "+1 (202) 555-0118", "00 44 20 7946 0000", "+33 1 23 45 67 89",
+    "+٩٦٦ ٥١ ٢٣٤ ٥٦٧٨", "۰۰۴۴ ۲۰ ۷۹۴۶ ۰۰۰۰", "0551234567", "٠٥٥ ١٢٣ ٤٥٦٧",
+  ])("withholds phone details from chat and redacts them before transport (%s)", phone => {
+    const content = JSON.stringify({ contact: phone });
+    expect(containsChatIdentifier(content)).toBe(true);
+    expect(JSON.parse(protectModelText(content))).toEqual({ contact: "[phone removed]" });
+  });
+  it("leaves study counts, dates and measurements intact", () => {
+    const content = "Population 123456789. Years 2020–2024. p = 0.0001234567, p = 0.0512345678, change +0.23456789, CI 0.05–0.10, n = ١٢٣٤٥٦٧٨٩.";
+    expect(containsChatIdentifier(content)).toBe(false);
+    expect(protectModelText(content)).toBe(content);
   });
   it("bounds deep completion tokens and normalizes an existing /v1 base", async () => {
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "OK" }, finish_reason: "stop" }] })));

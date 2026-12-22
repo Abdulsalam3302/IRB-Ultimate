@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { inferRouterInputs, inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../server/routers";
 import { Archive, Bell, ClipboardCheck, Clock, FilePenLine, Inbox, Loader2, UserPlus } from "lucide-react";
@@ -28,6 +28,7 @@ const formatTime = { en: riyadh("en-GB"), ar: riyadh("ar-SA-u-ca-gregory") };
 type Props = {
   applicationId?: number;
   onAssigned?: (applicationId: number) => void;
+  chairAction?: (item: { id: number; round: number; busy: boolean }) => ReactNode;
 };
 
 /** A decision closes the item across every open committee dashboard. */
@@ -59,7 +60,7 @@ export function SeniorActionNotice() {
   );
 }
 
-export function CommitteeWork({ applicationId, onAssigned }: Props) {
+export function CommitteeWork({ applicationId, onAssigned, chairAction }: Props) {
   const { lang } = useT();
   const ar = lang === "ar";
   const [scope, setScope] = useState<Scope>("active");
@@ -190,6 +191,7 @@ export function CommitteeWork({ applicationId, onAssigned }: Props) {
           detail={!!applicationId}
           approved={scope === "approved"}
           onAssigned={onAssigned}
+          chairAction={scope === "active" && !applicationId && editor && !senior ? chairAction : undefined}
           busy={mutation.isPending}
           act={(command, onSuccess) => mutation.mutate(command, { onSuccess })}
         />
@@ -223,11 +225,12 @@ type RowProps = {
   detail: boolean;
   approved: boolean;
   onAssigned?: Props["onAssigned"];
+  chairAction?: Props["chairAction"];
   busy: boolean;
   act: (command: Command, onSuccess?: () => void) => void;
 };
 
-function CaseRow({ entry, editor, senior, detail, approved, onAssigned, busy, act }: RowProps) {
+function CaseRow({ entry, editor, senior, detail, approved, onAssigned, chairAction, busy, act }: RowProps) {
   const { lang } = useT();
   const ar = lang === "ar";
   const [prompt, setPrompt] = useState<Prompt | null>(null);
@@ -301,6 +304,7 @@ function CaseRow({ entry, editor, senior, detail, approved, onAssigned, busy, ac
         </p>
       )}
       <div className="flex flex-wrap gap-2">
+        {(claim === "open" || claim === "mine") && chairAction?.({ id, round, busy })}
         {editor && approved && (
           <Button asChild size="sm" variant="outline">
             <Link href={`/application/${id}#committee-retract`}>
@@ -309,7 +313,7 @@ function CaseRow({ entry, editor, senior, detail, approved, onAssigned, busy, ac
           </Button>
         )}
         {editor && active && claim === "open" && (
-          <Button size="sm" data-work="take" disabled={busy} onClick={() => run("take")}>
+          <Button size="sm" variant={chairAction ? "outline" : "default"} data-work="take" disabled={busy} onClick={() => run("take")}>
             <ClipboardCheck aria-hidden />
             {ar ? "تولّي الطلب" : "Take case"}
           </Button>
@@ -321,12 +325,12 @@ function CaseRow({ entry, editor, senior, detail, approved, onAssigned, busy, ac
         )}
         {editor && active && claim === "mine" && (
           <>
-            <Button asChild size="sm">
+            <Button asChild size="sm" variant={chairAction ? "outline" : "default"}>
               {detail ? (
                 <a href="#committee-decision">{ar ? "الانتقال إلى القرار" : "Go to decision"}</a>
               ) : (
                 <Link href={`/application/${id}#committee-decision`}>
-                  {ar ? "مراجعة الطلب واتخاذ القرار" : "Review and decide"}
+                  {chairAction ? (ar ? "فتح الطلب" : "Open application") : (ar ? "مراجعة الطلب واتخاذ القرار" : "Review and decide")}
                 </Link>
               )}
             </Button>

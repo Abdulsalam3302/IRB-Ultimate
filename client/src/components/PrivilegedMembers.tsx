@@ -58,6 +58,7 @@ const actions: Record<string, [string, string]> = {
     "أعاد فتح الطلب بعد الاعتراض",
   ],
   amendment_decided: ["Decided amendment", "بتّ في التعديل"],
+  chair_authority_recorded: ["Recorded chair authorization", "وثّق تفويض رئيس اللجنة"],
   senior_appointed: ["Appointed senior member", "عيّن عضو لجنة أول"],
   senior_changed_to_committee: [
     "Changed senior to reviewer",

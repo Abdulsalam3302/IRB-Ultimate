@@ -3,6 +3,7 @@ import { memberStatisticsRouter } from "./services/memberStatistics";
 import { institutionPrefix } from "../shared/institutions";
 import { institutionApplication, prepareInstitutionTicket } from "./services/institution";
 import { clientIpKey } from "./_core/security";
+import { chairRouter } from "./services/chair";
 import { governanceRouter, revokeAdministrator, revokeAdministratorInput, seniorProcedure, appointmentInput, appoint, permitRevision, qualified, canReviewAppeal, assignedReviews } from "./services/governance";
 import { canEditApplication, type ApplicationEditState } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
@@ -1052,7 +1053,7 @@ const authorsRouter = router({
       phone: z.string().max(64).optional(),
       institution: z.string().max(255).optional(),
       department: z.string().max(255).optional(),
-      country: z.string().max(128).optional(),
+      country: z.string().trim().max(128).optional(),
     }))
     .mutation(async ({ ctx, input }) => {
       const app = await db.getApplicationById(input.applicationId);
@@ -1075,7 +1076,8 @@ const authorsRouter = router({
         phone: input.phone || null,
         institution: input.institution || null,
         department: input.department || null,
-        country: input.country || "Saudi Arabia",
+        // Explicit null prevents the legacy database default from inventing a country.
+        country: input.country || null,
       });
       return { id };
     }),
@@ -1291,6 +1293,7 @@ const adminRouter = router({
     applicationId:z.number().int().positive(), round:z.number().int().positive(),
     decision:z.enum(["approved","rejected"]), notes:z.string().trim().min(20).max(4000),
     issuingInstitution:z.string().min(2).max(200),
+    authorityRevision: z.number().int().positive().optional(),
     ncbeRegistrationReference:z.string().min(1).max(200),
     signatoryAuthorizationReference:z.string().min(1).max(200),
     minutesReference:z.string().min(5).max(200),
@@ -1879,6 +1882,7 @@ export const appRouter = router({
   memberStatistics: memberStatisticsRouter,
   mailAdmin: mailAdminRouter,
   system: systemRouter,
+  chair: chairRouter,
   governance: governanceRouter,
   auth: router({
     me: publicProcedure.query(opts => {

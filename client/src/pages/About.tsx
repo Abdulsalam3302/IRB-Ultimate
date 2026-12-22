@@ -365,6 +365,10 @@ export default function About() {
                 {ar ? "انضم كمؤسسة" : "Partner with us"}{" "}
                 <Next aria-hidden size={18} />
               </Link>
+              <Link href="/resources#international" className="ip-link">
+                {ar ? "دليل الدراسات الدولية" : "International study guide"}
+                <Next aria-hidden size={16} />
+              </Link>
               <a href="mailto:committee@irb-sa.org" className="ip-link">
                 <bdi>committee@irb-sa.org</bdi>
               </a>

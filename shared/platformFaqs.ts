@@ -2,6 +2,12 @@
 export function getPlatformFaqs(scope: { en: string; ar: string }) {
   return [
     { qEn: "Can I submit for formal review here?", qAr: "هل يمكنني تقديم طلب للمراجعة الرسمية هنا؟", aEn: scope.en, aAr: scope.ar },
+    {
+      qEn: "Can I prepare a study with sites outside Saudi Arabia?",
+      qAr: "هل يمكنني إعداد دراسة تشمل مواقع خارج السعودية؟",
+      aEn: "You can draft an application in Arabic or English. Before submitting, ask each site which committee it accepts, whether a separate local review is needed and where study information may be processed.",
+      aAr: "يمكنك إعداد مسودة الطلب بالعربية أو الإنجليزية. قبل التقديم، اسأل كل موقع عن اللجنة التي يقبل قراراتها، والحاجة إلى مراجعة محلية مستقلة، والأماكن المسموح فيها بمعالجة معلومات الدراسة.",
+    },
     { qEn: "What does this platform do?", qAr: "ما الذي تقدمه المنصة؟", aEn: "Prepare an application, organize documents and identify gaps. AI suggestions require your review and cannot grant ethics approval.", aAr: "تساعدك المنصة على إعداد الطلب وتنظيم المستندات واكتشاف النواقص. تتطلب اقتراحات الذكاء الاصطناعي مراجعتك ولا تمنح موافقة أخلاقية." },
     { qEn: "Does this site register a Saudi local ethics committee?", qAr: "هل تسجّل هذه المنصة اللجان المحلية لأخلاقيات البحث؟", aEn: "No. The establishment applies through the National Committee of Bioethics (NCBE). This independent platform helps prepare and manage applications. Confirm the responsible committee’s registration, scope and acceptance with your institution.", aAr: "لا. تتقدم المنشأة بطلب التسجيل عبر اللجنة الوطنية للأخلاقيات الحيوية. تدعم هذه المنصة المستقلة إعداد الطلبات وإدارتها. تحقّق من تسجيل اللجنة المختصة ونطاق صلاحياتها وقبول جهتك لقراراتها." },
     { qEn: "How do I appeal a rejection?", qAr: "كيف أتظلم من قرار الرفض؟", aEn: "Follow your committee’s appeal procedures and deadlines. If an authorized committee records a rejection here, open Decision and appeal to explain your grounds.", aAr: "اتبع إجراءات التظلم ومهله لدى لجنتك. إذا سجّلت لجنة مخوّلة قرار رفض هنا، فافتح قسم القرار والتظلم لتوضيح أسبابك." },

@@ -17,8 +17,8 @@ export const institutionFaqs = [
   {
     qEn: "Who can apply to Digital IRB?",
     qAr: "من يمكنه التقدّم إلى مبادرة Digital IRB؟",
-    aEn: "A representative of a university, hospital, research center, ethics committee or other institution can apply with a work email. No platform account is needed.",
-    aAr: "يمكن لممثل جامعة أو مستشفى أو مركز أبحاث أو لجنة أخلاقيات بحث أو جهة أخرى التقدّم باستخدام بريده المهني دون الحاجة إلى حساب في المنصة.",
+    aEn: "Representatives of universities, hospitals, research centers, ethics committees and other institutions in Saudi Arabia and abroad can apply with a work email. No platform account is needed.",
+    aAr: "يمكن لممثلي الجامعات والمستشفيات ومراكز الأبحاث ولجان أخلاقيات البحث وغيرها من الجهات داخل السعودية وخارجها التقدّم بالبريد المهني دون الحاجة إلى حساب في المنصة.",
   },
   {
     qEn: "What happens after an institution applies?",

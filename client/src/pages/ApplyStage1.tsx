@@ -78,7 +78,7 @@ const emptyAuthor: AuthorForm = {
   phone: "",
   institution: "",
   department: "",
-  country: "Saudi Arabia",
+  country: "",
 };
 
 export default function ApplyStage1() {
@@ -353,7 +353,7 @@ function Stage1Editor({ appId }: { appId: number }) {
         phone: newAuthor.phone || undefined,
         institution: newAuthor.institution || undefined,
         department: newAuthor.department || undefined,
-        country: newAuthor.country || undefined,
+        country: newAuthor.country.trim() || undefined,
       });
       setNewAuthor({ ...emptyAuthor });
       setShowAuthorForm(false);
@@ -662,7 +662,7 @@ function Stage1Editor({ appId }: { appId: number }) {
                     id="piEmail" maxLength={320}
                     name="piEmail"
                     type="email"
-                    placeholder="email@institution.edu.sa"
+                    placeholder="researcher@example.org"
                     value={form.piEmail}
                     onChange={e =>
                       setForm({ ...form, piEmail: e.target.value })
@@ -949,7 +949,7 @@ function Stage1Editor({ appId }: { appId: number }) {
                                 id="labHeadEmail" maxLength={320}
                                 name="labHeadEmail"
                                 type="email"
-                                placeholder="email@institution.edu.sa"
+                                placeholder="researcher@example.org"
                                 value={form.labHeadEmail}
                                 onChange={e =>
                                   setForm({
@@ -965,10 +965,11 @@ function Stage1Editor({ appId }: { appId: number }) {
                               </Label>
                               <Input
                                 disabled={continuing}
-                                dir="auto"
+                                type="tel"
+                                dir="ltr"
                                 id="labHeadPhone" maxLength={64}
                                 name="labHeadPhone"
-                                placeholder="+966 5X XXX XXXX"
+                                placeholder={isAr ? "أدخل الرقم مع رمز الدولة (+)" : "Include + and country code"}
                                 value={form.labHeadPhone}
                                 onChange={e =>
                                   setForm({
@@ -1244,7 +1245,7 @@ function Stage1Editor({ appId }: { appId: number }) {
                       </div>
                       {author.phone && (
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {author.phone}
+                          <bdi dir="ltr">{author.phone}</bdi>
                         </p>
                       )}
                     </div>
@@ -1293,7 +1294,8 @@ function Stage1Editor({ appId }: { appId: number }) {
                     </Label>
                     <Input
                       type="email"
-                      placeholder="email@institution.edu"
+                      dir="ltr"
+                      placeholder="researcher@example.org"
                       value={newAuthor.email}
                       onChange={e =>
                         setNewAuthor({ ...newAuthor, email: e.target.value })
@@ -1301,11 +1303,15 @@ function Stage1Editor({ appId }: { appId: number }) {
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-xs">
+                    <Label htmlFor="coAuthorPhone" className="text-xs">
                       {isAr ? "الهاتف" : "Phone"}
                     </Label>
                     <Input
-                      placeholder="+966 5X XXX XXXX"
+                      id="coAuthorPhone"
+                      type="tel"
+                      dir="ltr"
+                      maxLength={64}
+                      placeholder={isAr ? "أدخل الرقم مع رمز الدولة (+)" : "Include + and country code"}
                       value={newAuthor.phone}
                       onChange={e =>
                         setNewAuthor({ ...newAuthor, phone: e.target.value })
@@ -1345,11 +1351,14 @@ function Stage1Editor({ appId }: { appId: number }) {
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-xs">
+                    <Label htmlFor="coAuthorCountry" className="text-xs">
                       {isAr ? "الدولة" : "Country"}
                     </Label>
                     <Input
-                      placeholder={isAr ? "الدولة" : "Country"}
+                      id="coAuthorCountry"
+                      dir="auto"
+                      maxLength={128}
+                      placeholder={isAr ? "اختياري" : "Optional"}
                       value={newAuthor.country}
                       onChange={e =>
                         setNewAuthor({ ...newAuthor, country: e.target.value })

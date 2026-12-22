@@ -5,7 +5,9 @@ import { draftRevision, formalSubmissionRevision } from "./services/submissionRe
 import type { ScreeningConsent } from "../shared/submissionConsent";
 import { retryWriteConflict } from "./services/retryWriteConflict";
 import { draftOnly, issuanceEnabled } from "./services/intake";
-import { appeals, directory } from "../drizzle/governanceSchema";
+import { isPlatformOwner } from "./_core/ownerAuthority";
+import { checkChair, saudiDay } from "./services/chairRules";
+import { appeals, directory, chairAuthority } from "../drizzle/governanceSchema";
 import { canEditApplication } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
 import { randomBytes } from "node:crypto";
@@ -16,7 +18,7 @@ import { cancelAccountEmails } from "./email/outbox";
 import { accountAuthState, passwordResetTokens } from "../drizzle/authSchema";
 import { TRPCError } from "@trpc/server";
 import { listMissingRequirements, STAGE1_FIELDS, STAGE2_FIELDS } from "./services/irb.validation";
-import { getTableColumns, and, eq, desc, sql, ne, count, avg, inArray, isNull, or, lte, gt, lt } from "drizzle-orm";
+import { getTableColumns, and, eq, desc, sql, ne, count, avg, inArray, isNull, or, lte, gte, gt, lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   InsertUser, users,
@@ -672,6 +674,9 @@ export async function retractApprovedStudy(input: {
         ["digital_reviewer","deleted"].includes(actor.user.loginMethod ?? "") || actor.user.openId.startsWith("digital-reviewer:")) {
       throw new TRPCError({ code:"FORBIDDEN", message:"Independent appointed decision maker required." });
     }
+    const [authority] = await tx.select().from(chairAuthority)
+      .where(eq(chairAuthority.userId, actor.user.id)).orderBy(desc(chairAuthority.revision)).limit(1).for("update");
+    checkChair(authority, actor.seat, isPlatformOwner(actor.user));
     if (app.status !== "approved" || !app.approvedAt || !app.irbNumber || !/^[A-Za-z0-9-]{6,64}$/.test(app.irbNumber) ||
         app.retractedAt != null || app.retractedByUserId != null || !app.humanDecisionAt ||
         !app.humanDecisionByUserId || app.humanDecisionByUserId < 1 || app.humanDecisionByUserId === app.applicantId ||
@@ -692,6 +697,7 @@ export async function retractApprovedStudy(input: {
 }
 
 type DecisionReferences = {
+  authorityRevision?: number;
   issuingInstitution: string;
   ncbeRegistrationReference: string;
   signatoryAuthorizationReference: string;
@@ -728,6 +734,9 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     }
     if (!["under_review", "pending_admin"].includes(app.status) || !app.submittedAt) throw new TRPCError({ code: "CONFLICT", message: "A decision can only be made on a submitted application awaiting human review." });
     await assertActionable(tx, app, input.actorUserId);
+    const [authority] = await tx.select().from(chairAuthority)
+      .where(eq(chairAuthority.userId, actor.user.id)).orderBy(desc(chairAuthority.revision)).limit(1).for("update");
+    checkChair(authority, actor.member, isPlatformOwner(actor.user), input);
     if (input.signatoryVerified !== true || !validDecisionReferences(input))
       throw new TRPCError({code:"BAD_REQUEST",message:"Check the issuing institution, registration, signatory authorization and minutes references."});
     if (input.round!==app.submissionCount || input.assessedCategory!==app.irbCategory || input.independent !== true || input.notes.trim().length<20)
@@ -805,6 +814,7 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
       actorRole: auditActorRole(input.actorUserId),
       action: input.decision === "approved" ? "admin_approved" : "admin_rejected",
       details: JSON.stringify({
+        authorityRevision: authority?.revision,
         issuingInstitution: input.issuingInstitution.trim(),
         ncbeRegistrationReference: input.ncbeRegistrationReference.trim(),
         signatoryAuthorizationReference: input.signatoryAuthorizationReference.trim(),
@@ -986,9 +996,23 @@ export async function getCommitteeMemberByUserId(userId: number) {
 export async function availableSignerFor(applicantId: number) {
   const db = await getDb();
   if (!db || !issuanceEnabled()) return false;
+  const today = saudiDay();
+  const latest = db.select({
+    userId: chairAuthority.userId,
+    revision: sql<number>`MAX(${chairAuthority.revision})`.as("currentRevision"),
+  }).from(chairAuthority).groupBy(chairAuthority.userId).as("latestChair");
   const [signer] = await db.select({ id: committeeMembers.id }).from(committeeMembers)
     .innerJoin(users, eq(committeeMembers.userId, users.id))
-    .where(and(ne(users.id, applicantId), eq(committeeMembers.isActive, true),
+    .leftJoin(latest, eq(latest.userId, users.id))
+    .leftJoin(chairAuthority, and(eq(chairAuthority.userId, users.id), eq(chairAuthority.revision, latest.revision)))
+    .where(and(ne(users.id, applicantId),
+      or(isNull(latest.userId), and(
+        eq(users.openId, BOOT_OWNER_OPEN_ID || ""), eq(users.role, "admin"),
+        eq(committeeMembers.isSenior, true), eq(chairAuthority.seatId, committeeMembers.id),
+        eq(chairAuthority.qualificationReference, committeeMembers.qualificationReference),
+        lte(chairAuthority.validFrom, today),
+        or(isNull(chairAuthority.validUntil), gte(chairAuthority.validUntil, today)),
+      )), eq(committeeMembers.isActive, true),
       sql`${committeeMembers.appointedAt} IS NOT NULL`,
       sql`CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10`,
       or(eq(committeeMembers.isSenior, true), eq(users.role, "admin")),

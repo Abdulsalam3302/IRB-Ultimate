@@ -6,7 +6,8 @@ import { ResourceTemplateCard } from "@/components/design/ResourceTemplateCard";
 import { Stamp } from "@/components/design/Stamp";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useT } from "@/contexts/LanguageContext";
-import { useLocation } from "wouter";
+import { useEffect } from "react";
+import { Link, useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { GUIDELINE_DOCS } from "@shared/guidelineDocs";
 import {
@@ -73,12 +74,49 @@ const legalLinks = [
 
 const faqs = getPlatformFaqs(getPublicOffer(import.meta.env.VITE_IRB_INTAKE_MODE).scope);
 
+const siteChecks = [
+  {
+    title: { en: "Where should I apply?", ar: "أين أقدّم طلبي؟" },
+    text: {
+      en: "Ask each site which committee can review the study, whether it accepts an external decision and which languages it requires for consent forms.",
+      ar: "اسأل كل موقع عن اللجنة المختصة بمراجعة الدراسة، وما إذا كان يقبل قرار لجنة خارجية، واللغات المطلوبة لنماذج الموافقة المستنيرة.",
+    },
+    link: { en: "Application checklist", ar: "قائمة التحقق من الطلب" },
+    href: "/resources/guideline/irb-application-checklist",
+  },
+  {
+    title: { en: "What can I share?", ar: "ما الذي يمكنني مشاركته؟" },
+    text: {
+      en: "Before uploading, ask your institution where data can be processed and whether it permits cross-border transfers. Use blank forms and leave out patient records and participant identifiers.",
+      ar: "قبل الرفع، اسأل مؤسستك أين يمكن معالجة البيانات وهل يُسمح بنقلها عبر الحدود. استخدم نماذج فارغة واستبعد سجلات المرضى ومعرّفات المشاركين.",
+    },
+    link: { en: "Data privacy guide", ar: "دليل خصوصية البيانات" },
+    href: "/resources/guideline/data-privacy",
+  },
+  {
+    title: { en: "When can we begin?", ar: "متى يمكننا البدء؟" },
+    text: {
+      en: "Match the decision to your study sites, protocol version and dates. Wait for all required ethics approvals and local permissions before starting at each site.",
+      ar: "طابق القرار مع مواقع الدراسة ونسخة البروتوكول وتواريخ السريان. انتظر جميع الموافقات الأخلاقية والتصاريح المحلية المطلوبة قبل بدء العمل في كل موقع.",
+    },
+    link: { en: "Verify a platform record", ar: "تحقّق من سجل في المنصة" },
+    href: "/verify",
+  },
+] as const;
+
 export default function Resources() {
   const { t, lang } = useT();
   const { isAuthenticated } = useAuth();
   const [, setLocation] = useLocation();
   const isAr = lang === "ar";
   const Arrow = isAr ? ArrowLeft : ChevronRight;
+
+  // This route loads lazily, after the browser first looks for the fragment.
+  useEffect(() => {
+    if (window.location.hash === "#international") {
+      document.getElementById("international")?.focus();
+    }
+  }, []);
 
   const { data: myApps } = trpc.application.myApplications.useQuery(undefined, {
     enabled: isAuthenticated,
@@ -97,6 +135,30 @@ export default function Resources() {
           {t("resources.title")}
         </h1>
         <p className="text-ink-soft text-[15.5px] mt-3 max-w-xl leading-relaxed">{t("resources.desc")}</p>
+
+        <section aria-labelledby="international" className="irb-card mt-8 p-5 sm:p-6">
+          <h2 id="international" tabIndex={-1} className="scroll-mt-32 font-display text-xl font-bold text-forest-900 dark:text-forest-100">
+            {isAr ? "الدراسات الدولية ومتعددة المواقع" : "International and multisite studies"}
+          </h2>
+          <ol className="mt-5 grid gap-5 md:grid-cols-3 md:gap-7">
+            {siteChecks.map((check, index) => (
+              <li key={check.href} className="flex flex-col items-start">
+                <h3 className="flex items-center gap-2 font-semibold text-forest-900 dark:text-forest-100">
+                  <span aria-hidden className="rounded-full bg-forest-50 text-forest-900 size-6 shrink-0 grid place-items-center text-xs">{index + 1}</span>
+                  {check.title[lang]}
+                </h3>
+                <p className="my-2 text-sm leading-relaxed text-ink-soft dark:text-muted-foreground">{check.text[lang]}</p>
+                <Link href={check.href} className="mt-auto inline-flex items-center gap-1 py-2 text-sm font-medium text-primary hover:underline underline-offset-4">
+                  {check.link[lang]} <Arrow aria-hidden className="size-4" />
+                </Link>
+              </li>
+            ))}
+          </ol>
+          <Link href="/institutions" className="mt-3 flex items-center justify-between gap-2 border-t pt-4 text-sm font-medium text-primary hover:underline underline-offset-4">
+            {isAr ? "تمثّل مؤسسة؟ استكشف فرص التدريب والتعاون" : "Representing an institution? Explore training and collaboration"}
+            <Arrow aria-hidden className="size-4 shrink-0" />
+          </Link>
+        </section>
 
         <section className="mt-10 mb-12">
           <h2 className="font-display text-xl font-bold text-forest-900 mb-5">{t("resources.templates")}</h2>

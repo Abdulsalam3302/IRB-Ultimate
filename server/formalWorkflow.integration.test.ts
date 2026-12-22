@@ -19,6 +19,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { chairAuthority } from "../drizzle/governanceSchema";
 import * as schema from "../drizzle/schema";
 import { applicationScreeningJobs } from "../drizzle/screeningSchema";
 import { appeals } from "../drizzle/governanceSchema";
@@ -211,6 +212,12 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
             .where(inArray(schema.applications.id, appIds));
         }
         if (userIds.length) {
+          await db
+            .delete(chairAuthority)
+            .where(inArray(chairAuthority.userId, userIds));
+          await db
+            .delete(schema.auditLog)
+            .where(inArray(schema.auditLog.userId, userIds));
           // Refund only the calls scoped to this run's synthetic accounts.
           const budget = schema.llmUsageDaily;
           const scopes = userIds.map(id => "user:" + id);
@@ -290,7 +297,8 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       applicant: schema.User,
       intakeChannel: "traditional" | "chatbot",
       allowAiScreening: boolean,
-      claimReview = true
+      claimReview = true,
+      irbCategory: "expedited" | "full_board" = "expedited"
     ) {
       const api = caller(applicant).application;
       const { id } = await api.create.mutate({ intakeChannel });
@@ -305,7 +313,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       await api.saveStage1.mutate({
         id,
         researchType: "observational",
-        irbCategory: "expedited",
+        irbCategory,
         researchTitle: "Synthetic workflow test only",
         principalInvestigator: "Synthetic Investigator",
         piEmail: applicant.email!,
@@ -1082,5 +1090,143 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         certificateUrl: null,
       });
     }, 60_000);
+    it("records a chair's direct full-board decision once, against the current private authority and signed minutes", async () => {
+      const chair = caller(owner);
+      const conflict = { data: { code: "CONFLICT" } };
+      const fixture = {
+        issuingInstitution: authority.issuingInstitution,
+        committeeName: "Private authority synthetic board",
+        ncbeRegistrationReference: authority.ncbeRegistrationReference,
+        signatoryAuthorizationReference:
+          authority.signatoryAuthorizationReference,
+        qualificationReference: "Private authority training and appointment",
+        revision: 0,
+        validFrom: "2022-01-01",
+        validUntil: null,
+        confirmed: true as const,
+      };
+      for (const user of [signer, admin, reviewer]) {
+        await expect(caller(user).chair.profile.query()).rejects.toMatchObject(
+          forbidden
+        );
+        await expect(
+          caller(user).chair.record.mutate(fixture)
+        ).rejects.toMatchObject(forbidden);
+      }
+      expect(await chair.chair.profile.query()).toMatchObject({
+        active: false,
+        revision: 0,
+      });
+      await expect(
+        chair.chair.record.mutate({ ...fixture, validUntil: "2023-01-01" })
+      ).rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
+      const results = await Promise.allSettled(
+        [1, 2].map(() => chair.chair.record.mutate(fixture))
+      );
+      expect(results.filter(x => x.status === "fulfilled")).toHaveLength(1);
+      expect(await chair.chair.profile.query()).toMatchObject({
+        active: true,
+        revision: 1,
+        record: { committeeName: fixture.committeeName },
+      });
+      expect(
+        await chair.chair.record.mutate({ ...fixture, revision: 1 })
+      ).toMatchObject({ revision: 2 });
+      expect(
+        await db
+          .select()
+          .from(schema.committeeMembers)
+          .where(eq(schema.committeeMembers.userId, owner.id))
+      ).toHaveLength(1);
+      // Exclude the separate legacy signer. An expired chair must not
+      // appear available even if the committee seat is still active.
+      expect(await database.availableSignerFor(signer.id)).toBe(true);
+      const newest = and(
+        eq(chairAuthority.userId, owner.id),
+        eq(chairAuthority.revision, 2)
+      );
+      await db
+        .update(chairAuthority)
+        .set({ validUntil: "2022-12-31" })
+        .where(newest);
+      expect(await database.availableSignerFor(signer.id)).toBe(false);
+      expect(await chair.chair.profile.query()).toMatchObject({
+        active: false,
+        revision: 2,
+      });
+      await db.update(chairAuthority).set({ validUntil: null }).where(newest);
+      const applicant = await account("board");
+      flagPrivacy = true;
+      const id = await submit(
+        applicant,
+        "traditional",
+        true,
+        false,
+        "full_board"
+      );
+      await vi.waitFor(
+        async () =>
+          expect(await getSubmissionScreeningStatus(id)).toMatchObject({
+            route: "attention",
+          }),
+        { timeout: 10000 }
+      );
+      const sign = {
+        ...proposal(id, "approved"),
+        assessedCategory: "full_board" as const,
+        decisionBasis: "minutes" as const,
+        authorityRevision: 2,
+        escalationResolution:
+          "The committee addressed the concerns in signed minutes.",
+        committeeVote: {
+          roster: 7,
+          attending: 5,
+          supporting: 4,
+          chairOrDelegatePresent: true as const,
+          castingVoteForDecision: false,
+        },
+      };
+      const act = chair.admin.finalDecision;
+      for (const partial of [
+        { authorityRevision: 1 },
+        { authorityRevision: undefined },
+        { ncbeRegistrationReference: "other" },
+      ])
+        await expect(act.mutate({ ...sign, ...partial })).rejects.toMatchObject(
+          conflict
+        );
+      await expect(
+        act.mutate({ ...sign, committeeVote: undefined })
+      ).rejects.toMatchObject(precondition);
+      await expect(
+        act.mutate({ ...sign, escalationResolution: undefined })
+      ).rejects.toMatchObject(precondition);
+      await expect(
+        act.mutate({ ...sign, decisionBasis: "delegated" })
+      ).rejects.toMatchObject(precondition);
+      const decision = await act.mutate(sign);
+      expect(decision).toMatchObject({
+        success: true,
+        certificatePending: false,
+      });
+      await expect(act.mutate(sign)).rejects.toMatchObject(conflict);
+      expect(await database.getApplicationById(id)).toMatchObject({
+        status: "approved",
+        humanDecisionByUserId: owner.id,
+      });
+      const entries = (await database.getAuditLogByApplication(id)).filter(
+        x => x.action === "admin_approved"
+      );
+      expect(entries).toHaveLength(1);
+      expect(JSON.parse(entries[0].details!)).toMatchObject({
+        authorityRevision: 2,
+        decisionBasis: "minutes",
+      });
+      expect(
+        JSON.stringify(
+          await caller(applicant).application.getById.query({ id })
+        )
+      ).not.toMatch(/private authority|private minutes/i);
+    }, 60000);
   }
 );

@@ -74,7 +74,7 @@ export function DirectoryProfile() {
             autoComplete="tel"
             value={draft ?? info.data.phone ?? ""}
             maxLength={36}
-            placeholder="+966 5…"
+            placeholder={ar ? "الرمز الدولي ورقم الجوال" : "+ country code and phone number"}
             onChange={e => setDraft(e.target.value)}
           />
         </label>
@@ -659,11 +659,17 @@ export function ApplicantAppeal({ app }: { app: CaseInfo }) {
   );
 }
 
-export function DecisionPanel({ app }: { app: CaseInfo }) {
+export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: CaseInfo; preferDirect?: boolean; onResolved?: () => void }) {
   const ar = useArabic();
   const refresh = useCommitteeRefresh();
   const utils = trpc.useUtils();
   const profile = trpc.governance.profile.useQuery();
+  const chair = trpc.chair.profile.useQuery(undefined, {
+    enabled: !!profile.data?.chairWorkspace && !!profile.data.appointed,
+    gcTime: 0,
+    retry: false,
+  });
+  const authority = profile.data?.chairWorkspace && chair.data?.active ? chair.data.record : null;
   const queue = trpc.work.list.useQuery({ applicationId: app.id }, {
     enabled: !!profile.data?.appointed && ["admin", "senior"].includes(profile.data.level),
     gcTime: 0,
@@ -678,7 +684,7 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
     if (ended) void utils.application.getById.invalidate({ id: app.id });
   }, [ended, app.id, utils]);
   const [choice, setChoice] = useState("");
-  const [category, setCategory] = useState("");
+  const [category, setCategory] = useState(preferDirect ? app.irbCategory ?? "" : "");
   const needsVote = app.irbCategory === "full_board" || choice === "rejected";
   const decisionBasis = category !== app.irbCategory || !choice ? undefined
     : needsVote ? "minutes"
@@ -687,10 +693,15 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
   const decide = trpc.admin.finalDecision.useMutation({
     onError: error => {
       problem(error);
-      if (error.data?.code === "CONFLICT" || error.data?.code === "FORBIDDEN") void refresh(app.id);
+      if (error.data?.code === "CONFLICT" || error.data?.code === "FORBIDDEN") {
+        void refresh(app.id);
+        void utils.chair.profile.invalidate();
+        onResolved?.();
+      }
     },
     onSuccess: result => {
       void refresh(app.id);
+      onResolved?.();
       if (result.certificatePending) toast.warning(ar ? "حُفظ القرار. تعذّر تجهيز المستند. لا تكرر القرار." : "Decision saved. The document needs a retry. Do not sign again.");
       else toast.success(ar ? "تم توثيق قرار اللجنة وإنشاء المستند" : "Committee decision recorded and document generated");
     },
@@ -709,8 +720,11 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
             {ar
               ? "يتطلب تسجيل القرارات تعييناً موثقاً وتفعيل الصلاحية المؤسسية."
               : "Recording a decision requires a verified appointment and enabled institutional authority."}
+            {profile.data.chairWorkspace && <a href="/reviews#chair-workspace" className="block underline">{ar ? "تسجيل التفويض" : "Set up signing"}</a>}
           </p>
-        ) : queue.isLoading ? (
+        ) : profile.data.chairWorkspace && (chair.isError || (chair.data?.record && !authority)) ? (
+          <a href="/reviews#chair-workspace" className="underline">{ar ? "تحقق من صلاحية التفويض قبل التوقيع" : "Check or renew your signing authority before recording a decision"}</a>
+        ) : queue.isLoading || (profile.data.chairWorkspace && !chair.data) ? (
           <p role="status">{ar ? "جارٍ التحقق من حالة الطلب…" : "Checking case availability…"}</p>
         ) : !available ? (
           <p role="status">{ar ? "الطلب غير متاح للبت فيه الآن. راجع قائمة العمل لمعرفة حالته الحالية." : "This case is unavailable for a decision. Check its current status in the work queue."}</p>
@@ -756,6 +770,7 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
                 ...(decisionBasis && data.get("decisionBasis") === decisionBasis && { decisionBasis }),
                 assessedCategory,
                 notes: String(data.get("reason")),
+                ...(authority && { authorityRevision: chair.data?.revision }),
                 issuingInstitution: String(data.get("issuingInstitution")),
                 ncbeRegistrationReference: String(data.get("ncbeRegistrationReference")),
                 signatoryAuthorizationReference: String(data.get("signatoryAuthorizationReference")),
@@ -814,10 +829,10 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
             {decisionBasis && (
               <fieldset key={`${category}-${choice}`} className="rounded-lg border bg-muted/25 p-4">
                 <legend className="px-1 font-medium">
-                  {ar ? "تسجيل قرار مباشر (اختياري)" : "Record a direct decision (optional)"}
+                  {preferDirect ? (ar ? "تسجيل قرار مباشر" : "Record a direct decision") : (ar ? "تسجيل قرار مباشر (اختياري)" : "Record a direct decision (optional)")}
                 </legend>
                 <label className="flex items-start gap-2">
-                  <input name="decisionBasis" type="checkbox" value={decisionBasis} className="mt-1 shrink-0" />
+                  <input name="decisionBasis" required={preferDirect} type="checkbox" value={decisionBasis} className="mt-1 shrink-0" />
                   {decisionBasis === "delegated"
                     ? ar
                       ? "بصفتي رئيس اللجنة أو مفوّضاً منه، راجعت هذه النسخة شخصياً وأُجيزها ضمن صلاحيات المراجعة المعجّلة الموثّقة."
@@ -826,9 +841,9 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
                       ? "أنقل قرار اللجنة من محضر موقّع لهذه النسخة. سأُدخل عدد الحضور والأصوات الفعلية أدناه."
                       : "I am recording the committee’s decision from signed minutes for this version. I will enter the actual attendance and vote counts below."}
                 </label>
-                <p className="mt-2 text-muted-foreground">
+                {!preferDirect && <p className="mt-2 text-muted-foreground">
                   {ar ? "اترك الخيار دون تحديد لاعتماد توصيات المراجعين المسجّلة في المنصة." : "Leave unchecked to use the reviewer recommendations recorded on the platform."}
-                </p>
+                </p>}
               </fieldset>
             )}
             <fieldset className="grid gap-3 rounded-lg border p-4">
@@ -842,15 +857,15 @@ export function DecisionPanel({ app }: { app: CaseInfo }) {
               </p>
               <label>
                 {ar ? "اسم المؤسسة المُصدرة للقرار" : "Issuing institution"}
-                <Input required name="issuingInstitution" dir="auto" autoComplete="off" minLength={2} maxLength={200} />
+                <Input required readOnly={!!authority} key={chair.data?.revision} defaultValue={authority?.issuingInstitution} name="issuingInstitution" dir="auto" autoComplete="off" minLength={2} maxLength={200} />
               </label>
               <label>
                 {ar ? "مرجع تسجيل اللجنة لدى اللجنة الوطنية للأخلاقيات الحيوية (NCBE)" : "NCBE committee registration reference"}
-                <Input required name="ncbeRegistrationReference" dir="auto" autoComplete="off" maxLength={200} />
+                <Input required readOnly={!!authority} key={chair.data?.revision} defaultValue={authority?.ncbeRegistrationReference} name="ncbeRegistrationReference" dir="auto" autoComplete="off" maxLength={200} />
               </label>
               <label>
                 {ar ? "مرجع تفويض الموقّع على القرار" : "Signatory authorization reference"}
-                <Input required name="signatoryAuthorizationReference" dir="auto" autoComplete="off" maxLength={200} />
+                <Input required readOnly={!!authority} key={chair.data?.revision} defaultValue={authority?.signatoryAuthorizationReference} name="signatoryAuthorizationReference" dir="auto" autoComplete="off" maxLength={200} />
               </label>
               <label>
                 {ar ? "مرجع محضر اللجنة أو القرار المفوّض" : "Minutes or delegated decision reference"}

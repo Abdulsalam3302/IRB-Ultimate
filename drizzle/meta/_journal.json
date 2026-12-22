@@ -218,6 +218,13 @@
       "when": 1797041300030,
       "tag": "0030_committee_work",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "5",
+      "when": 1797041300031,
+      "tag": "0031_chair_authority",
+      "breakpoints": true
     }
   ]
 }

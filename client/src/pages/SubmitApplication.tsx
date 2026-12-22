@@ -712,9 +712,15 @@ export default function SubmitApplication() {
                           : "If approved, anyone with the approval number can check the status and recorded dates. See what the separate public registry may show if enabled."}{" "}
                         <PrivacyNoticeLink />
                       </p>
+                      <p id="submission-scope">
+                        {isAr
+                          ? "قبل التقديم، تحقّق مع مؤسستك وكل موقع للدراسة من صلاحية اللجنة لمراجعة دراستك ومن السماح بفحص البروتوكول لدى مزوّد خارجي. قد تحتاج إلى موافقة محلية منفصلة في كل بلد."
+                          : "Before submitting, check with your institution and each study site that this committee can review your study and that you may share the protocol for external AI screening. Each country may require a separate local approval."}
+                      </p>
                       <label className="flex items-start gap-3 rounded-lg border p-4 cursor-pointer">
                         <input
                           id="formal-ai-consent"
+                          aria-describedby="submission-scope"
                           type="checkbox"
                           required
                           autoComplete="off"

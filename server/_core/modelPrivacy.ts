@@ -10,12 +10,19 @@ export function redactSecrets(text: string, maxLength = 128_000): string {
     .slice(0, maxLength);
 }
 
+// Only match unlabelled numbers with an international prefix or the local
+// mobile format. Preserve plain counts, dates and decimal measurements.
+// \p{Nd} includes Arabic-Indic and Eastern Arabic-Indic digits.
+const phonePattern = /(?:(?:\+|(?<![\p{L}\p{Nd}_.])[0٠۰]{2})[\p{Zs}(]{0,2}[1-9١-٩۱-۹](?:[\p{Zs}()‐‑–-]{0,3}\p{Nd}){7,14}|(?<![\p{L}\p{Nd}_.])[0٠۰][5٥۵](?:[\p{Zs}‐‑–-]{0,2}\p{Nd}){8})(?!\p{Nd})/gu;
+
 // Omit the entire turn instead of attempting to redact part of a patient record.
 // This catches common labelled identifiers. Free text still requires applicant care.
 export function containsChatIdentifier(text: string): boolean {
   const value = text.normalize("NFKC").replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, "");
-  return /\b(?:mrn|patient\s*(?:id|no\.?|number)|medical record(?: number)?|national\s*id|iqama)\s*(?:is\s+)?[:=#-]?\s*[a-z-]{0,6}[\d٠-٩۰-۹]{3}/i.test(value)
-    || /(?:رقم\s*)?(?:الهوية|الإقامة|السجل الطبي|الملف الطبي|رقم المريض)\s*[:=#-]?\s*[\d٠-٩۰-۹]{3}/.test(value)
+  return value.search(phonePattern) !== -1
+    || /(?:\b(?:phone|mobile|tel(?:ephone)?)(?:\s*(?:no\.?|number))?|الهاتف|الجوال)\s*(?:is\s+)?[:=#-]?\s*[+(]?\p{Nd}(?:[\p{Zs}().-]{0,3}\p{Nd}){6}/iu.test(value)
+    || /\b(?:mrn|patient\s*(?:id|no\.?|number)|medical record(?: number)?|national\s*id|iqama|passport(?:\s*(?:id|no\.?|number))?)\s*(?:is\s+)?[:=#-]?\s*[a-z-]{0,6}\p{Nd}{3}/iu.test(value)
+    || /(?:رقم\s*)?(?:الهوية|الإقامة|السجل الطبي|الملف الطبي|رقم المريض|جواز السفر)\s*[:=#-]?\s*[a-z-]{0,6}\p{Nd}{3}/iu.test(value)
     || /(?:patient(?:['’]s)? name|participant name|اسم المريض|اسم المشارك)\s*(?:is\s+|[:=])\s*\S/i.test(value)
     || /[\w.+-]{1,100}@[\w.-]+\.[a-z]{2,}/i.test(value);
 }
@@ -26,7 +33,7 @@ export function containsChatIdentifier(text: string): boolean {
 export function protectModelText(input: string): string {
   const text = redactSecrets(input, input.length)
     .replace(/[\w.+-]{1,100}@[\w.-]{1,190}\.[a-z]{2,}/gi, "[email removed]")
-    .replace(/(?:\+966|00966|\b0)5[0-9]{8}\b/g, "[phone removed]");
+    .replace(phonePattern, "[phone removed]");
   if (containsChatIdentifier(text.replace(/["'\\]/g, ""))) {
     throw new Error("Remove identifying information before requesting AI assistance");
   }

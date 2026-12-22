@@ -1,5 +1,8 @@
 import { readdir, readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
+const certificate = "templates/certificate.html";
+const [source, built] = await Promise.all(["server", "dist"].map(dir => readFile(`${dir}/${certificate}`)));
+if (!source.equals(built)) throw new Error("The built certificate template differs from the current source");
 const names = await readdir('dist/public/assets');
 const entry = names.find(n => /^index-.*\.js$/.test(n));
 // Rollup content hashes may contain hyphens; exclude named split vendors instead.

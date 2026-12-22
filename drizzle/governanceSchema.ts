@@ -1,5 +1,7 @@
 import {
   int,
+  date,
+  primaryKey,
   mysqlEnum,
   mysqlTable,
   text,
@@ -41,4 +43,33 @@ export const appeals = mysqlTable(
   table => [
     uniqueIndex("appeal_round").on(table.applicationId, table.submissionCount),
   ]
+);
+
+// Each revision is a private, dated attestation by the designated account.
+// Keep the version referenced by a signed decision when authority is renewed.
+export const chairAuthority = mysqlTable(
+  "chair_authority",
+  {
+    userId: int("userId").notNull(),
+    revision: int("revision").notNull(),
+    seatId: int("seatId").notNull(),
+    issuingInstitution: varchar("issuingInstitution", {
+      length: 200,
+    }).notNull(),
+    committeeName: varchar("committeeName", { length: 200 }).notNull(),
+    ncbeRegistrationReference: varchar("ncbeRegistrationReference", {
+      length: 200,
+    }).notNull(),
+    signatoryAuthorizationReference: varchar(
+      "signatoryAuthorizationReference",
+      { length: 200 }
+    ).notNull(),
+    qualificationReference: varchar("qualificationReference", {
+      length: 500,
+    }).notNull(),
+    validFrom: date("validFrom", { mode: "string" }).notNull(),
+    validUntil: date("validUntil", { mode: "string" }),
+    recordedAt: timestamp("recordedAt").defaultNow().notNull(),
+  },
+  t => [primaryKey({ columns: [t.userId, t.revision] })]
 );

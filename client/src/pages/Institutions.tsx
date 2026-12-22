@@ -63,9 +63,12 @@ export default function Institutions() {
             {copy("Apply for institutional participation", "طلب المشاركة المؤسسية")}
           </h1>
           <p className="text-muted-foreground leading-relaxed">
-            {copy("Explore digital research ethics workflows with your institution in Saudi Arabia. Choose a pilot, training or collaboration discussion.",
-              "استكشف مع جهتك في السعودية رقمنة إجراءات أخلاقيات البحث. اختر ما يناسبكم من تجربة المنصة أو التدريب أو بحث التعاون.")}
+            {copy("We welcome inquiries from institutions in Saudi Arabia and abroad. Tell us where your team works and whether you want to try the platform, arrange training or discuss collaboration.",
+              "نرحّب باستفسارات الجهات من داخل السعودية وخارجها. اذكروا بلد الجهة وما يهمّكم من تجربة المنصة أو التدريب أو بحث فرص التعاون.")}
           </p>
+          <Link href="/resources#international" className="mt-3 inline-block py-2 text-sm font-medium text-primary underline underline-offset-4">
+            {copy("Planning an international study? Check site requirements", "تخطّطون لدراسة دولية؟ تحقّقوا من متطلبات كل موقع")}
+          </Link>
           <div className="mt-8 space-y-5">
             {institutionFaqs.map(faq => <div key={faq.qEn}>
               <h2 className="font-semibold">{copy(faq.qEn, faq.qAr)}</h2>

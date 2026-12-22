@@ -548,6 +548,7 @@ export const governanceRouter = router({
       level,
       memberNumber: entry?.memberNumber,
       phone: entry?.phone,
+      chairWorkspace: isPlatformOwner(ctx.user),
       appointed: qualified(seat),
       issuanceEnabled: issuanceEnabled(),
     };

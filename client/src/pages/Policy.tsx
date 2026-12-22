@@ -10,7 +10,7 @@ const sectionsEn = [
   },
   {
     "title": "2. Researcher responsibilities",
-    "text": "Provide accurate researcher, institution, protocol, and funding information. Confirm the responsible committee’s authority and your institution’s acceptance before beginning research. Obtain any additional approvals required for the study. Do not fabricate data, signatures, qualifications, or consent."
+    "text": "Provide accurate researcher, institution, protocol, and funding information. Before submitting, check with your institution and each study site that the committee can review the study and that you may share the protocol for external screening. An approval in one country does not automatically apply in another. Obtain all required local approvals before starting research. Do not fabricate data, signatures, qualifications, or consent."
   },
   {
     "title": "3. AI assistance and human decisions",
@@ -48,7 +48,7 @@ const sectionsAr = [
   },
   {
     "title": "2. مسؤوليات الباحث",
-    "text": "قدّم معلومات دقيقة عن الباحث والمؤسسة والبروتوكول والتمويل. تحقّق من صلاحية اللجنة المختصة وقبول مؤسستك قبل بدء البحث، واحصل على أي موافقات إضافية تتطلبها الدراسة. يُحظر اختلاق البيانات أو التوقيعات أو المؤهلات أو موافقة المشاركين."
+    "text": "قدّم معلومات دقيقة عن الباحث والمؤسسة والبروتوكول والتمويل. قبل التقديم، تحقّق مع مؤسستك وكل موقع للدراسة من صلاحية اللجنة لمراجعة الدراسة ومن السماح لك بمشاركة البروتوكول للفحص الخارجي. لا تسري موافقة صادرة في بلد ما تلقائياً في بلد آخر. احصل على جميع الموافقات المحلية المطلوبة قبل بدء البحث. يُحظر اختلاق البيانات أو التوقيعات أو المؤهلات أو موافقة المشاركين."
   },
   {
     "title": "3. المساعدة بالذكاء الاصطناعي والقرارات البشرية",
@@ -87,7 +87,7 @@ export default function Policy() {
   // Fixed revision date — a terms page must show when the terms actually
   // changed, not render today's date on every visit. Bump on every edit
   // to the sections above.
-  const lastUpdated = new Date("2026-12-16T00:00:00Z");
+  const lastUpdated = new Date("2026-12-22T00:00:00Z");
 
   return (
     <div className="min-h-screen bg-background">

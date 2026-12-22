@@ -1,5 +1,7 @@
 import { AppointmentSearch, SeniorQueues } from "@/components/Governance";
 import { CommitteeWork, SeniorActionNotice } from "@/components/CommitteeWork";
+import { ChairWorkspace } from "@/components/ChairWorkspace";
+import { ChairDecision } from "@/components/ChairDecision";
 import { StaffMfaNotice } from "@/components/StaffMfaNotice";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
@@ -23,7 +25,10 @@ export default function ReviewDashboard() {
   const [, setLocation] = useLocation();
   const { lang } = useT();
   const isAr = lang === "ar";
-  const profile = trpc.governance.profile.useQuery(undefined, { enabled: isAuthenticated, retry:false });
+  const profile = trpc.governance.profile.useQuery(undefined, { enabled: isAuthenticated, retry:false, gcTime: 0, refetchOnMount: "always" });
+  const chair = user?.role === "admin" && user.isOwner === true && profile.isFetchedAfterMount &&
+    profile.data?.level === "admin" && profile.data.chairWorkspace;
+  const signingEnabled = !!profile.data?.appointed && profile.data.issuanceEnabled;
   const authorized = isAuthenticated && !loading && !error && !profile.isError && (user?.role === "admin" || !!profile.data?.appointed);
   const senior = user?.role === "admin" || profile.data?.level==="senior";
   const [confirmed,setConfirmed] = useState<Record<number,boolean>>({});
@@ -61,6 +66,8 @@ export default function ReviewDashboard() {
     setNow(Date.now());
     void pending.refetch();
     void history.refetch();
+    void profile.refetch();
+    if (chair) void utils.chair.profile.invalidate();
     void utils.work.list.invalidate();
     void utils.governance.cases.invalidate();
     void utils.governance.pending.invalidate();
@@ -129,6 +136,7 @@ export default function ReviewDashboard() {
           </div>
         </div>
 
+        {chair && <ChairWorkspace />}
         {user?.role !== "admin" && senior && <div className="mb-4"><SeniorActionNotice /></div>}
         <Tabs defaultValue="pending" className="space-y-6">
           <TabsList className="flex flex-wrap h-auto w-fit max-w-full">
@@ -144,7 +152,12 @@ export default function ReviewDashboard() {
             {active.length > 0 && <a className="mb-3 inline-block text-sm font-medium text-primary underline underline-offset-4" href="#personal-work">
               {isAr ? "الانتقال إلى تكليفاتي" : "Jump to my assignments"} ({active.length})
             </a>}
-            <CommitteeWork onAssigned={setTarget} />
+            <CommitteeWork
+              onAssigned={setTarget}
+              chairAction={chair ? item => (
+                <ChairDecision key={signingEnabled ? "decision" : "setup"} {...item} enabled={signingEnabled} />
+              ) : undefined}
+            />
             <h2 className="mb-3 mt-7 scroll-mt-24 font-semibold" id="personal-work">{isAr ? "تكليفاتي" : "My assignments"}</h2>
             <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
               {[

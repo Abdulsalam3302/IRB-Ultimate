@@ -10,7 +10,7 @@ import {
   verifiedNumber,
   buildInspectorZip,
 } from "../applicationExport";
-import { renderCertificateHtml, renderCertificateArtifact, renderCertificateDocx, hasDecisionProvenance } from "../certificateV2";
+import { renderCertificateHtml, renderCertificateArtifact, renderCertificateDocx, hasDecisionProvenance, type CertData } from "../certificateV2";
 import { getResourceBySlug } from "@shared/resources";
 import { verificationNumber } from "@shared/verification";
 import { buildPrefillMap } from "@shared/resourcePrefill";
@@ -32,6 +32,52 @@ import { reserveLlmCall } from "./budget";
 function staffExportAllowed(user: { authLevel?: string }, res: Response): boolean {
   try { assertStaffMfa(user); return true; }
   catch { res.status(403).type("text/plain").send("Staff exports require multi-factor authentication"); return false; }
+}
+
+// Rendering can take seconds. Match the decision, its signer and the record
+// owner even if a replacement decision has the same status and date.
+function sameDecision(before: CertData["app"], current: CertData["app"] | undefined): boolean {
+  return !!current && hasDecisionProvenance(current) &&
+    current.id === before.id && current.applicantId === before.applicantId &&
+    current.submissionCount === before.submissionCount && current.status === before.status &&
+    current.irbNumber === before.irbNumber &&
+    current.humanDecisionByUserId === before.humanDecisionByUserId &&
+    current.humanDecisionAt?.getTime() === before.humanDecisionAt?.getTime() &&
+    current.approvedAt?.getTime() === before.approvedAt?.getTime() &&
+    current.retractedByUserId === before.retractedByUserId &&
+    current.retractedAt?.getTime() === before.retractedAt?.getTime() &&
+    current.retractionReason === before.retractionReason &&
+    current.rejectionReason === before.rejectionReason;
+}
+
+// Keep render fallbacks separate from the final database check. A failed
+// recheck must never fall through to an HTML copy of an obsolete document.
+async function privateCertificate(payload: CertData, format: string): Promise<{
+  buffer: Buffer | string;
+  contentType: string;
+  disposition?: string;
+}> {
+  const html = () => ({ buffer: renderCertificateHtml(payload), contentType: "text/html; charset=utf-8" });
+  if (format === "html") return html();
+  const safeName = (payload.app.irbNumber || `app-${payload.app.id}`).replace(/[^a-zA-Z0-9_-]/g, "-");
+  if (format === "docx" || format === "word") {
+    try {
+      return {
+        buffer: await renderCertificateDocx(payload),
+        contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        disposition: `attachment; filename="irb-certificate-${safeName}.docx"`,
+      };
+    } catch (err) {
+      console.warn("[Export Cert] DOCX failed; trying printable document", safeLogError(err));
+    }
+  }
+  try {
+    const artifact = await renderCertificateArtifact(payload);
+    return { ...artifact, disposition: `inline; filename="irb-certificate-${safeName}.${artifact.extension}"` };
+  } catch (err) {
+    console.error("[Export Cert] Printable document failed", safeLogError(err));
+    return html();
+  }
 }
 
 
@@ -66,12 +112,7 @@ export function registerExportRoutes(app: Express) {
       // A withdrawal can commit while Chromium renders. Never release the
       // earlier extract if the public record changed during that work.
       const current = await db.getApplicationByIrbNumber(number);
-      if (!current || !hasDecisionProvenance(current) ||
-          current.id !== application.id || current.status !== application.status ||
-          current.irbNumber !== application.irbNumber ||
-          current.humanDecisionAt?.getTime() !== application.humanDecisionAt?.getTime() ||
-          current.approvedAt?.getTime() !== application.approvedAt?.getTime() ||
-          current.retractedAt?.getTime() !== application.retractedAt?.getTime()) {
+      if (!sameDecision(application, current)) {
         res.status(409).type("text/plain").send("Decision changed. Check the record again.");
         return;
       }
@@ -194,20 +235,9 @@ export function registerExportRoutes(app: Express) {
     }
   });
 
-  // ─── Certificate download — formal PDF, regenerated on-demand
-  // SA-05: authenticated owner/admin ONLY. The previous behaviour allowed
-  // anonymous downloads of any approved certificate by iterating the
-  // sequential numeric id — a full-registry PII harvest. Public
-  // verification uses the stored (redacted) certificateUrl surfaced by
-  // /verify and the registry, so nothing public breaks by locking this.
-  // Unauthorized and non-existent ids both return 404 so the endpoint is
-  // not an application-id oracle.
+  // Regenerate private extracts for the applicant or an authenticated admin.
+  // Use the same 404 for missing records and signed-in users without access.
   app.get("/api/export/certificate/:id", async (req: Request, res: Response) => {
-    let eligiblePayload: {
-      app: NonNullable<Awaited<ReturnType<typeof db.getApplicationById>>>;
-      applicantName: string | null;
-      applicantEmail: string | null;
-    } | null = null;
     try {
       const id = /^\d+$/.test(req.params.id) ? Number(req.params.id) : NaN;
       if (!Number.isSafeInteger(id) || id <= 0) {
@@ -232,46 +262,19 @@ export function registerExportRoutes(app: Express) {
         applicantName: applicant?.name ?? null,
         applicantEmail: applicant?.email ?? null,
       };
-      eligiblePayload = payload;
       const fmt = String(req.query.format || "").toLowerCase();
-      const safeName = (application.irbNumber || `app-${id}`).replace(/[^a-zA-Z0-9_-]/g, "-");
-      if (fmt === "html") {
-        res.setHeader("Content-Type", "text/html; charset=utf-8");
-        res.send(renderCertificateHtml(payload));
+      const artifact = await privateCertificate(payload, fmt);
+      const current = await db.getApplicationById(id);
+      if (!sameDecision(application, current)) {
+        res.status(409).type("text/plain").send("Decision changed. Check the record again.");
         return;
       }
-      if (fmt === "docx" || fmt === "word") {
-        try {
-          const buf = await renderCertificateDocx(payload);
-          res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
-          res.setHeader("Content-Disposition", `attachment; filename="irb-certificate-${safeName}.docx"`);
-          res.send(buf);
-          return;
-        } catch (docxErr) {
-          console.warn("[Export Cert] DOCX failed; HTML fallback", safeLogError(docxErr));
-        }
-      }
-      const artifact = await renderCertificateArtifact(payload);
       res.setHeader("Content-Type", artifact.contentType);
-      res.setHeader(
-        "Content-Disposition",
-        artifact.extension === "pdf"
-          ? `inline; filename="irb-certificate-${safeName}.pdf"`
-          : `inline; filename="irb-certificate-${safeName}.html"`,
-      );
+      if (artifact.disposition) res.setHeader("Content-Disposition", artifact.disposition);
       res.send(artifact.buffer);
     } catch (err) {
       console.error("[Export Cert] failed:", safeLogError(err));
       if (res.headersSent) return;
-      if (eligiblePayload) {
-        try {
-          res.status(200).setHeader("Content-Type", "text/html; charset=utf-8");
-          res.send(renderCertificateHtml(eligiblePayload));
-          return;
-        } catch (htmlErr) {
-          console.error("[Export Cert] HTML fallback failed", safeLogError(htmlErr));
-        }
-      }
       res.status(500).type("text/html; charset=utf-8").send(
         "<!doctype html><html><head><meta charset='utf-8'><title>Certificate</title></head><body><p>Unable to generate this certificate right now. Please retry or contact support.</p></body></html>",
       );

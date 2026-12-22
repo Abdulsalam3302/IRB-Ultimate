@@ -13,7 +13,7 @@ import * as db from "../db";
 import { sdk } from "./sdk";
 import { reserveLlmCall } from "./budget";
 import { invokeLLM } from "./llm";
-import { renderCertificateArtifact } from "../certificateV2";
+import { renderCertificateArtifact, type CertData } from "../certificateV2";
 import { registerExportRoutes } from "./exportRoutes";
 let server: Server;
 async function endpoint() {
@@ -27,6 +27,53 @@ afterEach(async () => {
   if (server) await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
   vi.unstubAllEnvs(); vi.clearAllMocks(); vi.mocked(sdk.authenticateRequest).mockResolvedValue(null as never);
 });
+describe("private decision downloads", () => {
+  const approved = {
+    id: 7, applicantId: 10, status: "approved", irbNumber: "IRB-TEST-2026-001",
+    researchTitle: "Confidential synthetic protocol", submissionCount: 1,
+    humanDecisionByUserId: 99, humanDecisionAt: new Date("2026-01-01"), approvedAt: new Date("2026-01-01"),
+  } as CertData["app"];
+  const withdrawn = { ...approved, status: "retracted" as const, retractedByUserId: 95, retractedAt: new Date("2026-01-02") };
+  async function download(format = "pdf") {
+    vi.mocked(sdk.authenticateRequest).mockResolvedValue({ id: 10, role: "user" } as never);
+    return fetch(`${await endpoint()}/api/export/certificate/7?format=${format}`);
+  }
+  it.each(["pdf", "docx", "html", "fallback"])("withholds a stale %s during withdrawal", async format => {
+    vi.mocked(db.getApplicationById).mockResolvedValueOnce(approved).mockResolvedValueOnce(withdrawn);
+    if (format === "fallback") vi.mocked(renderCertificateArtifact).mockRejectedValueOnce(new Error("fixture renderer unavailable"));
+    const response = await download(format);
+    expect(db.getApplicationById).toHaveBeenCalledTimes(2);
+    expect(response.status).toBe(409);
+    expect(response.headers.get("content-disposition")).toBeNull();
+    expect(await response.text()).toBe("Decision changed. Check the record again.");
+  });
+  it.each([
+    undefined, { ...approved, humanDecisionByUserId: null }, { ...approved, humanDecisionByUserId: 98 },
+    { ...approved, applicantId: 11 }, { ...approved, submissionCount: 2 },
+  ])("withholds an absent or replaced decision (case %#)", async current => {
+    vi.mocked(db.getApplicationById).mockResolvedValueOnce(approved).mockResolvedValueOnce(current);
+    const response = await download();
+    expect(response.status).toBe(409);
+    expect(await response.text()).not.toContain("%PDF");
+  });
+  it("never falls back to a stale copy if the final read fails", async () => {
+    vi.mocked(db.getApplicationById).mockResolvedValueOnce(approved).mockRejectedValueOnce(new Error("fixture database unavailable"));
+    const response = await download();
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toMatch(/%PDF|Confidential synthetic protocol|IRB-TEST/);
+  });
+  it.each([
+    ["pdf", "application/pdf"], ["word", "wordprocessingml.document"], ["html", "text/html"],
+  ])("serves a verified current withdrawal as %s", async (format, mime) => {
+    vi.mocked(db.getApplicationById).mockResolvedValueOnce(withdrawn).mockResolvedValueOnce(structuredClone(withdrawn));
+    const response = await download(format);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(response.headers.get("content-type")).toContain(mime);
+    if (format === "html") expect(await response.text()).toContain("RETRACTED");
+  });
+});
+
 describe("document export access boundaries", () => {
   it.each(["unavailable", "exhausted", "disabled"])("exports a local draft with no model call if AI is %s", async reason => {
     vi.stubEnv("AI_ENABLED", reason === "disabled" ? "0" : "1");

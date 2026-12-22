@@ -679,7 +679,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       });
       for (const view of [detail, list, exportData]) {
         expect(JSON.stringify(view)).not.toMatch(
-          /humanDecisionByUserId|retractedByUserId|private authority|private minutes|\/uploads\/certificates/i
+          /humanDecisionByUserId|retractedByUserId|adminNotes|private authority|private minutes|\/uploads\/certificates/i
         );
       }
       const withdrawerExport = await database.exportUserData(owner.id);

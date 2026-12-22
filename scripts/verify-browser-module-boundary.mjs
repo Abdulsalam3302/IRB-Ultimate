@@ -174,7 +174,7 @@ try {
     } else {
       await page.getByRole("button", { name: "العربية", exact: true }).click();
       releaseMetadata();
-      await page.waitForFunction(() => document.title.startsWith("أدلة وقوائم تحقق"));
+      await page.waitForFunction(() => document.title.startsWith("قوائم تحقق وأدلة"));
       assert.equal(await page.locator('meta[property="og:locale"]').getAttribute("content"), "ar_SA");
       assert.equal(await page.locator('meta[name="robots"]').getAttribute("content"), "index, follow");
     }

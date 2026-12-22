@@ -5,6 +5,7 @@ import type { Application } from "../../drizzle/schema";
  * download handler to render the current record. */
 export function blindApplication<T extends Application>(app: T) {
   const {
+    adminNotes,
     humanDecisionByUserId,
     retractedByUserId,
     certificateUrl,

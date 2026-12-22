@@ -293,6 +293,25 @@ suite("durable email delivery with isolated SQL and mocked providers", () => {
       ).toMatchObject({ to: address });
       expect(mocks.send).not.toHaveBeenCalled();
     });
+    it("keeps internationalized domains intact from registration through welcome and reset dispatch", async () => {
+      const address = `${randomUUID()}@xn--mgbh0fb.xn--mgberp4a5d4ar`;
+      const created = await registration(address);
+      expect(created.status).toBe(200);
+      expect(created.cookie).toBeTruthy();
+      expect(await post("forgot-password", address.toUpperCase())).toMatchObject({
+        status: 200, cookie: null, body: { ok: true },
+      });
+      const pending = await messages(created.user.id);
+      expect(pending.map(message => message.kind).sort()).toEqual(["password_reset", "welcome"]);
+      for (const message of pending) {
+        expect(message.status).toBe("queued");
+        expect(message.payload).not.toContain(address);
+        expect(mailCrypto.decryptMail(message.payload!, message.id, mailConfig()!)).toMatchObject({ to: address });
+      }
+      await runEmailOutboxBatch(2);
+      expect(mocks.send.mock.calls.map(([mail]) => mail.to)).toEqual([address, address]);
+      expect((await messages(created.user.id)).map(row => row.status)).toEqual(["accepted", "accepted"]);
+    });
     it("rolls back account creation and issues no session when welcome encryption fails", async () => {
       const address = `${randomUUID()}@example.test`;
       const issue = vi.spyOn(sdk, "createSessionToken");

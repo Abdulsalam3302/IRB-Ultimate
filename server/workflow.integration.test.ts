@@ -310,6 +310,33 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     }
   });
 
+  it.each(["expedited", "exempt"] as const)("records referred %s approvals only with signed minutes and a valid vote", async assessedCategory => {
+    process.env.IRB_ISSUANCE_ENABLED = "true";
+    const app = await application({ irbCategory: assessedCategory });
+    await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
+    await escalate(app.id);
+    const input = {
+      ...authority, applicationId: app.id, actorUserId: humans[0].id, decision: "approved",
+      decisionBasis: "minutes", notes: "Synthetic committee resolution after referral",
+      minutesReference: "Test-Referral", round: 1, independent: true, assessedCategory,
+      approvalPacketVerified: true,
+    } as const;
+    const fail = { code: "PRECONDITION_FAILED" };
+    await expect(db.finalizeApplicationDecision({ ...input, decisionBasis: "delegated" })).rejects.toMatchObject(fail);
+    await expect(db.finalizeApplicationDecision({ ...input, decisionBasis: undefined })).rejects.toMatchObject(fail);
+    await expect(db.finalizeApplicationDecision({ ...input, escalationResolution: undefined })).rejects.toMatchObject(fail);
+    await expect(db.finalizeApplicationDecision({ ...input, committeeVote: undefined })).rejects.toMatchObject(fail);
+    await expect(db.finalizeApplicationDecision({ ...input, committeeVote: { ...input.committeeVote, roster: 9 } })).rejects.toMatchObject(fail);
+    await expect(db.finalizeApplicationDecision({ ...input, committeeVote: { ...input.committeeVote, supporting: 1 } })).rejects.toMatchObject(fail);
+    await expect(db.finalizeApplicationDecision(input)).resolves.toMatchObject({ status: "approved" });
+    const entries = (await db.getAuditLogByApplication(app.id)).filter(row => row.action === "admin_approved");
+    expect(entries).toHaveLength(1);
+    expect(JSON.parse(entries[0].details!)).toMatchObject({
+      decisionBasis: "minutes", committeeVote: input.committeeVote, assessedCategory,
+      escalationResolution: input.escalationResolution,
+    });
+  });
+
   it("requires institutional activation and human quorum, then commits approval once", async () => {
     const app = await application();
     await db.submitApplicationForReview(app.id, applicant.id, await permission(app));

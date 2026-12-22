@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
@@ -296,8 +296,8 @@ export function AppointmentForm({
               />
               <span className="text-xs text-muted-foreground">
                 {ar
-                  ? "أدخل مرجع السجل المعتمد (١٠ أحرف على الأقل). لا تدرج بيانات شخصية."
-                  : "Use the authorized record reference, at least 10 characters. Omit personal details."}
+                  ? "طابق هوية صاحب الحساب ورقم عضويته مع سجل التعيين لدى المؤسسة. أدخل مرجع السجل فقط (١٠ أحرف على الأقل) دون بيانات شخصية."
+                  : "Verify the account holder and member number against the institutional appointment. Enter only the record reference (at least 10 characters). Omit personal details."}
               </span>
             </label>
           </>
@@ -685,11 +685,17 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
   }, [ended, app.id, utils]);
   const [choice, setChoice] = useState("");
   const [category, setCategory] = useState(preferDirect ? app.irbCategory ?? "" : "");
-  const needsVote = app.irbCategory === "full_board" || choice === "rejected";
+  const [referred, setReferred] = useState(false);
+  const eligibleForDelegation = choice === "approved" && app.irbCategory === "expedited" && app.decisionRoute === "standard";
   const decisionBasis = category !== app.irbCategory || !choice ? undefined
-    : needsVote ? "minutes"
-    : choice === "approved" && app.irbCategory === "expedited" && app.decisionRoute === "standard"
-      ? "delegated" : undefined;
+    : eligibleForDelegation && !referred ? "delegated" : "minutes";
+  const [minutesSelected, setMinutesSelected] = useState(false);
+  const needsVote = app.irbCategory === "full_board" || choice === "rejected" ||
+    (decisionBasis === "minutes" && (preferDirect || referred || minutesSelected));
+  function resetBasis() {
+    setReferred(false);
+    setMinutesSelected(false);
+  }
   const decide = trpc.admin.finalDecision.useMutation({
     onError: error => {
       problem(error);
@@ -702,8 +708,15 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
     onSuccess: result => {
       void refresh(app.id);
       onResolved?.();
-      if (result.certificatePending) toast.warning(ar ? "حُفظ القرار. تعذّر تجهيز المستند. لا تكرر القرار." : "Decision saved. The document needs a retry. Do not sign again.");
-      else toast.success(ar ? "تم توثيق قرار اللجنة وإنشاء المستند" : "Committee decision recorded and document generated");
+      const documentLink = profile.data?.level === "admin" ? {
+        duration: 15000,
+        description: <a className="underline" target="_blank" rel="noopener noreferrer"
+          href={`/api/export/certificate/${app.id}`}>
+          {ar ? "فتح مستخرج القرار" : "Open decision extract"} <bdi>#{app.id}</bdi>
+        </a>,
+      } : undefined;
+      if (result.certificatePending) toast.warning(ar ? "حُفظ القرار. تعذّر حفظ نسخة المستند. لا تكرر القرار." : "Decision recorded. The document copy could not be saved. Do not sign again.", documentLink);
+      else toast.success(ar ? "تم توثيق قرار اللجنة وإنشاء المستند" : "Committee decision recorded and document generated", documentLink);
     },
   });
   if (!profile.data || !["admin", "senior"].includes(profile.data.level))
@@ -788,7 +801,7 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
               {ar ? "مسار المراجعة الموثق" : "Verified review path"}
               <select
                 name="category"
-                onChange={e => setCategory(e.target.value)}
+                onChange={e => { setCategory(e.target.value); resetBasis(); }}
                 required
                 value={category}
                 className="block w-full rounded-md border bg-background p-2"
@@ -809,7 +822,7 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
               {ar ? "القرار الموثق" : "Recorded decision"}
               <select
                 name="decision"
-                onChange={e => setChoice(e.target.value)}
+                onChange={e => { setChoice(e.target.value); resetBasis(); }}
                 required
                 value={choice}
                 className="block w-full rounded-md border bg-background p-2"
@@ -826,13 +839,26 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
                 {ar ? "يجب أن يتطابق المسار مع الفئة المقدّمة." : "The review path must match the submitted category."}
               </p>
             )}
+            {eligibleForDelegation && decisionBasis && (
+              <label className="block">
+                {ar ? "جهة إصدار الموافقة" : "Who approved this version?"}
+                <select name="approvalSource" value={referred ? "minutes" : "delegated"}
+                  onChange={e => { setReferred(e.target.value === "minutes"); setMinutesSelected(false); }}
+                  className="block w-full rounded-md border bg-background p-2">
+                  <option value="delegated">{ar ? "الرئيس أو المفوّض بالمراجعة المعجّلة" : "Chair or authorized expedited reviewer"}</option>
+                  <option value="minutes">{ar ? "اللجنة بكامل هيئتها بعد الإحالة" : "Full committee after referral"}</option>
+                </select>
+              </label>
+            )}
             {decisionBasis && (
-              <fieldset key={`${category}-${choice}`} className="rounded-lg border bg-muted/25 p-4">
+              <fieldset key={`${category}-${choice}-${decisionBasis}`} className="rounded-lg border bg-muted/25 p-4">
                 <legend className="px-1 font-medium">
-                  {preferDirect ? (ar ? "تسجيل قرار مباشر" : "Record a direct decision") : (ar ? "تسجيل قرار مباشر (اختياري)" : "Record a direct decision (optional)")}
+                  {preferDirect || referred ? (ar ? "تسجيل قرار مباشر" : "Record a direct decision") : (ar ? "تسجيل قرار مباشر (اختياري)" : "Record a direct decision (optional)")}
                 </legend>
                 <label className="flex items-start gap-2">
-                  <input name="decisionBasis" required={preferDirect} type="checkbox" value={decisionBasis} className="mt-1 shrink-0" />
+                  <input name="decisionBasis" required={preferDirect || referred} type="checkbox" value={decisionBasis}
+                    onChange={e => setMinutesSelected(decisionBasis === "minutes" && e.target.checked)}
+                    className="mt-1 shrink-0" />
                   {decisionBasis === "delegated"
                     ? ar
                       ? "بصفتي رئيس اللجنة أو مفوّضاً منه، راجعت هذه النسخة شخصياً وأُجيزها ضمن صلاحيات المراجعة المعجّلة الموثّقة."
@@ -841,7 +867,7 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
                       ? "أنقل قرار اللجنة من محضر موقّع لهذه النسخة. سأُدخل عدد الحضور والأصوات الفعلية أدناه."
                       : "I am recording the committee’s decision from signed minutes for this version. I will enter the actual attendance and vote counts below."}
                 </label>
-                {!preferDirect && <p className="mt-2 text-muted-foreground">
+                {!preferDirect && !referred && <p className="mt-2 text-muted-foreground">
                   {ar ? "اترك الخيار دون تحديد لاعتماد توصيات المراجعين المسجّلة في المنصة." : "Leave unchecked to use the reviewer recommendations recorded on the platform."}
                 </p>}
               </fieldset>
@@ -869,58 +895,63 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
               </label>
               <label>
                 {ar ? "مرجع محضر اللجنة أو القرار المفوّض" : "Minutes or delegated decision reference"}
-                <Input required name="reference" dir="auto" autoComplete="off" minLength={5} maxLength={200} />
+                <Input key={`${category}-${choice}-${decisionBasis}`} required name="reference" dir="auto" autoComplete="off" minLength={5} maxLength={200} />
               </label>
             </fieldset>
-            {choice === "approved" && <label className="flex gap-2">
-              <input name="packet" type="checkbox" required />
-              {ar
-                ? "تحقّقت من المقترح والسير الذاتية الموقّعة وإثبات التدريب الساري ومواد الاستقطاب والموافقة المطلوبة. يشير المرجع إلى القرار المؤرّخ والموقّع ومرفقاته ونماذج الموافقة المرقّمة حسب الاقتضاء."
-                : "I verified the proposal, signed CVs, valid training and applicable recruitment and consent materials. The reference identifies the dated, signed resolution and annexes, including numbered consent forms where applicable."}
-            </label>}
-            {needsVote && <fieldset className="space-y-3 rounded-lg border p-4">
-              <legend>{ar ? "محضر اجتماع اللجنة" : "Full committee minutes"}</legend>
-              <p className="text-sm">{ar ? "يتطلب الرفض قرارًا من اللجنة حتى في المسار المعجّل. أدخل الأعداد الفعلية من المحضر الموقّع." : "Rejection requires a committee resolution even after expedited review. Enter the counts from the signed minutes."}</p>
-              <div className="grid gap-3 sm:grid-cols-3">
-                <label>{ar ? "عدد الأعضاء" : "Roster size"}<Input type="number" name="roster" min={5} max={10000} required /></label>
-                <label>{ar ? "الحضور" : "Attending"}<Input type="number" name="attending" min={3} max={10000} required /></label>
-                <label>{ar ? "أصوات التأييد قبل الترجيح" : "Votes for decision before tie-break"}<Input type="number" name="supporting" min={1} max={10000} required /></label>
-              </div>
-              <label className="flex gap-2"><input type="checkbox" name="chair" required />{ar ? "حضر الرئيس أو من ينوب عنه." : "The chair or delegate attended."}</label>
-              <label className="flex gap-2"><input type="checkbox" name="castingVote" />{ar ? "رجّح الرئيس هذا القرار عند تساوي الأصوات." : "The chair broke a tie in favor of this decision."}</label>
-            </fieldset>}
-            {app.decisionRoute === "attention" && <label className="block">
-              {ar ? "متابعة خاصة باللجنة. وثّق كيف عالجت اللجنة المخاوف أو أي نقص في الفحص." : "Private review record. Explain how the committee resolved the concerns or covered any missing checks."}
-              <Textarea name="resolution" required minLength={20} maxLength={2000} />
-            </label>}
-            <label>
-              {ar
-                ? "الأسباب المرسلة للباحث (٢٠ حرفًا على الأقل)"
-                : "Reasons shared with applicant (20 characters minimum)"}
-              <Textarea
-                name="reason"
-                required
-                minLength={20}
-                maxLength={4000}
-              />
-            </label>
-            <label className="flex gap-2">
-              <input name="verified" type="checkbox" required />
-              {ar
-                ? "راجعت البروتوكول والمخاطر وتحققت من النصاب وتسجيل اللجنة وتوقيع القرار. أقرّ بأن المؤسسة فوّضت رئيس اللجنة أو من ينوب عنه بتوقيع هذا القرار، ولا يوجد لديّ تعارض مصالح."
-                : "I verified the protocol, risks, required quorum, committee registration and signed decision. I confirm the institution authorized the chair or delegate to sign this decision. I have no conflict of interest."}
-            </label>
-            <label>
-              {ar ? "لإصدار القرار اكتب" : "To issue this decision type"}{" "}
-              <bdi>DECIDE-{app.id}</bdi>
-              <Input
-                name="confirm"
-                required
-                dir="ltr"
-                autoComplete="off"
-                pattern={`DECIDE-${app.id}`}
-              />
-            </label>
+            {/* Never carry private text, a vote or sign-off across different decisions. */}
+            <Fragment key={`${category}-${choice}-${decisionBasis}-${needsVote}-${chair.data?.revision}`}>
+              {choice === "approved" && <label className="flex gap-2">
+                <input name="packet" type="checkbox" required />
+                {ar
+                  ? "تحقّقت من المقترح والسير الذاتية الموقّعة وإثبات التدريب الساري ومواد الاستقطاب والموافقة المطلوبة. يشير المرجع إلى القرار المؤرّخ والموقّع ومرفقاته ونماذج الموافقة المرقّمة حسب الاقتضاء."
+                  : "I verified the proposal, signed CVs, valid training and applicable recruitment and consent materials. The reference identifies the dated, signed resolution and annexes, including numbered consent forms where applicable."}
+              </label>}
+              {needsVote && <fieldset className="space-y-3 rounded-lg border p-4">
+                <legend>{ar ? "محضر اجتماع اللجنة" : "Full committee minutes"}</legend>
+                <p className="text-sm">{ar ? "أدخل الأعداد الفعلية من المحضر الموقّع لهذه النسخة دون أسماء الأعضاء." : "Enter the actual counts from the signed minutes for this version. Omit member names."}</p>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <label>{ar ? "عدد الأعضاء" : "Roster size"}<Input type="number" name="roster" min={5} max={10000} required /></label>
+                  <label>{ar ? "الحضور" : "Attending"}<Input type="number" name="attending" min={3} max={10000} required /></label>
+                  <label>{ar ? "أصوات التأييد قبل الترجيح" : "Votes for decision before tie-break"}<Input type="number" name="supporting" min={1} max={10000} required /></label>
+                </div>
+                <label className="flex gap-2"><input type="checkbox" name="chair" required />{ar ? "حضر الرئيس أو من ينوب عنه." : "The chair or delegate attended."}</label>
+                <label className="flex gap-2"><input type="checkbox" name="castingVote" />{ar ? "رجّح الرئيس هذا القرار عند تساوي الأصوات." : "The chair broke a tie in favor of this decision."}</label>
+              </fieldset>}
+              {app.decisionRoute === "attention" && <label className="block">
+                {ar ? "متابعة خاصة باللجنة. وثّق كيف عالجت اللجنة المخاوف أو أي نقص في الفحص." : "Private review record. Explain how the committee resolved the concerns or covered any missing checks."}
+                <Textarea name="resolution" required minLength={20} maxLength={2000} />
+              </label>}
+              {choice && <label className="block">
+                {choice === "rejected"
+                  ? ar ? "أسباب الرفض التي سيقرؤها الباحث (٢٠ حرفًا على الأقل). لا تذكر أسماء الأعضاء أو المراجع الداخلية." : "Rejection reasons shown to the applicant (at least 20 characters). Omit member names and internal references."
+                  : ar ? "مبررات الموافقة الداخلية (٢٠ حرفًا على الأقل). أبلِغ الباحث بأي شروط في القرار الموقّع." : "Private approval rationale (at least 20 characters). Communicate any conditions to the applicant in the signed resolution."}
+                <Textarea
+                  name="reason"
+                  dir="auto"
+                  autoComplete="off"
+                  required
+                  minLength={20}
+                  maxLength={4000}
+                />
+              </label>}
+              <label className="flex gap-2">
+                <input name="verified" type="checkbox" required />
+                {ar
+                  ? "راجعت البروتوكول والمخاطر وتحققت من النصاب وتسجيل اللجنة وتوقيع القرار. أقرّ بأن المؤسسة فوّضت رئيس اللجنة أو من ينوب عنه بتوقيع هذا القرار، ولا يوجد لديّ تعارض مصالح."
+                  : "I verified the protocol, risks, required quorum, committee registration and signed decision. I confirm the institution authorized the chair or delegate to sign this decision. I have no conflict of interest."}
+              </label>
+              <label>
+                {ar ? "لإصدار القرار اكتب" : "To issue this decision type"}{" "}
+                <bdi>DECIDE-{app.id}</bdi>
+                <Input
+                  name="confirm"
+                  required
+                  dir="ltr"
+                  autoComplete="off"
+                  pattern={`DECIDE-${app.id}`}
+                />
+              </label>
+            </Fragment>
             <Button disabled={decide.isPending || decide.isSuccess || (!!category && category !== app.irbCategory)}>
               {ar ? "إصدار القرار" : "Issue decision"}
             </Button>

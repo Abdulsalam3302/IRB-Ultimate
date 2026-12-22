@@ -700,7 +700,7 @@ async function queue(f) {
 
 
 async function delegatedDecision(f) {
-  const { page, visit, inputs, expect } = f;
+  const { page, visit, inputs, expect, ar } = f;
   await visit("/reviews");
   await page.locator('a[href="/application/42#committee-decision"]').click();
   const panel = page.locator("#committee-decision");
@@ -712,6 +712,23 @@ async function delegatedDecision(f) {
   await field("decision").selectOption("approved");
   expect("delegation requires an explicit election",
     !await field("decisionBasis").isChecked() && await field("decisionBasis").getAttribute("value") === "delegated");
+  await field("approvalSource").selectOption("minutes");
+  await field("decisionBasis").check();
+  expect("referral to the full committee requires vote counts",
+    await field("roster").isVisible() && await field("decisionBasis").getAttribute("value") === "minutes");
+  await field("approvalSource").selectOption("delegated");
+  expect("delegation after referral needs a fresh attestation", !await field("decisionBasis").isChecked() && !await field("roster").count());
+  await field("reason").fill("Private rationale for the approved protocol.");
+  await field("reference").fill("Private approval record");
+  await field("verified").check();
+  await field("confirm").fill("DECIDE-42");
+  expect("the approval rationale is clearly private", (await panel.innerText()).includes(ar ? "مبررات الموافقة الداخلية" : "Private approval rationale"));
+  await field("decision").selectOption("rejected");
+  expect("switching to rejection clears private notes, the decision reference and confirmation",
+    !await field("reason").inputValue() && !await field("reference").inputValue() &&
+    !await field("verified").isChecked() && !await field("confirm").inputValue() &&
+    (await panel.innerText()).includes(ar ? "أسباب الرفض التي سيقرؤها الباحث" : "Rejection reasons shown to the applicant"));
+  await field("decision").selectOption("approved");
   await field("decisionBasis").check();
   const values = {
     reference: "Synthetic decision record",
@@ -745,6 +762,9 @@ async function delegatedDecision(f) {
   await visit("/reviews");
   expect("resolved case removed from active work", !(await page.locator("[data-work-case]").count()));
   await page.locator('[data-scope="approved"]').click();
+  await page.locator('a[href="/application/42#committee-retract"]').waitFor();
+  expect("the admin-only approval extract link respects the signed-in role",
+    (await page.locator('a[href="/api/export/certificate/42"][rel="noopener noreferrer"]').count()) === (ar ? 0 : 1));
   await page.locator('a[href="/application/42#committee-retract"]').click();
   const retract = page.locator("#committee-retract form");
   const reason = "Synthetic withdrawal record.";

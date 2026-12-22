@@ -305,6 +305,13 @@ function CaseRow({ entry, editor, senior, detail, approved, onAssigned, chairAct
       )}
       <div className="flex flex-wrap gap-2">
         {(claim === "open" || claim === "mine") && chairAction?.({ id, round, busy })}
+        {editor && !senior && approved && (
+          <Button asChild size="sm" variant="outline">
+            <a href={`/api/export/certificate/${id}`} target="_blank" rel="noopener noreferrer">
+              {ar ? "فتح مستخرج الموافقة" : "Open approval extract"}
+            </a>
+          </Button>
+        )}
         {editor && approved && (
           <Button asChild size="sm" variant="outline">
             <Link href={`/application/${id}#committee-retract`}>

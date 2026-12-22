@@ -787,14 +787,14 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     if (input.decision === "approved" && input.approvalPacketVerified !== true)
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"Verify the complete study packet and signed resolution before recording approval."});
     // Expedited reviewers can refer for rejection, never reject alone.
-    const requireVote = app.irbCategory === "full_board" || input.decision === "rejected";
+    // A committee can meet on a referral regardless of the requested category.
+    // Recording those minutes always requires the full vote and quorum checks.
+    const requireVote = app.irbCategory === "full_board" || input.decision === "rejected" || input.decisionBasis === "minutes";
     // One authorized signer may record an existing signed committee decision
     // without duplicating its votes online. Delegation never covers rejections.
     if (input.decisionBasis === "delegated" &&
         (app.irbCategory !== "expedited" || input.decision !== "approved" || route !== "standard" || rejections > 0))
       throw new TRPCError({code:"PRECONDITION_FAILED",message:"Delegated review requires an eligible expedited approval with no unresolved concerns."});
-    if (input.decisionBasis === "minutes" && !requireVote)
-      throw new TRPCError({code:"PRECONDITION_FAILED",message:"Select the applicable decision process for this category."});
     if (requireVote && !committeeVote.safeParse(input.committeeVote).success)
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"Record the full committee's quorum and majority from the signed minutes."});
     const status = input.decision === "approved" ? "approved" : app.submissionCount >= 2 ? "permanently_rejected" : "rejected";

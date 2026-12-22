@@ -146,6 +146,18 @@ describe.skipIf(!process.env.DATABASE_URL)(
         expect(stats.months.at(-1)).toMatchObject({month:"2001-04",requests:1});
         expect(stats.formal).toMatchObject({applications:0,decided:0,approved:0,averageHours:null});
         expect(JSON.stringify(stats)).not.toContain("Private finding");
+        // A formal case belongs to the month of submission in Riyadh. Drafts
+        // and cases submitted at the exclusive end of the window stay out.
+        await database.insert(applications).values([
+          {applicantId, status:"pending_admin", submittedAt:new Date("2001-03-31T20:59:59Z")},
+          {applicantId, status:"pending_admin", submittedAt:new Date("2001-03-31T21:00:00Z")},
+          {applicantId, status:"pending_admin", submittedAt:snapshot},
+        ]);
+        const formal=await ownerStatistics(snapshot);
+        expect(formal.months).toHaveLength(12);
+        expect(formal.formal).toMatchObject({applications:2,pending:2});
+        expect(formal.months.at(-2)).toEqual({month:"2001-03",applications:1,requests:1,approved:0});
+        expect(formal.months.at(-1)).toEqual({month:"2001-04",applications:1,requests:1,approved:0});
       } finally {
         await database.delete(applications).where(eq(applications.applicantId, applicantId));
         await database.delete(users).where(eq(users.id, applicantId));

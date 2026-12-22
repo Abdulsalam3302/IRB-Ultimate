@@ -45,9 +45,14 @@ export async function ownerStatistics(asOf = new Date()) {
       message: "Statistics are temporarily unavailable.",
     });
   const { since, keys } = monthsThrough(asOf);
+  // Group by the selected alias. TiDB in ONLY_FULL_GROUP_BY mode can
+  // treat a repeated nested DATE_FORMAT(DATE_ADD(...)) as a different key.
   const monthOf = (
     column: typeof applications.submittedAt | typeof requests.createdAt
-  ) => sql<string>`DATE_FORMAT(DATE_ADD(${column}, INTERVAL 3 HOUR), '%Y-%m')`;
+  ) =>
+    sql<string>`DATE_FORMAT(DATE_ADD(${column}, INTERVAL 3 HOUR), '%Y-%m')`.as(
+      "riyadh_month"
+    );
   const formalMonth = monthOf(applications.submittedAt);
   const requestMonth = monthOf(requests.createdAt);
   const timed = sql`${reportedDecisions.approved} AND ${applications.approvedAt} >= ${applications.submittedAt}`;
@@ -114,12 +119,12 @@ export async function ownerStatistics(asOf = new Date()) {
           lt(applications.submittedAt, asOf)
         )
       )
-      .groupBy(formalMonth),
+      .groupBy(sql`riyadh_month`),
     db
       .select({ month: requestMonth, total: count() })
       .from(requests)
       .where(and(gte(requests.createdAt, since), lt(requests.createdAt, asOf)))
-      .groupBy(requestMonth),
+      .groupBy(sql`riyadh_month`),
   ]);
   const total = (key: Exclude<keyof (typeof byType)[number], "type">) =>
     byType.reduce((sum, row) => sum + row[key], 0);

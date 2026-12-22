@@ -1293,7 +1293,7 @@ export async function getMonthlyAnalytics(months: number = 12) {
         THEN TIMESTAMPDIFF(SECOND, submittedAt, approvedAt)/3600 ELSE NULL END) as avgReviewHours
     FROM applications
     WHERE createdAt >= DATE_SUB(NOW(), INTERVAL ${months} MONTH)
-    GROUP BY DATE_FORMAT(createdAt, '%Y-%m')
+    GROUP BY month
     ORDER BY month ASC
   `);
   return (result as any)[0] || [];
@@ -1494,7 +1494,7 @@ export async function getRegistryStats() {
   const byYear = await dbi.execute(sql`
     SELECT YEAR(approvedAt) AS year, COUNT(*) AS count
     FROM applications WHERE status='approved' AND humanDecisionAt IS NOT NULL AND humanDecisionByUserId IS NOT NULL AND approvedAt IS NOT NULL
-    GROUP BY YEAR(approvedAt) ORDER BY year DESC
+    GROUP BY year ORDER BY year DESC
   `);
   const byInstitution = await dbi.execute(sql`
     SELECT piInstitution AS institution, COUNT(*) AS count

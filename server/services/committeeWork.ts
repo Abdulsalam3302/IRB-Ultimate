@@ -1,3 +1,4 @@
+import { CapacityError, Semaphore } from "../_core/concurrency";
 import { retryWriteConflict } from "./retryWriteConflict";
 import { randomUUID } from "node:crypto";
 import { enqueueAdministrativeEmail } from "../email/events";
@@ -318,10 +319,32 @@ async function assign(tx: Tx, app: Application, actor: Access, cmd: Command) {
   return memberId;
 }
 
-export async function actOnWork(
+// Simultaneous alerts cause synchronized refreshes and claims. Reserve separate
+// capacity for actions so polling cannot consume the entire connection pool.
+// The application row lock remains authoritative across server instances.
+const claims = new Semaphore(4, 256, 8_000);
+const listings = new Semaphore(2, 256, 8_000);
+async function boundedWork<T>(gate: Semaphore, execute: () => Promise<T>) {
+  try {
+    return await gate.run(execute);
+  } catch (error) {
+    if (error instanceof CapacityError)
+      throw new TRPCError({
+        code: "TOO_MANY_REQUESTS",
+        message: "Committee queue is busy. Refresh and try again.",
+      });
+    throw error;
+  }
+}
+
+export function actOnWork(userId: number, cmd: Command, legacyAssign = false) {
+  return boundedWork(claims, () => processAction(userId, cmd, legacyAssign));
+}
+
+async function processAction(
   userId: number,
   cmd: Command,
-  legacyAssign = false
+  legacyAssign: boolean
 ) {
   const db = await database();
   const recipient = await retryWriteConflict(() =>
@@ -474,8 +497,10 @@ async function claimedCase(
 export const workRouter = router({
   list: staffProcedure
     .input(filters)
-    .query(async ({ ctx, input }) =>
-      (await database()).transaction(tx => list(tx, ctx.user.id, input))
+    .query(({ ctx, input }) =>
+      boundedWork(listings, async () =>
+        (await database()).transaction(tx => list(tx, ctx.user.id, input))
+      )
     ),
   act: staffProcedure
     .input(command)

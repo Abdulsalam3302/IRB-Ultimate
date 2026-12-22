@@ -6,6 +6,8 @@ import {
   applications,
   auditLog,
   committeeMembers,
+  notifications,
+  reviewAssignments,
   users,
 } from "../drizzle/schema";
 import { workClaims } from "../drizzle/workSchema";
@@ -45,7 +47,7 @@ describe("privileged member statistics", () => {
   });
 
   it.skipIf(!process.env.DATABASE_URL)(
-    "paginates a 210-person committee without duplicate credits or missing members",
+    "alerts 210 eligible members and handles simultaneous claims without duplicate work",
     async () => {
       const db = (await (await import("./db")).getDb())!;
       const prefix = randomUUID();
@@ -88,6 +90,74 @@ describe("privileged member statistics", () => {
         } while (before);
         expect(seen.size).toBe(210);
         expect(counts).toEqual({ committee: 100, senior: 100, admin: 10 });
+
+        const { notifyPool } = await import("./services/workControl");
+        const { actOnWork } = await import("./services/committeeWork");
+        const [applicant] = await db
+          .insert(users)
+          .values({ openId: prefix + "-applicant" });
+        const [app] = await db.insert(applications).values({
+          applicantId: applicant.insertId,
+          status: "pending_admin",
+          irbCategory: "full_board",
+          submittedAt: new Date(),
+          submissionCount: 1,
+        });
+        const applicationId = app.insertId;
+        try {
+          await db.transaction(tx =>
+            notifyPool(tx, applicant.insertId, applicationId)
+          );
+          const alerts = await db
+            .select({ userId: notifications.userId })
+            .from(notifications)
+            .where(eq(notifications.applicationId, applicationId));
+          const recipients = alerts
+            .map(row => row.userId)
+            .filter(id => ids.includes(id));
+          expect(recipients).toHaveLength(ids.length);
+          expect(new Set(recipients)).toEqual(new Set(ids));
+          expect(alerts.some(row => row.userId === applicant.insertId)).toBe(
+            false
+          );
+
+          const results = await Promise.allSettled(
+            ids.map((userId, i) =>
+              actOnWork(userId, {
+                applicationId,
+                round: 1,
+                action: i < 100 ? "review" : "take",
+              })
+            )
+          );
+          const conflicts = results
+            .filter(r => r.status === "rejected")
+            .map(r => r.reason.code);
+          expect(conflicts).toEqual(Array(204).fill("CONFLICT"));
+          const events = await db
+            .select({ action: auditLog.action })
+            .from(auditLog)
+            .where(eq(auditLog.applicationId, applicationId));
+          expect(events.filter(e => e.action === "work_claimed")).toHaveLength(
+            1
+          );
+          expect(
+            events.filter(e => e.action === "reviewer_claimed")
+          ).toHaveLength(5);
+        } finally {
+          await db
+            .delete(auditLog)
+            .where(eq(auditLog.applicationId, applicationId));
+          await db
+            .delete(notifications)
+            .where(eq(notifications.applicationId, applicationId));
+          await db
+            .delete(reviewAssignments)
+            .where(eq(reviewAssignments.applicationId, applicationId));
+          await db
+            .delete(applications)
+            .where(eq(applications.id, applicationId));
+        }
       } finally {
         if (ids.length)
           await db
@@ -95,7 +165,8 @@ describe("privileged member statistics", () => {
             .where(inArray(committeeMembers.userId, ids));
         await db.delete(users).where(pattern);
       }
-    }
+    },
+    30_000
   );
   it.skipIf(!process.env.DATABASE_URL)(
     "separates live, paused and archived work without hiding a later round",

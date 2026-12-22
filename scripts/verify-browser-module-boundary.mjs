@@ -11,8 +11,8 @@ import { chromium } from "playwright";
 const publicRoot = fileURLToPath(new URL("../dist/public/", import.meta.url));
 for (const [file, title] of [
   ["index.html", "Prepare an IRB Application in Saudi Arabia"],
-  ["resources/index.html", "IRB Guides, Checklists and Templates for Saudi Researchers"],
-  ["institutions/index.html", "Digital IRB for Institutions in Saudi Arabia"],
+  ["resources/index.html", "IRB Checklists, Guides and Templates"],
+  ["institutions/index.html", "Digital IRB for Institutions"],
 ]) {
   const html = await readFile(path.join(publicRoot, file), "utf8");
   assert.ok(html.includes(`<title>${title} | IRB Saudi Arabia</title>`));
@@ -129,7 +129,7 @@ try {
     }
     await observed;
     if (scenario.startsWith("metadata-public-")) {
-      assert.match(await page.title(), /^IRB Guides/);
+      assert.match(await page.title(), /^IRB Checklists/);
       assert.equal(await page.locator('link[rel="canonical"]').count(), 1);
       await page.evaluate(() => history.pushState(null, "", "/policy"));
       await page.waitForFunction(() => document.title === "Workspace | IRB Saudi Arabia");

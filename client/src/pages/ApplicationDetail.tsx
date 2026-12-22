@@ -159,8 +159,7 @@ export default function ApplicationDetail() {
   const editor = staffView && !applicationError && !profile.isError && (profile.data?.level === "admin" || senior);
   const active = editor && ["pending_admin", "under_review"].includes(app.status);
   const retractable = editor && profile.data?.appointed && app.status === "approved" &&
-    !!app.approvedAt && !!app.irbNumber && !app.retractedAt && !app.retractedByUserId && !!app.humanDecisionAt &&
-    !!app.humanDecisionByUserId && app.humanDecisionByUserId !== app.applicantId;
+    !!app.approvedAt && !!app.irbNumber && !app.retractedAt && !!app.humanDecisionAt && app.decisionVerified;
   const backTo = user?.role === "admin" ? "/admin" : staffView ? "/reviews" : "/dashboard";
   const backLabel = user?.role === "admin"
     ? isAr ? "لوحة الإدارة" : "Admin panel"
@@ -285,7 +284,7 @@ export default function ApplicationDetail() {
             {["approved", "rejected", "permanently_rejected", "retracted"].includes(app.status) &&
               (user?.id===app.applicantId || user?.role==="admin") &&
               (app.status!=="retracted" || !!app.retractedAt) &&
-              !!app.humanDecisionByUserId && app.humanDecisionByUserId!==app.applicantId &&
+              app.decisionVerified &&
               app.humanDecisionAt && (
                 <Button
                   onClick={() =>
@@ -306,7 +305,7 @@ export default function ApplicationDetail() {
         {["approved", "rejected", "permanently_rejected", "retracted"].includes(
           app.status
         ) &&
-          (!app.humanDecisionByUserId || !app.humanDecisionAt) && (
+          (!app.decisionVerified || !app.humanDecisionAt) && (
             <div
               role="status"
               className="mb-6 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900"
@@ -332,7 +331,7 @@ export default function ApplicationDetail() {
         )}
         {app.applicantId === user?.id && !!app.humanDecisionAt &&
           (app.status === "resubmission_required" ||
-            (["rejected", "permanently_rejected"].includes(app.status) && !!app.humanDecisionByUserId)) &&
+            (["rejected", "permanently_rejected"].includes(app.status) && !!app.decisionVerified)) &&
           <ApplicantAppeal app={app} key={app.id} />}
         {screening && (
           <SubmissionScreeningPanel
@@ -641,7 +640,7 @@ export default function ApplicationDetail() {
               </Card>
             )}
 
-            {app.rejectionReason && (app.applicantId!==user?.id||!app.humanDecisionByUserId||!app.humanDecisionAt) && app.status!=="resubmission_required" && (
+            {app.rejectionReason && (app.applicantId!==user?.id||!app.decisionVerified||!app.humanDecisionAt) && app.status!=="resubmission_required" && (
               <Card className="border-red-200">
                 <CardHeader>
                   <CardTitle className="text-lg text-red-700">

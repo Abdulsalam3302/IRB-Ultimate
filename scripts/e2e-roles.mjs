@@ -218,7 +218,7 @@ async function fixture(lang, level, scenario, options = {}) {
       principalInvestigator: "Synthetic user",
       piInstitution: "Example University",
       authors: [],
-      humanDecisionByUserId: closed || scenario.decision ? 512 : null,
+      decisionVerified: Boolean(closed || scenario.decision),
       humanDecisionAt: closed || scenario.decision ? timestamp : null,
       rejectionReason: closed ? "Consent documentation missing." : null,
     };

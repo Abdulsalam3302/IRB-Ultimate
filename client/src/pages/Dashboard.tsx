@@ -204,7 +204,7 @@ export default function Dashboard() {
       case "retracted":
         return (
           <div className="flex gap-2">
-            <Button size="sm" variant="outline" disabled={!app.humanDecisionByUserId || !app.humanDecisionAt} onClick={() => window.open(`/api/export/certificate/${app.id}`, "_blank", "noopener,noreferrer")}>
+            <Button size="sm" variant="outline" disabled={!app.decisionVerified || !app.humanDecisionAt} onClick={() => window.open(`/api/export/certificate/${app.id}`, "_blank", "noopener,noreferrer")}>
               <Download className="h-3 w-3 me-1" /> {isAr ? "الشهادة" : "Certificate"}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setLocation(`/application/${app.id}`)}>
@@ -215,8 +215,8 @@ export default function Dashboard() {
       case "approved":
         return (
           <div className="flex gap-2">
-            {app.irbNumber && app.humanDecisionByUserId && app.humanDecisionAt && (
-              <Button size="sm" variant="outline" disabled={!app.humanDecisionByUserId || !app.humanDecisionAt} onClick={() => window.open(`/api/export/certificate/${app.id}`, "_blank", "noopener,noreferrer")}>
+            {app.irbNumber && app.decisionVerified && app.humanDecisionAt && (
+              <Button size="sm" variant="outline" disabled={!app.decisionVerified || !app.humanDecisionAt} onClick={() => window.open(`/api/export/certificate/${app.id}`, "_blank", "noopener,noreferrer")}>
                 <Download className="h-3 w-3 me-1" /> {isAr ? "الشهادة" : "Certificate"}
               </Button>
             )}

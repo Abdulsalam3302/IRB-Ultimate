@@ -6,6 +6,7 @@ import type { ScreeningConsent } from "../shared/submissionConsent";
 import { retryWriteConflict } from "./services/retryWriteConflict";
 import { draftOnly, issuanceEnabled } from "./services/intake";
 import { isPlatformOwner } from "./_core/ownerAuthority";
+import { blindApplication, blindVersion } from "./services/decisionPrivacy";
 import { checkChair, saudiDay } from "./services/chairRules";
 import { appeals, directory, chairAuthority } from "../drizzle/governanceSchema";
 import { canEditApplication } from "../shared/applicationWorkflow";
@@ -324,9 +325,9 @@ export async function exportUserData(userId: number) {
     appeals: await db.select({applicationId:appeals.applicationId,round:appeals.submissionCount,grounds:appeals.grounds,outcome:appeals.outcome,resolution:appeals.resolution}).from(appeals).where(eq(appeals.applicantId,userId)),
     exportedAt: new Date().toISOString(),
     user,
-    applications: apps,
+    applications: apps.map(app => blindApplication(app)),
     coInvestigators: authors,
-    applicationVersions: versions,
+    applicationVersions: versions.map(blindVersion),
     adverseEvents: aes,
     amendments: ams,
     fileUploads: files,
@@ -334,7 +335,7 @@ export async function exportUserData(userId: number) {
     // Preserve the signer's event history without exporting committee records
     // to a personal download, even after a change in the signer's role.
     auditTrail: myAudit.map(event =>
-      event.action === "admin_approved" || event.action === "admin_rejected"
+      ["admin_approved","admin_rejected","admin_retracted","chair_authority_recorded"].includes(event.action)
         ? { ...event, details: null }
         : event
     ),

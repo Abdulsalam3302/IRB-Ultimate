@@ -666,6 +666,28 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         details: null,
       });
       expect(JSON.stringify(signerExport)).not.toMatch(/private authority/i);
+      const self = caller(applicant);
+      const exportData = await database.exportUserData(applicant.id);
+      const detail = await self.application.getById.query({ id });
+      const list = await self.application.myApplications.query();
+      expect(detail).toMatchObject({
+        decisionVerified: true,
+        status: "retracted",
+      });
+      expect(list.find(item => item.id === id)).toMatchObject({
+        decisionVerified: true,
+      });
+      for (const view of [detail, list, exportData]) {
+        expect(JSON.stringify(view)).not.toMatch(
+          /humanDecisionByUserId|retractedByUserId|private authority|private minutes|\/uploads\/certificates/i
+        );
+      }
+      const withdrawerExport = await database.exportUserData(owner.id);
+      expect(
+        withdrawerExport.auditTrail.find(
+          item => item.action === "admin_retracted"
+        )
+      ).toMatchObject({ details: null });
       expect(audit.map(row => row.action)).toEqual(
         expect.arrayContaining([
           "application_submitted",

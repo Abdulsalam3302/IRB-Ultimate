@@ -3,6 +3,7 @@ import { memberStatisticsRouter } from "./services/memberStatistics";
 import { institutionPrefix } from "../shared/institutions";
 import { institutionApplication, prepareInstitutionTicket } from "./services/institution";
 import { clientIpKey } from "./_core/security";
+import { blindApplication, blindVersion } from "./services/decisionPrivacy";
 import { chairRouter } from "./services/chair";
 import { governanceRouter, revokeAdministrator, revokeAdministratorInput, seniorProcedure, appointmentInput, appoint, permitRevision, qualified, canReviewAppeal, assignedReviews } from "./services/governance";
 import { canEditApplication, type ApplicationEditState } from "../shared/applicationWorkflow";
@@ -277,14 +278,15 @@ const applicationRouter = router({
       const canRecord = signer && qualified(signer) && (signer.isSenior || ctx.user.role === "admin");
       // Only the owner can see cross-application AI findings. The owner's own
       // application always has the same progress-only view as any applicant.
-      return { ...app, applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
+      return { ...blindApplication(app), decisionVerified: hasDecisionProvenance(app), applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
         submissionRevision: app.applicantId === ctx.user.id ? await submissionRevision(app) : null,
         ...(canRecord ? { decisionRoute: screening?.route ?? "blocked" as const } : {}),
         screening: app.applicantId !== ctx.user.id && isPlatformOwner(ctx.user) ? screening : applicantScreeningView(screening) };
     }),
 
   myApplications: protectedProcedure.query(async ({ ctx }) => {
-    return db.getApplicationsByApplicant(ctx.user.id);
+    const rows = await db.getApplicationsByApplicant(ctx.user.id);
+    return rows.map(app => ({ ...blindApplication(app), decisionVerified: hasDecisionProvenance(app) }));
   }),
 
   // Alias for older SPA builds / fallbacks when chatApplication.* is missing.
@@ -1031,7 +1033,7 @@ const applicationRouter = router({
     .input(z.object({ applicationId: z.number().int().positive() }))
     .query(async ({ ctx, input }) => {
       await loadApplicationForViewer(ctx, input.applicationId);
-      return db.getApplicationVersions(input.applicationId);
+      return (await db.getApplicationVersions(input.applicationId)).map(blindVersion);
     }),
 });
 

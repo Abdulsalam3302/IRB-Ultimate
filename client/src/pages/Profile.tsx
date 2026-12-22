@@ -241,7 +241,7 @@ export default function Profile() {
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
-                          {app.irbNumber && app.humanDecisionByUserId && app.humanDecisionAt && (
+                          {app.irbNumber && app.decisionVerified && app.humanDecisionAt && (
                             <Button size="sm" variant="outline" className="text-emerald-600 border-emerald-200 hover:bg-emerald-50" asChild>
                               <a href={`/api/export/certificate/${app.id}`} target="_blank" rel="noopener noreferrer">
                                 <Download className="h-3.5 w-3.5 me-1" /> {isAr ? "الشهادة" : "Certificate"}

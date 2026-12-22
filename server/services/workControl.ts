@@ -100,8 +100,10 @@ export async function notifyAdministrators(
 export async function notifyPool(
   tx: Tx,
   applicantId: number,
-  applicationId: number
+  applicationId: number,
+  event: "submitted" | "expedited_approved" = "submitted"
 ) {
+  const expedited = event === "expedited_approved";
   const recipients = await tx
     .selectDistinct({ id: users.id })
     .from(users)
@@ -113,7 +115,10 @@ export async function notifyPool(
       and(
         ne(users.id, applicantId),
         humanAccount,
-        or(eq(users.role, "admin"), sql`${committeeMembers.id} IS NOT NULL`)
+        or(
+          expedited ? undefined : eq(users.role, "admin"),
+          sql`${committeeMembers.id} IS NOT NULL`
+        )
       )
     );
   // A generic alert grants no application access. Every click rechecks eligibility.
@@ -122,10 +127,13 @@ export async function notifyPool(
       recipients.slice(i, i + 250).map(({ id }) => ({
         userId: id,
         applicationId,
-        type: "review_assignment" as const,
-        title: "New committee work | طلب جديد للجنة",
-        message:
-          "Open the shared queue to see available work. افتح قائمة اللجنة المشتركة للاطلاع على المهام المتاحة.",
+        type: expedited ? ("general" as const) : ("review_assignment" as const),
+        title: expedited
+          ? "Expedited approval | موافقة بالمراجعة المعجّلة"
+          : "New committee work | طلب جديد للجنة",
+        message: expedited
+          ? `#${applicationId} · The authorized signer recorded approval after expedited review. وثّق المفوض الموافقة بعد المراجعة المعجّلة.`
+          : "Open the shared queue to see available work. افتح قائمة اللجنة المشتركة للاطلاع على المهام المتاحة.",
       }))
     );
 }

@@ -1001,12 +1001,20 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         )
       ).toHaveLength(1);
       expect(activity.some(x => x.action === "admin_retracted")).toBe(true);
-      const notified = (
-        await db
-          .select()
-          .from(schema.notifications)
-          .where(eq(schema.notifications.applicationId, id))
-      ).filter(item => item.message.includes("admin_approved"));
+      const notices = await db
+        .select()
+        .from(schema.notifications)
+        .where(eq(schema.notifications.applicationId, id));
+      const approved = notices.filter(item =>
+        item.title.startsWith("Expedited approval")
+      );
+      expect(approved.map(row => row.userId).sort()).toEqual(
+        [owner.id, reviewer.id, signer.id].sort()
+      );
+      expect(approved.every(row => row.message.includes("#" + id))).toBe(true);
+      const notified = notices.filter(item =>
+        item.message.includes("admin_approved")
+      );
       expect(notified.map(row => row.userId).sort()).toEqual(
         [owner.id, admin.id].sort()
       );

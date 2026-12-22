@@ -792,6 +792,10 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     await tx.update(applications).set({ status, irbNumber, humanDecisionAt: new Date(), humanDecisionByUserId: input.actorUserId, adminNotes: input.notes || null, approvedAt: input.decision === "approved" ? new Date() : null, rejectionReason: input.decision === "rejected" ? input.notes || "Application rejected by the human committee" : null, certificateUrl: null }).where(eq(applications.id, app.id));
     await tx.update(reviewAssignments).set({ status: "expired" }).where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "pending")));
     await tx.delete(workClaims).where(eq(workClaims.applicationId, app.id));
+    // Inform appointed members of expedited approvals in the same commit as
+    // the decision, so a repeated signing attempt cannot send a second notice.
+    if (app.irbCategory === "expedited" && input.decision === "approved")
+      await notifyPool(tx, app.applicantId, app.id, "expedited_approved");
     if (actor.user.role !== "admin") await notifyAdministrators(tx, actor.user.id, input.decision === "approved" ? "admin_approved" : "admin_rejected", app.id);
     // These references belong only to the private decision audit, never to the
     // application fields used in certificates, public verification or email.

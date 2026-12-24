@@ -110,9 +110,8 @@ export function canOfferExpedited(
     concerns.some(pattern => pattern.test(protocol))
   )
     return false;
-  if (app.irbCategory === "expedited") return true;
 
-  // A provisional full-board filing needs affirmative, field-specific evidence before
+  // All requests need affirmative, field-specific evidence before
   // the signer can consider a different pathway. Anonymity alone is insufficient.
   return (
     lowRisk.test(normalize(app.riskAssessment ?? "")) &&

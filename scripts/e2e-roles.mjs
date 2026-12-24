@@ -212,6 +212,7 @@ async function fixture(lang, level, scenario, options = {}) {
       researchType: "observational",
       irbCategory: options.expedited ? "expedited" : "full_board",
       decisionRoute: options.expedited ? "standard" : "attention",
+      ...(options.direct && { approvalPlan: { mayExpedite: !!options.expedited } }),
       irbNumber: status === "approved" ? "SYNTHETIC-IRB-42" : null,
       approvedAt: status === "approved" ? timestamp : null,
       retractedAt: status === "retracted" ? timestamp : null,
@@ -362,6 +363,12 @@ async function fixture(lang, level, scenario, options = {}) {
         break;
       case "application.getById":
         return app(input.id);
+      case "admin.signingDefaults":
+        return {
+          issuingInstitution: "Example University",
+          ncbeRegistrationReference: "Example registration",
+          signatoryAuthorizationReference: "Example appointment",
+        };
       case "governance.myAppeal":
         return scenario.appeal;
       case "governance.appeal":
@@ -698,6 +705,47 @@ async function queue(f) {
   await f.finish(expected.map(() => "work.act"));
 }
 
+
+async function directApproval(f) {
+  const { page, visit, inputs, expect, ar, admin } = f;
+  await visit("/reviews");
+  await page.locator('[data-work="decide"]').click();
+  const form = page.locator('[role="dialog"] #committee-decision form');
+  const field = name => form.locator('[name="' + name + '"]');
+  await field("verified").waitFor();
+  expect("private signing details prefill for the current signer",
+    await field("signatoryAuthorizationReference").inputValue() === "Example appointment");
+  expect("no count, confirmation code or invented consent",
+    !await field("roster").count() && !await field("confirm").count() && !await field("verified").isChecked());
+  const approve = form.locator('button[type="submit"]');
+  await approve.click();
+  expect("never signs an unconfirmed decision", !inputs("admin.finalDecision").length);
+  if (admin) {
+    expect("minutes and concern resolution begin empty",
+      !await field("reference").inputValue() && !await field("resolution").inputValue());
+    await field("reference").fill("TEST-BOARD");
+    await field("resolution").fill("Synthetic safeguards confirmed by the full committee.");
+  } else {
+    expect("no minutes requested on expedited path", !await field("reference").count());
+    await field("verified").check();
+    await form.getByText(ar ? "استخدام محضر اللجنة الموقّع" : "Use signed committee minutes").click();
+    expect("changing the decision basis clears consent", !await field("verified").isChecked());
+    await form.getByText(ar ? "العودة للتقييم المعجّل" : "Use expedited review").click();
+  }
+  await field("verified").check();
+  await approve.click();
+  await form.waitFor({ state: "detached" });
+  const [record] = inputs("admin.finalDecision");
+  assert.equal(record.applicationId, requestNumber);
+  assert.equal(record.round, round);
+  assert.equal(record.decision, "approved");
+  assert.equal(record.decisionBasis, admin ? "signed_minutes" : "expedited_review");
+  assert.equal(record.committeeVote, undefined);
+  assert.equal(record.signedMinutesVerified, admin || undefined);
+  assert.equal(record.expeditedEligibilityVerified, !admin || undefined);
+  assert.equal(record.minutesReference, admin ? "TEST-BOARD" : "ED-" + requestNumber + "-R" + round);
+  await f.finish(["admin.finalDecision"]);
+}
 
 async function delegatedDecision(f) {
   const { page, visit, inputs, expect, ar } = f;
@@ -1080,6 +1128,8 @@ try {
   browser = await chromium.launch({ headless: true });
   for (const lang of ["en", "ar"]) {
     const scenario = { appeal: null, decision: null, recommendation: null };
+    await directApproval(await fixture(lang, "senior", {}, { expedited: true, direct: true }));
+    await directApproval(await fixture(lang, "admin", {}, { direct: true }));
     await delegatedDecision(await fixture(lang, lang === "en" ? "admin" : "senior", {}, { expedited: true }));
     await applicant(await fixture(lang, "user", scenario));
     await committee(await fixture(lang, "committee", scenario));

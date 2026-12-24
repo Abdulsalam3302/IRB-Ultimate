@@ -64,7 +64,7 @@ async function claimJob(applicationId?: number): Promise<ApplicationScreeningJob
       .orderBy(applicationScreeningJobs.nextAttemptAt, applicationScreeningJobs.id).limit(1).for("update");
     if (!job) return null;
     if (job.attempts >= MAX_ATTEMPTS) {
-      await tx.update(applicationScreeningJobs).set({ status: "escalated", leaseUntil: null, leaseToken: null, lastErrorCode: "screening_retry_exhausted", resultJson: JSON.stringify({ outcome: "human_review_required", reason: "Automated screening could not be completed. Human review is required." }) }).where(eq(applicationScreeningJobs.id, job.id));
+      await tx.update(applicationScreeningJobs).set(recoverInterruptedJob(job).changes).where(eq(applicationScreeningJobs.id, job.id));
       return null;
     }
     const leaseToken = randomUUID(); const leaseUntil = new Date(Date.now() + LEASE_MS);
@@ -287,13 +287,10 @@ export async function runSubmissionScreeningBatch(options: { applicationId?: num
     return { processed: 1, outcome: written ? outcome : "superseded" };
   } catch {
     const db = await getDb(); if (!db) throw new Error("screening_storage_unavailable");
-    const terminal = job.attempts >= MAX_ATTEMPTS;
-    await db.update(applicationScreeningJobs).set({ status: terminal ? "escalated" : "pending", leaseToken: null, leaseUntil: null,
-      nextAttemptAt: new Date(Date.now() + Math.min(10 * 60_000, 30_000 * 2 ** (job.attempts - 1))),
-      lastErrorCode: "screening_processing_unavailable",
-      ...(terminal ? { resultJson: JSON.stringify({ outcome: "human_review_required", reason: "Automated screening is unavailable; human review is required." }) } : {}),
-    }).where(and(eq(applicationScreeningJobs.id, job.id), eq(applicationScreeningJobs.leaseToken, job.leaseToken!)));
-    return { processed: 1, outcome: terminal ? "human_review_required" : "retry_scheduled" };
+    const { changes, outcome } = recoverInterruptedJob(job);
+    await db.update(applicationScreeningJobs).set(changes)
+      .where(and(eq(applicationScreeningJobs.id, job.id), eq(applicationScreeningJobs.leaseToken, job.leaseToken!)));
+    return { processed: 1, outcome };
   }
 }
 
@@ -353,10 +350,29 @@ function validatedMailReceipt(saved: Record<string, unknown>, snapshot: Screenin
 }
 
 function completedMailRetry(job: ApplicationScreeningJob) {
-  if (job.lastErrorCode !== "notification_enqueue_unavailable" || job.status !== "running") return;
+  if (job.lastErrorCode !== "notification_enqueue_unavailable" || (job.status !== "running" && job.status !== "pending")) return;
   const { route, status, outcome } = decodeSubmissionScreening(job);
   if ((route === "standard" || route === "attention") && (status === "completed" || status === "escalated") && outcome)
     return { status, outcome };
+}
+
+/** A lost lease and a caught storage error have the same recovery rules.
+ * Never replace a validated screening because a later mail attempt failed. */
+function recoverInterruptedJob(job: ApplicationScreeningJob) {
+  const released = { leaseToken: null, leaseUntil: null };
+  if (job.attempts < MAX_ATTEMPTS) {
+    return { outcome: "retry_scheduled", changes: {
+      ...released, status: "pending" as const,
+      nextAttemptAt: new Date(Date.now() + 30_000 * 2 ** (job.attempts - 1)),
+      lastErrorCode: job.lastErrorCode === "notification_enqueue_unavailable" ? job.lastErrorCode : "screening_processing_unavailable",
+    } };
+  }
+  const receipt = completedMailRetry(job);
+  if (receipt) return { outcome: receipt.outcome, changes: { ...released, status: receipt.status } };
+  return { outcome: "human_review_required", changes: {
+    ...released, status: "escalated" as const, lastErrorCode: "screening_retry_exhausted",
+    resultJson: JSON.stringify({ outcome: "human_review_required", reason: "Automated screening could not be completed. Human review is required." }),
+  } };
 }
 
 /** Only the current, consented version can reach the decision desk. */

@@ -57,13 +57,13 @@ describe("expedited review suggestions for human confirmation", () => {
       })
     ).toBe(true);
   });
-  it("preserves the existing standard expedited path for an appointed human", () => {
+  it("does not accept a self-selected expedited category without affirmative evidence", () => {
     expect(
       eligible({
         irbCategory: "expedited",
         riskAssessment: "Safeguards detailed in protocol.",
       })
-    ).toBe(true);
+    ).toBe(false);
   });
   it.each([undefined, "pending", "attention", "failed", "unknown"])(
     "does not proceed on %s screening",

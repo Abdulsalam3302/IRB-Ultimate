@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ApplicationScreeningJob } from "../drizzle/screeningSchema";
 import { swarmDomains } from "../shared/submissionSwarm";
 import { STAGE1_REVIEW_FIELDS } from "./aiReview";
 import { stageReviewFingerprint, stageReviewInput, STAGE_REVIEW_VERSION } from "./services/applicationStageReview";
 import { STAGE2_FIELDS } from "./services/irb.validation";
-import { applicantScreeningView, decodeSubmissionScreening, parseScreeningSnapshot } from "./services/submissionScreening";
+import { applicantScreeningView, decodeSubmissionScreening, parseScreeningSnapshot, runSubmissionScreeningBatch } from "./services/submissionScreening";
+
+const db = vi.hoisted(() => vi.fn());
+vi.mock("./db", () => ({ getDb: db }));
 
 function fixture() {
   const now = new Date();
@@ -91,5 +94,50 @@ describe("submission screening during notification retries", () => {
     job.snapshotJson = JSON.stringify(protocol);
     job.lastErrorCode = "submission_superseded";
     expect(read().route).toBe("blocked");
+  });
+});
+
+describe("interrupted notification recovery", () => {
+  // A claimed job interrupted before activeContext completes, or a third
+  // attempt whose worker crashed and left an expired lease for the poller.
+  async function recover(attempts: number, damaged = false) {
+    const { job, receipt } = fixture();
+    if (damaged) delete receipt.swarm.integrity.ethics;
+    job.resultJson = JSON.stringify(receipt);
+    job.attempts = attempts;
+    if (attempts === 3) {
+      job.status = "running";
+      job.leaseToken = "expired";
+    }
+    const select = {
+      from: () => select, where: () => select, orderBy: () => select, limit: () => select,
+      for: async () => [{ ...job }],
+    };
+    const update = () => ({
+      set: (patch: Partial<ApplicationScreeningJob>) => ({ where: async () => Object.assign(job, patch) }),
+    });
+    const tx = { select: () => select, update };
+    db.mockResolvedValue({
+      transaction: (fn: (value: typeof tx) => unknown) => fn(tx),
+      select: () => { throw new Error("Synthetic storage interruption"); },
+      update,
+    });
+    await runSubmissionScreeningBatch({ applicationId: job.applicationId });
+    return { job, receipt, decoded: decodeSubmissionScreening(job) };
+  }
+
+  it.each([1, 2, 3])("retains completed evidence after %i attempts", async attempts => {
+    const { job, receipt, decoded } = await recover(attempts);
+    expect(job).toMatchObject({
+      status: attempts === 1 ? "pending" : "completed", leaseUntil: null, leaseToken: null,
+      lastErrorCode: "notification_enqueue_unavailable", resultJson: JSON.stringify(receipt),
+    });
+    expect(decoded).toMatchObject({ route: "standard", status: "completed" });
+  });
+
+  it.each([2, 3])("escalates incomplete evidence after the last attempt (%i)", async attempts => {
+    const { job, decoded } = await recover(attempts, true);
+    expect(job).toMatchObject({ status: "escalated", lastErrorCode: "screening_retry_exhausted" });
+    expect(decoded).toMatchObject({ route: "attention", outcome: "human_review_required" });
   });
 });

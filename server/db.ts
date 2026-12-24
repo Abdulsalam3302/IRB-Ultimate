@@ -813,10 +813,14 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     if (signed !== !!input.signedMinutesVerified || expedited !== !!input.expeditedEligibilityVerified ||
         ((signed || expedited) && (input.decision !== "approved" || input.committeeVote !== undefined)))
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"Verify the applicable approval record for this submission."});
-    if ((expedited || input.decisionBasis === "delegated") &&
-        (input.decision !== "approved" || (!expedited && app.irbCategory !== "expedited") ||
-          !canOfferExpedited(app, route, rejections)))
-      throw new TRPCError({code:"PRECONDITION_FAILED",message:"Delegated review requires an eligible expedited approval with no unresolved concerns."});
+    if (expedited || input.decisionBasis === "delegated") {
+      // A recorded objection remains material even if its author has left the committee.
+      const [objection] = await tx.select({ id: reviewAssignments.id }).from(reviewAssignments)
+        .where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "rejected"))).limit(1).for("update");
+      if (input.decision !== "approved" || (!expedited && app.irbCategory !== "expedited") ||
+          objection || !canOfferExpedited(app, route, rejections))
+        throw new TRPCError({code:"PRECONDITION_FAILED",message:"Delegated review requires an eligible expedited approval with no unresolved concerns."});
+    }
     const requireVote = !signed && !expedited &&
       (app.irbCategory === "full_board" || input.decision === "rejected" || input.decisionBasis === "minutes");
     if (requireVote && !committeeVote.safeParse(input.committeeVote).success)
@@ -825,7 +829,8 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     const irbNumber = input.decision === "approved" ? `IRB-SA-${new Date().getUTCFullYear()}-${randomBytes(10).toString("hex").toUpperCase()}` : null;
     // Frozen submission and screening keep the original request. The certificate
     // and register must show the actual review route selected by the signer.
-    const finalCategory = expedited ? "expedited" : signed ? "full_board" : app.irbCategory;
+    const boardApproval = signed || (input.decisionBasis === "minutes" && input.decision === "approved");
+    const finalCategory = expedited ? "expedited" : boardApproval ? "full_board" : app.irbCategory;
     await tx.update(applications).set({ status, irbNumber, irbCategory: finalCategory, humanDecisionAt: new Date(), humanDecisionByUserId: input.actorUserId, adminNotes: input.notes || null, approvedAt: input.decision === "approved" ? new Date() : null, rejectionReason: input.decision === "rejected" ? input.notes || "Application rejected by the human committee" : null, certificateUrl: null }).where(eq(applications.id, app.id));
     await tx.update(reviewAssignments).set({ status: "expired" }).where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "pending")));
     await tx.delete(workClaims).where(eq(workClaims.applicationId, app.id));

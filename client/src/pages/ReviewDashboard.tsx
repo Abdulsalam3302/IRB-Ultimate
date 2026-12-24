@@ -30,8 +30,10 @@ export default function ReviewDashboard() {
   const chair = user?.role === "admin" && user.isOwner === true && profile.isFetchedAfterMount &&
     profile.data?.level === "admin" && profile.data.chairWorkspace;
   const signingEnabled = !!profile.data?.appointed && profile.data.issuanceEnabled;
-  const seniorSigner = user?.role === "user" && profile.isFetchedAfterMount &&
-    profile.data?.level === "senior" && !profile.data.chairWorkspace && signingEnabled;
+  const otherSigner = profile.isFetchedAfterMount && !profile.data?.chairWorkspace && signingEnabled && (
+    (user?.role === "user" && profile.data?.level === "senior") ||
+    (user?.role === "admin" && user.isOwner === false && profile.data?.level === "admin")
+  );
   const authorized = isAuthenticated && !loading && !error && !profile.isError && (user?.role === "admin" || !!profile.data?.appointed);
   const senior = user?.role === "admin" || profile.data?.level==="senior";
   const [confirmed,setConfirmed] = useState<Record<number,boolean>>({});
@@ -163,7 +165,7 @@ export default function ReviewDashboard() {
             </a>}
             <CommitteeWork
               onAssigned={setTarget}
-              chairAction={chair || seniorSigner ? item => (
+              chairAction={chair || otherSigner ? item => (
                 <ChairDecision key={signingEnabled ? profile.data?.level : "setup"} {...item} enabled={signingEnabled} />
               ) : undefined}
             />

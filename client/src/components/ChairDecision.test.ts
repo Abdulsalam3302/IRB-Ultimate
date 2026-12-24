@@ -98,9 +98,16 @@ describe("direct decisions from the shared queue", () => {
     expect(html).not.toMatch(/Private signing workspace|Certificates|Set up signing/);
     expect(mocks.application).not.toHaveBeenCalled();
   });
+  it("lets an appointed administrator sign with their own credentials without owner access", () => {
+    mocks.auth.mockReturnValue({ isAuthenticated: true, user: { role: "admin", isOwner: false } });
+    mocks.profile.mockReturnValue({ isFetchedAfterMount: true, data: { ...role, chairWorkspace: false } });
+    const html = renderDashboard();
+    expect(html.match(/data-work="decide"/g)).toHaveLength(2);
+    expect(html).not.toMatch(/Private signing workspace|Certificates|Set up signing/);
+  });
   it.each([
     { data: { ...senior, appointed: false } }, { data: { ...senior, issuanceEnabled: false } },
-    { data: { ...senior, level: "committee" } }, { data: { ...role, chairWorkspace: false } },
+    { data: { ...senior, level: "committee" } }, { data: { ...role, chairWorkspace: false, appointed: false } },
     { data: senior, isFetchedAfterMount: false },
   ])("withholds signing actions when the profile does not authorize them (case %#)", changes => {
     const user = { role: changes.data.level === "admin" ? "admin" : "user", isOwner: false };
@@ -108,7 +115,7 @@ describe("direct decisions from the shared queue", () => {
     mocks.profile.mockReturnValue({ isFetchedAfterMount: true, ...changes });
     expect(renderDashboard()).not.toMatch(/Private signing workspace|Certificates|Set up signing|data-work="decide"/);
   });
-  it.each([role, senior])("opens the verified current round for direct decision for $level with a separate review link", data => {
+  it.each([role, senior, { ...role, chairWorkspace: false }])("opens the verified current round for direct decision for $level with a separate review link", data => {
     mocks.profile.mockReturnValue({ isFetchedAfterMount: true, data });
     mocks.lang.mockReturnValue({ lang: "ar" });
     const html = renderDialog();
@@ -129,7 +136,7 @@ describe("direct decisions from the shared queue", () => {
     expect(mocks.panel).not.toHaveBeenCalled();
   });
   it.each([
-    { level: "senior" }, { chairWorkspace: false }, { appointed: false }, { issuanceEnabled: false },
+    { level: "senior" }, { chairWorkspace: false, appointed: false }, { appointed: false }, { issuanceEnabled: false },
     { ...senior, appointed: false }, { ...senior, issuanceEnabled: false }, { ...senior, level: "committee" },
   ])("withholds the panel when signing authority changes (case %#)", changes => {
     mocks.profile.mockReturnValue({ isFetchedAfterMount: true, data: { ...role, ...changes } });

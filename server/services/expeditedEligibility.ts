@@ -54,8 +54,8 @@ const concerns = [
   /\b(?:minors?|(?:school)?child(?:ren)?|pa?ediatric\w*|adolescen\w*|teen\w*|infants?|neonat\w*|pregnan\w*|prisoners?|detainees?|vulnerable|dementia|incapacitated|unable to consent|assent|guardian|refugees?)\b/,
   /طفل|اطفال|قاصر|القصر|مراهق|رضع|حديثي الولادة|حوامل|حامل|سجناء|سجين|معتقل|مستضعف|ناقص الاهلية|فاقد الاهلية|ولي الامر|وصي قانوني|لاجئ/,
   /(?:\b(?:under|below|younger than|less than)|دون|اقل من|اصغر من|<) ?18\b|(?:\baged?|\bages|عمر|اعمار|سن) (?:من )?(?:[0-9]|1[0-7])\b|\b(?:[0-9]|1[0-7]) (?:years? old|عاما|سنة)/,
-  /\b(?:re identification|identifiable (?:data|records|information)|direct identifiers?|genetic|genomic|biometric|suicid\w*|sexual abuse|domestic violence)\b/,
-  /اعادة تحديد الهوية|بيانات تعريفية|معلومات تعريفية|وراثي|جيني|انتحار|اعتداء جنسي|عنف اسري/,
+  /\b(?:re identification|identifiable (?:data|records|information)|direct identifiers?|genetics?|genomics?|biobanks?|biometrics?|suicid\w*|sexual abuse|domestic violence)\b/,
+  /اعادة تحديد الهوية|بيانات تعريفية|معلومات تعريفية|وراث[ية]|جين[ية]|بنك حيوي|بنوك حيوية|انتحار|اعتداء جنسي|عنف اسري/,
 ];
 
 const lowRisk =
@@ -100,6 +100,7 @@ export function canOfferExpedited(
     [
       ...requiredFields.map(field => app[field]),
       app.retrospectiveDataSource,
+      profile?.sector,
       profile?.specialty,
       profile?.sites.map(site => site.source).join(". "),
     ].join(". ")

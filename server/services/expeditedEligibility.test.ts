@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { emptyStudyProfile, emptyStudySite } from "../../shared/studyProfile";
 import { canOfferExpedited } from "./expeditedEligibility";
 
 type Protocol = Parameters<typeof canOfferExpedited>[0];
@@ -24,6 +25,22 @@ const eligible = (patch: Partial<Protocol>) =>
   canOfferExpedited({ ...application, ...patch }, "standard", 0);
 
 describe("expedited review suggestions for human confirmation", () => {
+  it.each([
+    ["Medicine", "Hospital records", true],
+    ["Surgery", "Hospital records", false],
+    ["Genetics", "Registry or database", false],
+    ["الوراثة", "Survey or interview", false],
+    ["Pediatrics", "Hospital records", false],
+    ["Medicine", "Laboratory or biobank", false],
+    ["Medicine", "Genomics", false],
+    ["Medicine", "بنك حيوي", false],
+  ] as const)("checks the saved specialty and source for %s / %s", (specialty, source, expected) => {
+    const studyProfileJson = JSON.stringify({
+      ...emptyStudyProfile(), sector: "Healthcare", specialty,
+      sites: [{ ...emptyStudySite(), name: "Test site", region: "Riyadh", source, access: "authorized" }],
+    });
+    expect(eligible({ studyProfileJson })).toBe(expected);
+  });
   it("recognizes a provisional category without altering the application", () => {
     expect(canOfferExpedited(Object.freeze(application), "standard", 0)).toBe(
       true

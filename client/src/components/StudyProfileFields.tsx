@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, MapPin, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -189,7 +189,14 @@ export function StudyProfileFields({ value, onChange, ar, piInstitution }: Props
   const [active, setActive] = useState(0);
   const heading = ar ? "تفاصيل الدراسة ومواقعها" : "Study details and sites";
   const root = useRef<HTMLElement>(null);
-  const focus = (selector: string) => requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(selector)?.focus());
+  // Move focus in the same commit that opens the site. A queued frame can
+  // steal focus from a fast typist or browser agent editing the next field.
+  const focusAfterEdit = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const selector = focusAfterEdit.current;
+    focusAfterEdit.current = null;
+    if (selector) root.current?.querySelector<HTMLElement>(selector)?.focus();
+  }, [value, active]);
   const sites = value?.sites ?? [];
 
   return (
@@ -209,7 +216,7 @@ export function StudyProfileFields({ value, onChange, ar, piInstitution }: Props
         <Button type="button" variant="outline" onClick={() => {
           setActive(0);
           onChange(emptyStudyProfile());
-          focus("select");
+          focusAfterEdit.current = "select";
         }}>
           <Plus aria-hidden="true" />{ar ? "إضافة تفاصيل الدراسة" : "Add study details"}
         </Button>
@@ -246,7 +253,7 @@ export function StudyProfileFields({ value, onChange, ar, piInstitution }: Props
                         remove={sites.length > 1 ? () => {
                           setActive(Math.max(0, index - 1));
                           onChange({ ...value, sites: sites.filter((_, i) => i !== index) });
-                          focus('[aria-expanded="true"]');
+                          focusAfterEdit.current = '[aria-expanded="true"]';
                         } : undefined} />
                     )}
                   </div>
@@ -259,7 +266,7 @@ export function StudyProfileFields({ value, onChange, ar, piInstitution }: Props
               <Button type="button" variant="outline" size="sm" onClick={() => {
                 setActive(sites.length);
                 onChange({ ...value, sites: [...sites, emptyStudySite()] });
-                focus('[role="group"]:not([hidden]) input');
+                focusAfterEdit.current = '[role="group"]:not([hidden]) input';
               }}>
                 <Plus aria-hidden="true" />{ar ? "إضافة موقع أو مصدر" : "Add site or source"}
               </Button>
@@ -268,7 +275,7 @@ export function StudyProfileFields({ value, onChange, ar, piInstitution }: Props
             )}
             <RemoveButton label={ar ? "حذف تفاصيل الدراسة" : "Remove study details"} ar={ar} remove={() => {
               onChange(null);
-              focus("button");
+              focusAfterEdit.current = "button";
             }} />
           </div>
         </>

@@ -105,6 +105,8 @@ const sourceFiles = [
   "client/src/pages/Declaration.tsx",
   "shared/applicationRequirements.ts",
   "client/src/pages/ApplyStage1.tsx",
+  "client/src/components/StudyProfileFields.tsx",
+  "shared/studyProfile.ts",
   "client/src/pages/ApplyStage2.tsx",
   "client/src/pages/SubmitApplication.tsx",
   "client/src/pages/PasswordRecovery.tsx",
@@ -587,6 +589,19 @@ try {
       const { page, state } = f;
       state.app.researchType = isAr ? "clinical_trial" : "observational";
       await f.navigate("/apply/42/stage1");
+      const sites = page.locator("#studyProfile");
+      await sites.getByRole("button", {name: isAr ? "إضافة تفاصيل الدراسة" : "Add study details"}).click();
+      await sites.getByLabel(isAr ? "نطاق الدراسة" : "Study scope", {exact:true}).selectOption("international");
+      const siteName = sites.getByLabel(isAr ? "اسم الجهة أو مجموعة البيانات" : "Organization or dataset name", {exact:true});
+      await siteName.fill("Example Hospital");
+      await sites.getByRole("button", {name: isAr ? "إضافة موقع أو مصدر" : "Add site or source"}).click();
+      await siteName.fill("Analysis Centre");
+      const country = sites.getByLabel(isAr ? "الدولة" : "Country", {exact:true});
+      await country.fill("Oman");
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      check(lang + " site focus stays on the next field", await country.evaluate(el => el === document.activeElement));
+      check(lang + " international country and site names remain separate",
+        await country.inputValue() === "Oman" && await siteName.inputValue() === "Analysis Centre");
       await page.locator("#supplementary-upload").setInputFiles(["a", "b"].map(label =>
         ({name: `${label}.txt`, mimeType: "text/plain", buffer: Buffer.from("Synthetic file") })));
       const next = page.getByRole("button", {
@@ -598,6 +613,9 @@ try {
       await page.waitForURL("**/apply/42/stage2");
       check(`${lang} both supplementary references retained in order`,
         JSON.parse(state.app.supplementaryFilesJson).map(row => row.name).join() === "a.txt,b.txt");
+      check(lang + " saves both study sites without overwriting the first",
+        state.app.studyProfile?.sites?.[0]?.name === "Example Hospital" &&
+        state.app.studyProfile.sites[1].country === "Oman");
       await f.finish("multiple attachments");
     }
     {

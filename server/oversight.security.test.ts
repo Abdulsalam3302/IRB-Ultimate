@@ -124,6 +124,38 @@ describe("owner oversight", () => {
 describe.skipIf(!process.env.DATABASE_URL)(
   "isolated audit and conversion integration",
   () => {
+    it("counts exact hour boundaries only for independent, verifiable decisions", async () => {
+      const database = (await db.getDb())!;
+      const snapshot = new Date("1995-05-04T12:00:00Z");
+      const ago = (seconds: number) => new Date(snapshot.getTime() - seconds * 1000);
+      const [account] = await database.insert(users).values({ openId: randomUUID() });
+      const applicantId = account.insertId;
+      const signer = applicantId + 1000000;
+      const signed = {
+        applicantId, humanDecisionByUserId: signer,
+        humanDecisionAt: ago(10), status: "rejected" as const,
+      };
+      try {
+        await database.insert(applications).values([
+          { ...signed, status: "approved", irbNumber: `IRB-${randomUUID()}`, approvedAt: ago(10), submittedAt: ago(3609) },
+          { ...signed, submittedAt: ago(3610) },
+          { ...signed, submittedAt: ago(86410) },
+          { ...signed, submittedAt: ago(86411) },
+          { ...signed, submittedAt: ago(90), humanDecisionByUserId: applicantId },
+          { ...signed, submittedAt: ago(90), status: "approved", approvedAt: ago(10) },
+          { ...signed, submittedAt: ago(90), humanDecisionAt: ago(-1) },
+          { ...signed, submittedAt: ago(5) },
+          ...[2699,2700,3599,3600].map(t => ({applicantId, status: "under_review" as const, submittedAt: ago(t)})),
+        ]);
+        expect((await ownerStatistics(snapshot)).timing).toMatchObject({
+          total: 4, underHour: 1, within24h: 3, approachingHour: 2, pastHour: 1,
+        });
+      } finally {
+        await database.delete(applications).where(eq(applications.applicantId, applicantId));
+        await database.delete(users).where(eq(users.id, applicantId));
+      }
+    });
+
     it("keeps revised advisory requests separate from formal submissions across Riyadh month boundaries", async () => {
       const database=(await db.getDb())!;
       const snapshot=new Date("2001-04-01T00:00:00Z");

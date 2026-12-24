@@ -5,6 +5,7 @@ import { enqueueAdministrativeEmail } from "../email/events";
 import { TRPCError } from "@trpc/server";
 import {
   and,
+  asc,
   desc,
   eq,
   gt,
@@ -140,15 +141,31 @@ function liveReviews(tx: Tx, ids: number[]) {
 const filters = z
   .object({
     applicationId: id.optional(),
+    // An explicit null starts an oldest-first active queue. Older clients omit
+    // after entirely and keep their numeric, descending-ID pagination.
+    after: z.object({ submittedAt: z.date(), id }).strict().nullish(),
     before: id.optional(),
     archived: z.boolean().optional(),
     held: z.boolean().optional(),
     approved: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    input =>
+      input.after === undefined ||
+      !(
+        input.before ||
+        input.applicationId ||
+        input.held ||
+        input.archived ||
+        input.approved
+      ),
+    { message: "Use the submission cursor only for the active queue." }
+  );
 async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
   const { editor, senior, seat } = await identify(tx, userId);
-  const { applicationId, before, archived, held, approved } = input;
+  const { applicationId, before, after, archived, held, approved } = input;
+  const oldestFirst = after !== undefined;
   if (!editor && (archived || held || approved)) throw denied();
   const paused = archived ? "archived" : held ? "held" : null;
   const now = new Date();
@@ -182,6 +199,12 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
         approved ? reportedDecisions.approved : open,
         applicationId ? eq(a.id, applicationId) : undefined,
         before ? lt(a.id, before) : undefined,
+        after
+          ? or(
+              gt(a.submittedAt, after.submittedAt),
+              and(eq(a.submittedAt, after.submittedAt), gt(a.id, after.id))
+            )
+          : undefined,
         paused
           ? eq(w.state, paused)
           : approved || (applicationId && editor)
@@ -197,7 +220,7 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
             )
       )
     )
-    .orderBy(desc(a.id))
+    .orderBy(...(oldestFirst ? [asc(a.submittedAt), asc(a.id)] : [desc(a.id)]))
     .limit(pageSize + 1);
   const page = rows.slice(0, pageSize);
   const reviews = page.length
@@ -249,13 +272,19 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
       reason: claim !== "open" ? (c?.reason ?? null) : null,
     };
   });
+  const last = page.at(-1);
   return {
     editor,
     senior,
     // One reference time for all active rows, refreshed by the queue poll.
     asOfMs: editor && !paused && !approved ? now.getTime() : null,
     entries,
-    next: rows.length > pageSize ? page[page.length - 1].id : null,
+    next:
+      rows.length > pageSize && last
+        ? oldestFirst && last.submittedAt
+          ? { submittedAt: last.submittedAt, id: last.id }
+          : last.id
+        : null,
   };
 }
 

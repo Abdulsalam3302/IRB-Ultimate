@@ -1,3 +1,4 @@
+import { handlingTargetMinutes, reminderMinutes } from "@shared/decisionTiming";
 import { APP_VERSION } from "@shared/const";
 import { useState, type ReactNode } from "react";
 import {
@@ -476,11 +477,16 @@ export function OperationsOverview({
                           : l("Review", "مراجعة")}
                       </span>
                       <span
-                        className={`ms-auto font-medium tabular-nums ${row.waitingHours >= 24 ? "text-destructive" : ""}`}
+                        className={`ms-auto font-medium tabular-nums ${row.waitingMinutes >= handlingTargetMinutes ? "text-destructive" : row.waitingMinutes >= reminderMinutes ? "text-amber-800 dark:text-amber-300" : ""}`}
                       >
-                        {row.waitingHours < 1
-                          ? l("Under 1 hour", "أقل من ساعة")
-                          : row.waitingHours + l(" h", " س")}
+                        {row.waitingMinutes == null
+                          ? row.waitingHours + l(" h", " س")
+                          : row.waitingMinutes === 0
+                            ? l("Under a minute", "أقل من دقيقة")
+                            : [
+                                row.waitingHours > 0 && row.waitingHours + l(" h", " س"),
+                                row.waitingMinutes % 60 > 0 && (row.waitingMinutes % 60) + l(" min", " د"),
+                              ].filter(Boolean).join(" ")}
                       </span>
                     </button>
                   ))}

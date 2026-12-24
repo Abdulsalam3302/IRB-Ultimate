@@ -3,8 +3,7 @@ import { useIsMutating } from "@tanstack/react-query";
 import { getMutationKey } from "@trpc/react-query";
 import { ExternalLink, PenLine } from "lucide-react";
 import { DecisionPanel } from "@/components/Governance";
-import { StudyProfileSummary } from "@/components/StudyProfileSummary";
-import { parseStudyProfile, studyLabel } from "@shared/studyProfile";
+import { DecisionBrief } from "@/components/DecisionBrief";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useT } from "@/contexts/LanguageContext";
@@ -58,8 +57,6 @@ export function ChairDecisionDialog({ id, round, dismiss }: Case & { dismiss: ()
     refetchInterval: query => query.state.data?.decisionRoute === "pending" ? 15_000 : false,
   });
   const app = application.data;
-  const sites = parseStudyProfile(app?.studyProfileJson);
-  const pending = sites?.sites.filter(site => site.access === "pending").length ?? 0;
   const fresh = profile.isFetchedAfterMount && application.isFetchedAfterMount;
   const failed = profile.isError || application.isError;
   const allowed = profile.data?.appointed && profile.data.issuanceEnabled &&
@@ -107,20 +104,8 @@ export function ChairDecisionDialog({ id, round, dismiss }: Case & { dismiss: ()
               <ExternalLink aria-hidden className="size-4 shrink-0" />
             </a>
           </div>
-          {sites && (
-            <details className="min-w-0 rounded-lg border p-3 text-sm [overflow-wrap:anywhere]">
-              <summary className="cursor-pointer font-medium">
-                <bdi>{studyLabel("specialty", sites.specialty, ar)}</bdi>
-                {" · "}{ar ? "المواقع" : "Sites"} {sites.sites.length}
-                {pending > 0 && <span className="text-amber-800 dark:text-amber-300">
-                  {" · "}{ar ? "أذونات معلقة" : "Permissions pending"} {pending}
-                </span>}
-              </summary>
-              <div className="mt-3">
-                <StudyProfileSummary json={app.studyProfileJson} ar={ar} />
-              </div>
-            </details>
-          )}
+          <DecisionBrief app={app} ar={ar}
+            owner={profile.data?.level === "admin" && profile.data.chairWorkspace === true} />
           <DecisionPanel
             key={app.decisionRoute}
             app={app}

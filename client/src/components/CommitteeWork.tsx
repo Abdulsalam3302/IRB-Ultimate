@@ -5,6 +5,7 @@ import { Archive, Bell, ClipboardCheck, Clock, FilePenLine, Inbox, Loader2, User
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { reviewCategoryLabel } from "@shared/applicationLabels";
+import { handlingTargetMinutes, reminderMinutes } from "@shared/decisionTiming";
 import type { IrbCategory } from "@shared/types";
 import { trpc } from "@/lib/trpc";
 import { useT } from "@/contexts/LanguageContext";
@@ -14,6 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Textarea } from "@/components/ui/textarea";
 
 type Entry = inferRouterOutputs<AppRouter>["work"]["list"]["entries"][number];
+type Cursor = NonNullable<inferRouterOutputs<AppRouter>["work"]["list"]["next"]>;
 type Command = inferRouterInputs<AppRouter>["work"]["act"];
 type Scope = "active" | "held" | "archived" | "approved";
 type Prompt = "assign" | "hold" | "archive" | "revise" | "release";
@@ -25,14 +27,13 @@ const riyadh = (locale: string) =>
   });
 const formatTime = { en: riyadh("en-GB"), ar: riyadh("ar-SA-u-ca-gregory") };
 
-const decisionTargetMinutes = 60;
 const elapsedUnits = (locale: string) => {
   const unit = (unit: string) => new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short" });
   return { hours: unit("hour"), minutes: unit("minute") };
 };
 const elapsedTime = { en: elapsedUnits("en-GB"), ar: elapsedUnits("ar-SA-u-nu-arab") };
 
-/** Measure the current submission round until decision, independent of claim expiry. */
+/** Time from the current submission, independent of claim expiry and review route. */
 function SubmissionAge({ entry, asOfMs }: { entry: Entry; asOfMs: number }) {
   const { lang } = useT();
   const ar = lang === "ar";
@@ -46,14 +47,13 @@ function SubmissionAge({ entry, asOfMs }: { entry: Entry; asOfMs: number }) {
         minutes >= 60 && units.hours.format(Math.floor(minutes / 60)),
         minutes % 60 !== 0 && units.minutes.format(minutes % 60),
       ].filter(Boolean).join(" ");
-  const timed = entry.category === "expedited" || entry.category === "exempt";
-  const nearing = timed && minutes >= decisionTargetMinutes - 15;
+  const nearing = minutes >= reminderMinutes;
   return (
     <span className={`inline-flex flex-wrap items-center gap-1 font-medium tabular-nums ${nearing
       ? "text-amber-800 dark:text-amber-300" : "text-foreground"}`}>
       <Clock className="size-3.5 shrink-0" aria-hidden />
       <time dateTime={`PT${minutes}M`}>{duration} {ar ? "منذ التقديم" : "since submission"}</time>
-      {nearing && (minutes >= decisionTargetMinutes
+      {nearing && (minutes >= handlingTargetMinutes
         ? ar ? "· انقضت الساعة الأولى" : "· First hour elapsed"
         : ar ? "· قاربت الساعة الأولى على الانتهاء" : "· Approaching one hour")}
     </span>
@@ -100,14 +100,14 @@ export function CommitteeWork({ applicationId, onAssigned, chairAction }: Props)
   const { lang } = useT();
   const ar = lang === "ar";
   const [scope, setScope] = useState<Scope>("active");
-  const [pages, setPages] = useState<number[]>([]);
+  const [pages, setPages] = useState<Cursor[]>([]);
+  const cursor = pages.at(-1);
   const query = trpc.work.list.useQuery(
     applicationId
       ? { applicationId }
-      : {
-          ...(scope === "active" ? {} : { [scope]: true }),
-          before: pages.at(-1),
-        },
+      : scope === "active"
+        ? { after: typeof cursor === "object" ? cursor : null }
+        : { [scope]: true, before: typeof cursor === "number" ? cursor : undefined },
     { refetchInterval: 12_000, retry: false, gcTime: 0 }
   );
   const refresh = useCommitteeRefresh();
@@ -194,8 +194,8 @@ export function CommitteeWork({ applicationId, onAssigned, chairAction }: Props)
             {editor && scope === "active" && (
               <p className="mt-1 text-sm text-muted-foreground">
                 {ar
-                  ? "نستهدف البتّ في الطلبات المؤهلة خلال أقل من ٦٠ دقيقة. قد تتطلب المراجعة وقتًا أطول."
-                  : "We aim to decide eligible cases in under 60 minutes. Allow more time when needed."}
+                  ? `نعرض أقدم الطلبات أولًا. نهدف إلى بدء معالجة كل طلب خلال أقل من ${handlingTargetMinutes.toLocaleString("ar-SA-u-nu-arab")} دقيقة من تقديمه. قد تستغرق المراجعة وقتًا أطول.`
+                  : `Oldest submissions first. Aim to start handling each case in under ${handlingTargetMinutes} minutes. Allow more time for review when needed.`}
               </p>
             )}
           </div>

@@ -1,3 +1,4 @@
+import { handlingTargetMinutes, reminderMinutes } from "../../shared/decisionTiming";
 import { TRPCError } from "@trpc/server";
 import {
   and,
@@ -13,7 +14,7 @@ import {
 import { advisorySubmissions as requests } from "../../drizzle/advisorySchema";
 import { applications } from "../../drizzle/schema";
 import { workClaims } from "../../drizzle/workSchema";
-import { awaitingDecision, getDb, reportedDecisions } from "../db";
+import { awaitingDecision, getDb, getDecisionTiming, reportedDecisions } from "../db";
 
 const sumIf = (condition: SQL) =>
   sql<number>`COUNT(CASE WHEN ${condition} THEN 1 END)`.mapWith(Number);
@@ -57,7 +58,9 @@ export async function ownerStatistics(asOf = new Date()) {
   const requestMonth = monthOf(requests.createdAt);
   const timed = sql`${reportedDecisions.approved} AND ${applications.approvedAt} >= ${applications.submittedAt}`;
 
-  const [[advisory], byType, formalMonths, advisoryMonths] = await Promise.all([
+  const warningCutoff = new Date(asOf.getTime() - reminderMinutes * 60_000);
+  const hourCutoff = new Date(asOf.getTime() - handlingTargetMinutes * 60_000);
+  const [[advisory], byType, formalMonths, advisoryMonths, timing] = await Promise.all([
     db
       .select({
         versions: count(),
@@ -81,6 +84,8 @@ export async function ownerStatistics(asOf = new Date()) {
           sql`${applications.status} IN ('approved','rejected','permanently_rejected','retracted')`
         ),
         pending: sumIf(awaitingDecision),
+        approachingHour: sumIf(sql`${awaitingDecision} AND ${applications.submittedAt} <= ${warningCutoff} AND ${applications.submittedAt} > ${hourCutoff}`),
+        pastHour: sumIf(sql`${awaitingDecision} AND ${applications.submittedAt} <= ${hourCutoff}`),
         revisions: sumIf(
           sql`${applications.status} IN ('resubmission_required','draft','declaration_pending','stage1_pending','stage1_failed','stage2_pending','stage2_failed')`
         ),
@@ -125,6 +130,7 @@ export async function ownerStatistics(asOf = new Date()) {
       .from(requests)
       .where(and(gte(requests.createdAt, since), lt(requests.createdAt, asOf)))
       .groupBy(sql`riyadh_month`),
+    getDecisionTiming(asOf),
   ]);
   const total = (key: Exclude<keyof (typeof byType)[number], "type">) =>
     byType.reduce((sum, row) => sum + row[key], 0);
@@ -133,6 +139,11 @@ export async function ownerStatistics(asOf = new Date()) {
   const timedCount = total("timed");
   return {
     advisory,
+    timing: {
+      ...timing,
+      approachingHour: total("approachingHour"),
+      pastHour: total("pastHour"),
+    },
     formal: {
       applications: total("total"),
       approved,

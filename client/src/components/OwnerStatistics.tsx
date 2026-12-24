@@ -72,7 +72,7 @@ export function OwnerStatistics() {
         <PrivilegedMembers />
       </>
     );
-  const { advisory, formal, months } = query.data;
+  const { advisory, formal, months, timing } = query.data;
   const peak = Math.max(
     1,
     ...months.flatMap(row => [row.requests, row.applications])
@@ -172,6 +172,28 @@ export function OwnerStatistics() {
           />
         </CardContent>
       </Card>
+      {timing && (
+        <Card data-testid="decision-timing">
+          <CardHeader>
+            <CardTitle>{l("Decision times and open cases", "مدة اتخاذ القرار والطلبات المفتوحة")}</CardTitle>
+            <CardDescription>
+              {l(
+                "Times run from the latest submission to a signed approval or rejection in the last 30 days. Open counts show current waits and exclude held and archived cases.",
+                "تُحسب المدة من آخر تقديم حتى قرار قبول أو رفض موقّع خلال آخر ٣٠ يومًا. أعداد الانتظار الحالية تستثني الطلبات المعلّقة والمؤرشفة."
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Totals values={[
+              [l("Signed decisions", "قرارات موقّعة"), number.format(timing.total)],
+              [l("Under 60 minutes", "أقل من ٦٠ دقيقة"), timing.total ? percent.format(timing.underHour / timing.total) : "—"],
+              [l("Within 24 hours", "خلال ٢٤ ساعة"), timing.total ? percent.format(timing.within24h / timing.total) : "—"],
+              [l("Waiting 45–59 min", "بانتظار القرار منذ ٤٥–٥٩ دقيقة"), number.format(timing.approachingHour)],
+              [l("Waiting 60+ min", "بانتظار القرار منذ ساعة أو أكثر"), number.format(timing.pastHour)],
+            ]} />
+          </CardContent>
+        </Card>
+      )}
       <PrivilegedMembers />
       {advisory.versions > 0 && (
         <Card className="border-primary/20">

@@ -57,16 +57,22 @@ describe("private committee timing", () => {
     expect(later).toContain("1 hr since submission");
     expect(renderQueue(141)).toContain("2 hrs 21 mins since submission");
     expect(mocks.queue).toHaveBeenCalledWith(
-      expect.anything(), expect.objectContaining({ refetchInterval: 12_000 })
+      { after: null }, expect.objectContaining({ refetchInterval: 12_000 })
     );
   });
 
-  it("shows full-board elapsed time without a deadline warning", () => {
-    const html = renderQueue(70, { category: "full_board" });
-    expect(html).toContain("1 hr 10 mins since submission");
-    expect(html).toContain("Allow more time when needed");
-    expect(html).not.toContain("First hour elapsed");
-  });
+  it.each(["full_board", "expedited", "exempt", null])(
+    "shows the private handling target regardless of category (%s)",
+    category => {
+      const html = renderQueue(45, { category });
+      expect(html).toContain("Oldest submissions first");
+      expect(html).toContain("handling each case in under 60 minutes");
+      expect(html).toContain("Allow more time for review");
+      expect(html).toContain("Approaching one hour");
+      expect(renderQueue(59.99, { category })).not.toContain("First hour elapsed");
+      expect(renderQueue(60, { category })).toContain("First hour elapsed");
+    }
+  );
 
   it("displays the target and elapsed time for a senior member in Arabic", () => {
     const html = renderQueue(80, { category: "exempt" }, { senior: true }, "ar");

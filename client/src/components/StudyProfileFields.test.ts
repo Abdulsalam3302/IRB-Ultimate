@@ -57,6 +57,21 @@ describe("Study details and sites", () => {
     expect(render(emptyStudyProfile(), false, "x".repeat(201))).not.toContain("Use PI institution");
   });
 
+  it.each([false, true])("keeps site location, role and access visible in collapsed cards (Arabic %s)", ar => {
+    const profile = emptyStudyProfile();
+    profile.scope = "international";
+    profile.sites.push({
+      ...emptyStudySite(), name: "Synthetic Medical Center", role: "data",
+      region: "Makkah", city: "Jeddah", reference: "Private custodian",
+    });
+    const html = render(profile, ar);
+    expect(html).toContain("Jeddah");
+    expect(html).toContain(ar ? "مكة المكرمة" : "Makkah");
+    expect(html).toContain(ar ? "مصدر بيانات فقط" : "Data source only");
+    expect(html).toContain(ar ? "قيد طلب الإذن" : "Permission pending");
+    expect(html).not.toContain("Private custodian");
+  });
+
   it("renders one expanded editor even for 30 sites and stops additions at the limit", () => {
     const html = render({ ...emptyStudyProfile(), sites: Array.from({ length: 30 }, emptyStudySite) });
     expect(html.match(/aria-expanded="true"/g)).toHaveLength(1);

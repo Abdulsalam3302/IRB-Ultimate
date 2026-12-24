@@ -12,7 +12,7 @@ vi.mock("./literature", () => ({ searchLiterature: vi.fn(async () => ({ items: [
 import { STAGE1_REVIEW_FIELDS } from "./aiReview";
 import { STAGE2_FIELDS } from "./services/irb.validation";
 import { evaluateStageSnapshot, stageReviewFingerprint, stageReviewInput, STAGE_REVIEW_VERSION } from "./services/applicationStageReview";
-import { applicantScreeningView, getSubmissionScreeningStatus, parseScreeningSnapshot, runSubmissionScreeningBatch, screeningOutcome } from "./services/submissionScreening";
+import { applicantScreeningView, getSubmissionScreeningStatus, parseScreeningSnapshot, runSubmissionScreeningBatch, screeningOutcome, startSubmissionScreeningWorker, wakeSubmissionScreeningWorker } from "./services/submissionScreening";
 import { assessSubmissionPass, readSubmissionSwarm, screeningBlock } from "./services/submissionSwarm";
 import { startOwnerSwarmAudit } from "./services/ownerSwarmAudit";
 import { swarmDomains } from "../shared/submissionSwarm";
@@ -211,6 +211,36 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     release(response(1)); await first;
     expect(mocks.model).toHaveBeenCalledTimes(4); expect((await jobRow(f.job)).attempts).toBe(1);
   });
+  it("recovers an exhausted lease and runs only two distinct cases without repeating assessments", async () => {
+    const stale = await fixture(), a = await fixture(), b = await fixture(), waiting = await fixture();
+    const past = new Date(Date.now() - 86_400_000);
+    await db.update(applicationScreeningJobs).set({ nextAttemptAt: past })
+      .where(inArray(applicationScreeningJobs.id, [stale.job, a.job, b.job, waiting.job]));
+    await db.update(applicationScreeningJobs).set({ status: "running", leaseToken: randomUUID(), attempts: 3, leaseUntil: past })
+      .where(eq(applicationScreeningJobs.id, stale.job));
+    const gate = Promise.withResolvers<void>();
+    mocks.model.mockImplementation(async input => {
+      await gate.promise;
+      return modelResponse(input.response_format.json_schema.name);
+    });
+    const stop = startSubmissionScreeningWorker();
+    try {
+      await vi.waitFor(() => expect(mocks.model).toHaveBeenCalledTimes(2), { timeout: 3000 });
+      wakeSubmissionScreeningWorker();
+      expect(await jobRow(stale.job)).toMatchObject({ status: "escalated", lastErrorCode: "screening_retry_exhausted" });
+      for (const current of [a, b]) expect(await jobRow(current.job)).toMatchObject({ status: "running", attempts: 1 });
+      expect(await jobRow(waiting.job)).toMatchObject({ status: "pending", attempts: 0 });
+    } finally {
+      const shutdown = stop();
+      gate.resolve();
+      await shutdown;
+    }
+    for (const current of [a, b]) expect(await jobRow(current.job)).toMatchObject({ status: "completed", attempts: 1, leaseToken: null });
+    expect(await jobRow(waiting.job)).toMatchObject({ status: "pending", attempts: 0 });
+    expect(mocks.model).toHaveBeenCalledTimes(8);
+    expect(mocks.reserve).toHaveBeenCalledTimes(8);
+    await db.delete(applicationScreeningJobs).where(eq(applicationScreeningJobs.id, waiting.job));
+  }, 10_000);
   it("recovers an expired lease after an interrupted process", async () => {
     const f = await fixture();
     await db.update(applicationScreeningJobs).set({ status: "running", leaseToken: randomUUID(), attempts: 1, leaseUntil: new Date(Date.now() - 2000), nextAttemptAt: new Date(Date.now() - 2000) }).where(eq(applicationScreeningJobs.id, f.job));

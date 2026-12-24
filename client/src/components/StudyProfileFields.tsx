@@ -105,6 +105,11 @@ function SiteFields({ site, update, previous, ar, piInstitution, scope, remove }
   const institution = piInstitution.trim();
   const canCopy = previous && (previous.city || previous.region) &&
     !site.city && !site.region && (!site.country || site.country === previous.country || saudi);
+  // Offer a shortcut for repeated hospital or registry types. Access,
+  // references and custom source names always belong to just one site.
+  const reusableSource = site.role !== "conduct" && !site.source && previous &&
+    previous.role !== "conduct" && Object.hasOwn(studyOptions.source, previous.source)
+      ? previous.source : null;
   const invalidReference = !studyProfileSchema.shape.sites.element.shape.reference.safeParse(site.reference).success;
   return (
     <div className="space-y-4 px-3 pb-4 sm:px-4">
@@ -126,6 +131,12 @@ function SiteFields({ site, update, previous, ar, piInstitution, scope, remove }
             customLimit={240} onChange={source => update({ source })} />
         )}
       </div>
+      {reusableSource && (
+        <Button type="button" variant="outline" size="sm" className="h-auto max-w-full whitespace-normal"
+          onClick={() => update({ source: reusableSource })}>
+          {ar ? "استخدام النوع السابق" : "Use previous type"} · {studyLabel("source", reusableSource, ar)}
+        </Button>
+      )}
       <div className="space-y-2">
         <div className="grid min-w-0 gap-3 sm:grid-cols-3">
           <div className="min-w-0 space-y-2">
@@ -236,6 +247,10 @@ export function StudyProfileFields({ value, onChange, ar, piInstitution }: Props
           <div className="space-y-2">
             {sites.map((site, index) => {
               const expanded = index === active;
+              const location = [site.city, site.region && (isSaudiSite(site.country)
+                ? studyLabel("region", site.region, ar) : site.region),
+                value.scope === "international" && (ar && isSaudiSite(site.country) ? "السعودية" : site.country)
+              ].filter(Boolean).join(ar ? "، " : ", ");
               const title = ar ? `الموقع ${index + 1}` : `Site ${index + 1}`;
               return (
                 <div key={index} className="min-w-0 rounded-lg border bg-background">
@@ -243,7 +258,18 @@ export function StudyProfileFields({ value, onChange, ar, piInstitution }: Props
                     aria-controls={`${id}-body-${index}`} onClick={() => setActive(expanded ? -1 : index)}
                     className="flex w-full min-w-0 items-center gap-2 rounded-lg p-3 text-start text-sm font-medium sm:p-4">
                     <span className="shrink-0">{title}</span>
-                    <bdi className="min-w-0 flex-1 truncate text-muted-foreground">{site.name}</bdi>
+                    <span className="min-w-0 flex-1">
+                      <bdi className="block truncate">{site.name}</bdi>
+                      {!expanded && (
+                        <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+                          {location && <bdi className="min-w-0 truncate">{location}</bdi>}
+                          <span>{studyLabel("role", site.role, ar)}</span>
+                          <span className={site.access === "pending" ? "text-amber-800 dark:text-amber-300" : undefined}>
+                            {studyLabel("access", site.access, ar)}
+                          </span>
+                        </span>
+                      )}
+                    </span>
                     <ChevronDown className={expanded ? "size-4 shrink-0 rotate-180" : "size-4 shrink-0"} aria-hidden="true" />
                   </button>
                   <div role="group" id={`${id}-body-${index}`} aria-labelledby={`${id}-site-${index}`} hidden={!expanded}>

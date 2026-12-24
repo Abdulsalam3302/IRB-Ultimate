@@ -70,6 +70,7 @@ export async function operationsQueue(owner = false) {
         id: applications.id,
         status: applications.status,
         submittedAt: applications.submittedAt,
+        waitingMinutes: sql<number>`GREATEST(0, TIMESTAMPDIFF(MINUTE, ${applications.submittedAt}, NOW()))`.mapWith(Number),
         waitingHours:
           sql<number>`TIMESTAMPDIFF(HOUR, ${applications.submittedAt}, NOW())`.mapWith(
             Number

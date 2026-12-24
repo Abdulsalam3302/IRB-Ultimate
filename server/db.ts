@@ -1,3 +1,4 @@
+import { handlingTargetMinutes } from "../shared/decisionTiming";
 import { availableWork, assertActionable, notifyPool, notifyAdministrators } from "./services/workControl";
 import { workClaims } from "../drizzle/workSchema";
 import { committeeVote, type CommitteeVote } from "../shared/committeeVote";
@@ -926,6 +927,26 @@ export const reportedDecisions = {
 export const awaitingDecision = sql`(${availableWork()} AND ${applications.status} IN ('submitted','under_review','pending_admin')
   AND ${applications.submittedAt} IS NOT NULL
   AND (${applications.humanDecisionAt} IS NULL OR ${applications.humanDecisionAt} < ${applications.submittedAt}))`;
+
+// Share the signed-decision denominator with owner reporting. A previous
+// round, a future date or an unverified legacy status cannot improve the rate.
+export async function getDecisionTiming(asOf = new Date()) {
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Decision times are temporarily unavailable." });
+  const elapsed = sql`TIMESTAMPDIFF(SECOND, ${applications.submittedAt}, ${applications.humanDecisionAt})`;
+  const [row] = await db.select({
+    total: count(),
+    underHour: sql<number>`COUNT(CASE WHEN ${elapsed} < ${handlingTargetMinutes * 60} THEN 1 END)`.mapWith(Number),
+    within24h: sql<number>`COUNT(CASE WHEN ${elapsed} <= 86400 THEN 1 END)`.mapWith(Number),
+    avgHours: sql<number | null>`AVG(${elapsed}) / 3600`.mapWith(Number),
+  }).from(applications).where(and(
+    or(reportedDecisions.approved, reportedDecisions.rejected),
+    gte(applications.humanDecisionAt, new Date(asOf.getTime() - 30 * 86400_000)),
+    lt(applications.humanDecisionAt, asOf),
+    gte(applications.humanDecisionAt, applications.submittedAt),
+  ));
+  return row;
+}
 
 export async function getApplicationStats() {
   const database = await getDb();
@@ -1967,11 +1988,7 @@ export async function getObservabilityMetrics() {
     total: count(),
     overdue: sql<number>`COALESCE(SUM(CASE WHEN ${applications.submittedAt} <= DATE_SUB(NOW(), INTERVAL 24 HOUR) THEN 1 ELSE 0 END), 0)`,
   }).from(applications).where(awaitingDecision);
-  const [decided30] = await dbi.select({
-    total: count(),
-    within24h: sql<number>`COALESCE(SUM(CASE WHEN TIMESTAMPDIFF(MINUTE, ${applications.submittedAt}, ${applications.humanDecisionAt}) <= 1440 THEN 1 ELSE 0 END), 0)`,
-    avgHours: sql<number | null>`AVG(TIMESTAMPDIFF(MINUTE, ${applications.submittedAt}, ${applications.humanDecisionAt})) / 60`,
-  }).from(applications).where(and(sql`${applications.humanDecisionAt} >= DATE_SUB(NOW(), INTERVAL 30 DAY)`, sql`${applications.submittedAt} IS NOT NULL`, sql`${applications.humanDecisionAt} >= ${applications.submittedAt}`));
+  const decided30 = await getDecisionTiming();
   const screeningRows = await dbi.select({ status: applicationScreeningJobs.status, cnt: count() }).from(applicationScreeningJobs)
     .where(sql`${applicationScreeningJobs.createdAt} >= DATE_SUB(NOW(), INTERVAL 30 DAY)`).groupBy(applicationScreeningJobs.status);
   const outboxRows = await dbi.select({ status: emailOutbox.status, cnt: count() }).from(emailOutbox)

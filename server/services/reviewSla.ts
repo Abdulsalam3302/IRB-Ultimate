@@ -1,3 +1,4 @@
+import { runFirstHourReminders } from "./firstHour";
 import { availableWork } from "./workControl";
 import { and, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { applications, auditLog, committeeMembers, notifications, reviewAssignments, users } from "../../drizzle/schema";
@@ -232,5 +233,10 @@ export function startReviewSlaWorker(): () => Promise<void> {
     run: async () => { await runReviewSlaSweep(); return false; },
     onError: error => console.warn("[review-sla] Sweep unavailable; will retry", safeLogError(error)),
   });
-  return () => poller.stop();
+  const reminders = startAdaptivePoller({
+    minMs: 30_000, maxMs: 2 * 60_000, initialDelayMs: 30_000,
+    run: async () => (await runFirstHourReminders()) > 0,
+    onError: error => console.warn("[review-sla] First hour reminders unavailable", safeLogError(error)),
+  });
+  return async () => { await Promise.all([poller.stop(), reminders.stop()]); };
 }

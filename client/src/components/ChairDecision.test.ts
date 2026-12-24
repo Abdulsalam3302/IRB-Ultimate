@@ -2,6 +2,8 @@ import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Router } from "wouter";
+import { emptyStudyProfile } from "@shared/studyProfile";
+import { swarmDomains } from "@shared/submissionSwarm";
 import ReviewDashboard from "../pages/ReviewDashboard";
 import { ChairDecision, ChairDecisionDialog } from "./ChairDecision";
 import { CommitteeWork } from "./CommitteeWork";
@@ -43,6 +45,26 @@ const senior = { ...role, level: "senior", chairWorkspace: false };
 const app = {
   id: 19, submissionCount: 2, submittedAt: new Date(), status: "under_review",
   researchTitle: "Private synthetic study", decisionRoute: "standard",
+};
+const screened = {
+  ...app, decisionRoute: "attention", researchType: "retrospective",
+  studyProfileJson: JSON.stringify(emptyStudyProfile()),
+  applicantEmail: "private@example.invalid", piEmail: "contact@example.invalid",
+  retrospectiveDataSource: "Synthetic records", informedConsentProcess: "Waiver requested",
+  riskAssessment: "Synthetic <risk>", confidentialityMeasures: "Restricted access",
+  screening: {
+    status: "escalated",
+    attention: [{ id: "no_placeholders", titleEn: "Check missing text", titleAr: "تحقق من النص الناقص" }],
+    stage1: { score: 75, feedback: "Private stage feedback" },
+    stage2: { status: "unavailable", feedback: "Internal error text" },
+    swarm: {
+      integrity: Object.fromEntries(swarmDomains.map(domain => [domain, {
+        signal: domain === "privacy" ? "red_flag" : "clear",
+        finding: "Check <private> access", action: "Verify site permission",
+      }])),
+      standards: "unavailable",
+    },
+  },
 };
 const item = { id: 19, round: 2 };
 const entries = ["open", "mine", "taken", "held", "archived"].map((claim, i) => ({ id: i + 1, round: 2, claim }));
@@ -125,6 +147,43 @@ describe("direct decisions from the shared queue", () => {
     expect(html).toContain("تسجيل القرار");
     expect(mocks.panel.mock.calls[0][0]).toMatchObject({ app, preferDirect: true, onResolved: expect.any(Function) });
     expect(mocks.application).toHaveBeenCalledWith({ id: 19 }, expect.objectContaining({ gcTime: 0, refetchOnMount: "always" }));
+  });
+  it.each(["en", "ar"])("shows submitted evidence and owner-only recorded findings inline in %s", lang => {
+    mocks.lang.mockReturnValue({ lang });
+    mocks.application.mockReturnValue({ data: screened, isFetchedAfterMount: true });
+    const html = renderDialog();
+    for (const text of ["Synthetic records", "Waiver requested", "Synthetic &lt;risk&gt;", "Restricted access",
+      "Private stage feedback", "Check &lt;private&gt; access", "Verify site permission",
+      ...(lang === "ar"
+        ? ["ملخص البروتوكول", "أذونات معلقة 1", "تحقق من النص الناقص", "مخاطر محتملة 1", "الفحص غير مكتمل", "غير مذكور"]
+        : ["Protocol brief", "Permissions pending 1", "Check missing text", "Red flags 1", "Screening incomplete", "Not provided"]),
+    ]) expect(html).toContain(text);
+    expect(html).not.toMatch(/<risk>|<private>|@example.invalid|Internal error text|<details open|<input|<textarea/);
+    expect(mocks.application).toHaveBeenCalledTimes(1);
+  });
+  it("withholds model findings on a local-only screening", () => {
+    mocks.application.mockReturnValue({ isFetchedAfterMount: true,
+      data: { ...screened, screening: { ...screened.screening, localChecksOnly: true } },
+    });
+    const html = renderDialog();
+    expect(html).toContain("Local checks only");
+    expect(html).toContain("Check missing text");
+    expect(html).not.toMatch(/Private stage|Red flags|Verify site permission/);
+  });
+  it.each([senior, { ...role, chairWorkspace: false }])("never renders owner findings for a non-owner $level", data => {
+    mocks.profile.mockReturnValue({ isFetchedAfterMount: true, data });
+    mocks.application.mockReturnValue({ data: screened, isFetchedAfterMount: true });
+    const html = renderDialog();
+    expect(html).toContain("Synthetic records");
+    expect(html).not.toMatch(/Owner-only|Private stage|Red flags|Check missing text|Verify site permission|@example.invalid/);
+  });
+  it.each([
+    { screening: { ...screened.screening, audience: "applicant" } },
+    { screening: { ...screened.screening, status: "pending" } },
+    { decisionRoute: "blocked" }, { decisionRoute: "pending" },
+  ])("withholds findings for progress-only or unverified records (case %#)", changes => {
+    mocks.application.mockReturnValue({ data: { ...screened, ...changes }, isFetchedAfterMount: true });
+    expect(renderDialog()).not.toMatch(/Owner-only|Private stage|Red flags|Check missing text|Verify site permission/);
   });
   it.each([
     { isFetchedAfterMount: false }, { isError: true }, { data: { ...app, status: "approved" } },

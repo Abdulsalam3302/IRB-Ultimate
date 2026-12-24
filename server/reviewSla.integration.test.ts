@@ -1,3 +1,5 @@
+import { runFirstHourReminders } from "./services/firstHour";
+import { workClaims } from "../drizzle/workSchema";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,6 +42,8 @@ describe.skipIf(!isolated)("24-hour review service standard with isolated SQL", 
   beforeEach(() => { vi.resetAllMocks(); mocks.mail.mockResolvedValue({ id: null, status: "disabled" }); });
   afterAll(async () => {
     if (appIds.length) {
+      await db.delete(workClaims).where(inArray(workClaims.applicationId, appIds));
+      await db.delete(auditLog).where(inArray(auditLog.applicationId, appIds));
       await db.delete(notifications).where(inArray(notifications.applicationId, appIds));
       await db.delete(reviewAssignments).where(inArray(reviewAssignments.applicationId, appIds));
       await db.delete(applications).where(inArray(applications.id, appIds));
@@ -48,6 +52,54 @@ describe.skipIf(!isolated)("24-hour review service standard with isolated SQL", 
     if (memberIds.length) await db.delete(committeeMembers).where(inArray(committeeMembers.id, memberIds));
     if (userIds.length) await db.delete(users).where(inArray(users.id, userIds));
     await database.closeDatabase();
+  });
+
+  it("alerts independent editors just once per round without disclosing protocol or sending email", async () => {
+    const applicant = await user("admin");
+    const admin = await user("admin");
+    const senior = await reviewer();
+    const regular = await reviewer();
+    const inactive = await reviewer();
+    await db.update(committeeMembers).set({isSenior:true}).where(eq(committeeMembers.id,senior.id));
+    await db.update(committeeMembers).set({isSenior:true,isActive:false}).where(eq(committeeMembers.id,inactive.id));
+    const app = await application(applicant, 0, "full_board");
+    const now = new Date("2025-09-01T00:00:00Z");
+    const age = (seconds: number) => new Date(now.getTime() - seconds * 1000);
+    const sweep = () => runFirstHourReminders(now, [app]);
+    await db.update(applications).set({submittedAt: age(2699)}).where(eq(applications.id, app));
+    expect(await sweep()).toBe(0);
+    await db.update(applications).set({submittedAt: age(2700)}).where(eq(applications.id, app));
+    await Promise.all([sweep(),sweep(),sweep()]);
+    for (const id of [applicant,regular.userId,inactive.userId])
+      expect(await noticesFor(app,id)).toHaveLength(0);
+    for (const id of [admin,senior.userId]) {
+      const notices = await noticesFor(app,id);
+      expect(notices).toHaveLength(1);
+      expect(notices[0].message).not.toContain("Synthetic SLA study");
+    }
+    await db.update(applications).set({submissionCount:2,submittedAt:age(3599)}).where(eq(applications.id, app));
+    await db.insert(workClaims).values({applicationId:app, state:"claimed",userId:admin,round:2,token:randomUUID(),expiresAt:new Date(Date.now()+HOUR)});
+    expect(await sweep()).toBe(1);
+    expect(await noticesFor(app,admin)).toHaveLength(2);
+    expect(await noticesFor(app,senior.userId)).toHaveLength(1);
+    expect(mocks.mail).not.toHaveBeenCalled();
+  });
+
+  it("skips holds, archives, decisions and applications past the reminder window", async () => {
+    const applicant = await user();
+    const admin = await user("admin");
+    const app = await application(applicant, .8);
+    const sweep = () => runFirstHourReminders(new Date(), [app]);
+    await db.insert(workClaims).values({applicationId:app, state:"held",userId:admin,round:1,token:randomUUID()});
+    expect(await sweep()).toBe(0);
+    await db.update(workClaims).set({state:"archived"}).where(eq(workClaims.applicationId,app));
+    expect(await sweep()).toBe(0);
+    await db.delete(workClaims).where(eq(workClaims.applicationId,app));
+    await db.update(applications).set({humanDecisionAt:new Date()}).where(eq(applications.id,app));
+    expect(await sweep()).toBe(0);
+    await db.update(applications).set({humanDecisionAt:null,submittedAt:new Date(Date.now()-HOUR)}).where(eq(applications.id,app));
+    expect(await sweep()).toBe(0);
+    expect(await noticesFor(app,admin)).toHaveLength(0);
   });
 
   it("reassigns a lapsed review to the least-loaded independent reviewer and escalates once to admins", async () => {

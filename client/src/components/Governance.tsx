@@ -712,16 +712,17 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
     onSuccess: result => {
       void refresh(app.id);
       onResolved?.();
-      const documentLink = profile.data?.level === "admin" ? {
+      const admin = profile.data?.level === "admin";
+      const documentLink = admin || (profile.data?.level === "senior" && result.irbNumber) ? {
         duration: 15000,
         description: <div className="grid gap-1 break-all">
           {result.irbNumber && <a href={`/verify?n=${encodeURIComponent(result.irbNumber)}`} className="underline" target="_blank" rel="noopener noreferrer">
             {ar ? "تحقق من الرقم" : "Verify number"} <bdi dir="ltr">{result.irbNumber}</bdi>
           </a>}
-          <a className="underline" target="_blank" rel="noopener noreferrer"
+          {admin && <a className="underline" target="_blank" rel="noopener noreferrer"
             href={`/api/export/certificate/${app.id}`}>
             {ar ? "فتح مستخرج القرار" : "Open decision extract"} <bdi>#{app.id}</bdi>
-          </a>
+          </a>}
         </div>,
       } : undefined;
       if (result.certificatePending) toast.warning(ar ? "حُفظ القرار. تعذّر حفظ نسخة المستند. لا تكرر القرار." : "Decision recorded. The document copy could not be saved. Do not sign again.", documentLink);

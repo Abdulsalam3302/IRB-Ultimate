@@ -1,6 +1,6 @@
 import { availableWork, eligibleSeat, humanAccount } from "./workControl";
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, gt, inArray, lt, lte, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lt, lte, ne, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { applicationScreeningJobs, type ApplicationScreeningJob } from "../../drizzle/screeningSchema";
 import { applications, applicationVersions, auditLog, committeeMembers, reviewAssignments, notifications, users, type Application } from "../../drizzle/schema";
@@ -9,7 +9,7 @@ import { enqueueAdministrativeEmail, queueApplicationEmail } from "../emailServi
 import { getColorFromScore, normalizeReviewJson, stageReviewPreflight, STAGE1_REVIEW_FIELDS, type AiReviewResult } from "../aiReview";
 import { evaluateStageSnapshot, stageReviewFingerprint, stageReviewInput, STAGE_REVIEW_VERSION } from "./applicationStageReview";
 import { STAGE1_FIELDS, STAGE2_FIELDS } from "./irb.validation";
-import { startAdaptivePoller, type AdaptivePoller } from "../_core/adaptivePoller";
+import { startScreeningQueue, type ScreeningClaim } from "./screeningQueue";
 import { notifyScreeningEscalation } from "./reviewSla";
 import { ATTENTION_CHECKS, assessSubmissionQuality, isAttentionCheck, type AttentionCheck } from "../../shared/submissionQuality";
 import { swarmPasses, type SubmissionSwarm } from "../../shared/submissionSwarm";
@@ -56,16 +56,23 @@ function unavailable(reason: string): AiReviewResult {
     unavailableReason: "provider_unavailable", retryable: false, feedback: reason, recommendations: [], fieldScores: [] };
 }
 
-async function claimJob(applicationId?: number): Promise<ApplicationScreeningJob | null> {
+async function claimJob(applicationId?: number, busyApplicationIds: number[] = []): Promise<ScreeningClaim> {
+  if (draftOnly()) return null;
   const db = await getDb(); if (!db) throw new Error("screening_storage_unavailable");
   return db.transaction(async tx => {
     const [job] = await tx.select().from(applicationScreeningJobs)
-      .where(and(inArray(applicationScreeningJobs.status, ["pending", "running"]), lte(applicationScreeningJobs.nextAttemptAt, new Date()), applicationId === undefined ? undefined : eq(applicationScreeningJobs.applicationId, applicationId)))
+      .where(and(
+        inArray(applicationScreeningJobs.status, ["pending", "running"]),
+        lte(applicationScreeningJobs.nextAttemptAt, new Date()),
+        applicationId === undefined ? undefined : eq(applicationScreeningJobs.applicationId, applicationId),
+        busyApplicationIds.length ? notInArray(applicationScreeningJobs.applicationId, busyApplicationIds) : undefined,
+      ))
       .orderBy(applicationScreeningJobs.nextAttemptAt, applicationScreeningJobs.id).limit(1).for("update");
     if (!job) return null;
     if (job.attempts >= MAX_ATTEMPTS) {
-      await tx.update(applicationScreeningJobs).set(recoverInterruptedJob(job).changes).where(eq(applicationScreeningJobs.id, job.id));
-      return null;
+      const { changes, outcome } = recoverInterruptedJob(job);
+      await tx.update(applicationScreeningJobs).set(changes).where(eq(applicationScreeningJobs.id, job.id));
+      return { recovered: outcome };
     }
     const leaseToken = randomUUID(); const leaseUntil = new Date(Date.now() + LEASE_MS);
     await tx.update(applicationScreeningJobs).set({ status: "running", attempts: job.attempts + 1, leaseToken, leaseUntil, nextAttemptAt: leaseUntil })
@@ -178,8 +185,12 @@ async function queueSubmissionNotices(job: ApplicationScreeningJob) {
 }
 
 export async function runSubmissionScreeningBatch(options: { applicationId?: number } = {}): Promise<{ processed: number; outcome?: string }> {
-  if (draftOnly()) return { processed: 0 };
   const job = await claimJob(options.applicationId); if (!job) return { processed: 0 };
+  if ("recovered" in job) return { processed: 1, outcome: job.recovered };
+  return processClaimedJob(job);
+}
+
+async function processClaimedJob(job: ApplicationScreeningJob) {
   let progress: Record<string, unknown> = {};
   try {
     if (!await activeContext(job)) {
@@ -429,7 +440,7 @@ export async function formalScreeningQueue(ownerId: number, before?: number) {
   };
 }
 
-let screeningPoller: AdaptivePoller | null = null;
+let screeningPoller: ReturnType<typeof startScreeningQueue> | null = null;
 
 /** Start work on a fresh submission now instead of waiting for the idle poll. */
 export function wakeSubmissionScreeningWorker(): void { screeningPoller?.wake(); }
@@ -441,13 +452,12 @@ export function applicantScreeningView(status: Awaited<ReturnType<typeof getSubm
   return { status: active ? status.status : "completed" as const, audience: "applicant" as const };
 }
 
-/** Single bounded job per tick; process crashes are recovered by the durable lease.
- * Polls every 5s while jobs exist and backs off to 60s when idle or when storage is unavailable. */
 export function startSubmissionScreeningWorker(): () => Promise<void> {
-  const poller = startAdaptivePoller({ minMs: 5000, maxMs: 60_000,
-    run: async () => (await runSubmissionScreeningBatch()).processed > 0,
-    onError: () => console.warn("[submission-screening] Processing unavailable; durable jobs retained"),
-  });
+  if (screeningPoller) return async () => {};
+  const poller = startScreeningQueue(busy => claimJob(undefined, busy), processClaimedJob);
   screeningPoller = poller;
-  return async () => { if (screeningPoller === poller) screeningPoller = null; await poller.stop(); };
+  return async () => {
+    await poller.stop();
+    if (screeningPoller === poller) screeningPoller = null;
+  };
 }

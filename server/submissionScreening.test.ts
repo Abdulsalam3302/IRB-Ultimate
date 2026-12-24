@@ -122,7 +122,8 @@ describe("interrupted notification recovery", () => {
       select: () => { throw new Error("Synthetic storage interruption"); },
       update,
     });
-    await runSubmissionScreeningBatch({ applicationId: job.applicationId });
+    const result = await runSubmissionScreeningBatch({ applicationId: job.applicationId });
+    expect(result.processed).toBe(1);
     return { job, receipt, decoded: decodeSubmissionScreening(job) };
   }
 

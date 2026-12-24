@@ -593,8 +593,17 @@ try {
       await sites.getByRole("button", {name: isAr ? "إضافة تفاصيل الدراسة" : "Add study details"}).click();
       await sites.getByLabel(isAr ? "نطاق الدراسة" : "Study scope", {exact:true}).selectOption("international");
       const siteName = sites.getByLabel(isAr ? "اسم الجهة أو مجموعة البيانات" : "Organization or dataset name", {exact:true});
+      const source = sites.getByLabel(isAr ? "نوع مصدر البيانات" : "Data source type", {exact:true});
+      const access = sites.getByLabel(isAr ? "حالة الإذن" : "Access permission", {exact:true});
       await siteName.fill("Example Hospital");
+      await source.selectOption("Hospital records");
+      await access.selectOption("authorized");
       await sites.getByRole("button", {name: isAr ? "إضافة موقع أو مصدر" : "Add site or source"}).click();
+      const reuse = sites.getByRole("button", {name: isAr ? /استخدام النوع السابق/ : /Use previous type/});
+      await reuse.click();
+      check(lang + " reuses only the source type and leaves permission pending",
+        await source.inputValue() === "Hospital records" && await access.inputValue() === "pending" &&
+        await siteName.inputValue() === "" && (await reuse.count()) === 0);
       await siteName.fill("Analysis Centre");
       const country = sites.getByLabel(isAr ? "الدولة" : "Country", {exact:true});
       await country.fill("Oman");
@@ -615,7 +624,11 @@ try {
         JSON.parse(state.app.supplementaryFilesJson).map(row => row.name).join() === "a.txt,b.txt");
       check(lang + " saves both study sites without overwriting the first",
         state.app.studyProfile?.sites?.[0]?.name === "Example Hospital" &&
-        state.app.studyProfile.sites[1].country === "Oman");
+        state.app.studyProfile.sites[0].access === "authorized" &&
+        state.app.studyProfile.sites[1].country === "Oman" &&
+        state.app.studyProfile.sites[1].source === "Hospital records" &&
+        state.app.studyProfile.sites[1].access === "pending" &&
+        state.app.studyProfile.sites[1].reference === "");
       await f.finish("multiple attachments");
     }
     {

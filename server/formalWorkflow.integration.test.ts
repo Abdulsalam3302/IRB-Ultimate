@@ -588,6 +588,9 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         certificatePending: false,
       });
       const irbNumber = result.irbNumber!;
+      const register = () => caller(owner).certificateRegister.list.query({ number: irbNumber });
+      const { copySaved, ...original } = (await register()).entries[0];
+      expect(copySaved).toBe(true);
       expect(await database.getApplicationById(id)).toMatchObject({
         status: "approved",
         humanDecisionByUserId: signer.id,
@@ -641,6 +644,24 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         hasRetractionCertificate: true,
       });
       expect(JSON.stringify(current)).not.toContain(withdrawal.reason);
+      const { saveDecisionCopy, recoverDecisionCopies } = await import("./services/decisionArchive");
+      const entry = (await register()).entries[0];
+      expect(entry).toMatchObject({ status: "retracted", copySaved: true });
+      await db.update(schema.applications).set({ retractionCertificateUrl: null }).where(eq(schema.applications.id, id));
+      expect((await register()).entries[0].copySaved).toBe(false);
+      await expect(caller(owner).certificateRegister.retry.mutate(original))
+        .rejects.toMatchObject({ data: { code: "CONFLICT" } });
+      const missing = (await database.getApplicationById(id))!;
+      await expect(saveDecisionCopy({ ...missing, status: "approved", retractedAt: null, retractedByUserId: null }))
+        .rejects.toThrow("Decision changed");
+      expect(await recoverDecisionCopies(id - 1, new Date(missing.retractedAt!.getTime() + 61_000)))
+        .toMatchObject({ saved: 1 });
+      expect((await register()).entries[0].copySaved).toBe(true);
+      const repaired = (await database.getApplicationById(id))!;
+      expect(repaired.certificateUrl).toBe(result.certificateUrl);
+      expect(repaired.retractionCertificateUrl).toBeTruthy();
+      expect(await database.attachDecisionCertificate(missing, "should-not-replace")).toBe(false);
+      expect(await saveDecisionCopy(missing)).toBe(repaired.retractionCertificateUrl);
       await expect(
         publicApi.certificateDownload.mutate({ irbNumber, kind: "certificate" })
       ).rejects.toMatchObject({ data: { code: "NOT_FOUND" } });
@@ -726,7 +747,10 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       const second = (
         await caller(reviewer).review.myPendingReviews.query()
       ).find(row => row.applicationId === flagged)!;
-      const reject = proposal(flagged, "rejected");
+      const reject = {
+        ...proposal(flagged, "rejected"),
+        signatoryAuthorizationReference: "Private authority synthetic updated delegation",
+      };
       const chair = caller(signer);
       await expect(
         chair.admin.finalDecision.mutate(reject)
@@ -763,6 +787,11 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       const noticeLog = (await database.getAuditLogByApplication(flagged)).find(
         row => row.action === "admin_rejected"
       );
+      expect(await chair.admin.signingDefaults.query()).toEqual({
+        issuingInstitution: reject.issuingInstitution,
+        ncbeRegistrationReference: reject.ncbeRegistrationReference,
+        signatoryAuthorizationReference: reject.signatoryAuthorizationReference,
+      });
       expect(JSON.parse(noticeLog!.details!)).toMatchObject({
         screeningVersion: 1,
         screeningRoute: "attention",
@@ -1143,6 +1172,10 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         decisionBasis: "expedited_review" as const,
         minutesReference: "ED-" + id + "-R1",
       };
+      const staffSeat = (await database.getCommitteeMemberByUserId(signer.id))!;
+      expect((await editor.governance.profile.query()).appointmentKey)
+        .toBe([signer.id, staffSeat.id, staffSeat.appointedAt!.getTime()].join("-"));
+      expect((await caller(reviewer).governance.profile.query()).appointmentKey).toBeNull();
       await expect(editor.admin.finalDecision.mutate(direct)).rejects.toMatchObject(precondition);
       const approved = { ...direct, expeditedEligibilityVerified: true as const };
       await expect(editor.admin.finalDecision.mutate({ ...approved, decision: "rejected" }))
@@ -1332,8 +1365,24 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         chair.certificateRegister.list.query({ number: number.toLowerCase() });
       const result = await lookup();
       expect(result.entries).toMatchObject([
-        { id, number, status: "approved" },
+        { id, number, status: "approved", copySaved: true },
       ]);
+      const { copySaved, ...retry } = result.entries[0];
+      expect(copySaved).toBe(true);
+      const beforeRetry = (await database.getApplicationById(id))!;
+      await db.update(schema.applications).set({ certificateUrl: null }).where(eq(schema.applications.id, id));
+      expect((await lookup()).entries[0].copySaved).toBe(false);
+      for (const user of [signer, admin, reviewer, applicant])
+        await expect(caller(user).certificateRegister.retry.mutate(retry)).rejects.toMatchObject(forbidden);
+      await expect(chair.certificateRegister.retry.mutate({ ...retry, number: "IRB-STale-111" }))
+        .rejects.toMatchObject(conflict);
+      expect((await database.getApplicationById(id))?.certificateUrl).toBeNull();
+      const saved = await Promise.all([1, 2].map(() => chair.certificateRegister.retry.mutate(retry)));
+      expect(saved).toEqual([{ saved: true }, { saved: true }]);
+      const afterRetry = (await database.getApplicationById(id))!;
+      expect(afterRetry).toEqual({ ...beforeRetry, updatedAt: afterRetry.updatedAt, certificateUrl: expect.any(String) });
+      expect((await lookup()).entries[0]).toEqual(result.entries[0]);
+      expect((await database.getAuditLogByApplication(id)).filter(e => e.action === "admin_approved")).toHaveLength(1);
       expect(JSON.stringify(result)).not.toMatch(
         /private authority|private minutes/i
       );

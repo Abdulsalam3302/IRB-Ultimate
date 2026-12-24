@@ -337,23 +337,46 @@ export async function getSubmissionScreeningStatus(applicationId: number) {
   return decodeSubmissionScreening(job);
 }
 
-/** A mail failure alone cannot establish that the screening is complete.
- * Revalidate both stage receipts against the exact snapshot and require
- * both full panels, the deterministic checks and the derived outcome. */
-function validatedMailReceipt(saved: Record<string, unknown>, snapshot: ScreeningSnapshot,
-  stage1: AiReviewResult | undefined, stage2: AiReviewResult | undefined, swarm: SubmissionSwarm) {
-  if (saved.screeningReason !== "completed" || saved.inAppNotificationsQueued !== true ||
-      !z.object({ status: z.literal("retry_pending") }).strict().safeParse(saved.notifications).success ||
+/** A mail failure alone cannot establish that screening finished. A recorded
+ * provider interruption or privacy stop can only expedite *human attention*.
+ * Missing or damaged results never count as explicit unavailability. */
+function validatedReceipt(saved: Record<string, unknown>, snapshot: ScreeningSnapshot,
+  stage1: AiReviewResult | undefined, stage2: AiReviewResult | undefined, swarm: SubmissionSwarm,
+  retryingMail: boolean) {
+  if (!stage1 || !stage2 ||
       typeof saved.completedAt !== "string" || !Number.isFinite(Date.parse(saved.completedAt)) || Date.parse(saved.completedAt) > Date.now() ||
-      stage1?.status !== "completed" || stage2?.status !== "completed" ||
-      swarmPasses.some(pass => swarm[pass] === "unavailable") || screeningBlock(snapshot)) return false;
+      !saved.swarm || typeof saved.swarm !== "object") return false;
+
+  const rawSwarm = saved.swarm as Record<string, unknown>;
+  // readSubmissionSwarm also maps malformed or absent panels to "unavailable".
+  for (const pass of swarmPasses)
+    if (swarm[pass] === "unavailable" && rawSwarm[pass] !== "unavailable") return false;
+  const stageStopped = stage1.status === "unavailable" || stage2.status === "unavailable";
+  if (stageStopped || swarmPasses.some(pass => swarm[pass] === "unavailable")) {
+    if (saved.outcome !== "human_review_required" || swarm.standards !== "unavailable" ||
+        (stageStopped && swarm.integrity !== "unavailable")) return false;
+    if (saved.screeningReason !== "assessment_unavailable" &&
+        (!z.enum(["provider_unavailable", "protocol_too_large", "identifier_check", "intake_closed"]).safeParse(saved.screeningReason).success ||
+          stage1.status !== "unavailable" || stage2.status !== "unavailable" || swarm.integrity !== "unavailable")) return false;
+  } else if (saved.screeningReason !== "completed" || (retryingMail && screeningBlock(snapshot))) return false;
+
   for (const stage of [1, 2] as const) {
     const review = stage === 1 ? stage1 : stage2;
     const raw = saved[stage === 1 ? "stage1" : "stage2"] as Record<string, unknown>;
     const data = stageReviewInput(stage, snapshot);
-    if (!review.reviewedAt || Date.parse(review.reviewedAt) > Date.parse(saved.completedAt) ||
+    if (raw.status !== review.status || raw.passed !== review.passed || !Array.isArray(raw.issues) ||
         raw.reviewVersion !== STAGE_REVIEW_VERSION || raw.inputFingerprint !== stageReviewFingerprint(stage, data) ||
-        raw.passed !== review.passed || !Array.isArray(raw.issues) || raw.issues.length || stageReviewPreflight(stage, data)) return false;
+        (review.status !== "completed" && raw.score !== null)) return false;
+    if (review.status === "unavailable") {
+      if (raw.issues.length || typeof raw.retryable !== "boolean" ||
+          !z.enum(["timeout", "provider_unavailable", "invalid_response", "input_too_large"]).safeParse(raw.unavailableReason).success) return false;
+      continue;
+    }
+    const preflight = stageReviewPreflight(stage, data);
+    if (review.status === "needs_information") {
+      if (preflight?.status !== "needs_information" || JSON.stringify(review.issues) !== JSON.stringify(preflight.issues)) return false;
+    } else if (!review.reviewedAt || Date.parse(review.reviewedAt) > Date.parse(saved.completedAt) ||
+        raw.issues.length || preflight) return false;
   }
   const flags = attentionFlags(snapshot);
   return Array.isArray(saved.attention) && JSON.stringify(saved.attention) === JSON.stringify(flags) &&
@@ -394,15 +417,23 @@ export function decodeSubmissionScreening(job: ApplicationScreeningJob) {
   const finished = saved.outcome === "ready_for_human_decision" || saved.outcome === "human_review_required";
   const attention = Array.isArray(saved.attention) ? [...new Set(saved.attention.filter(isAttentionCheck))] : [];
   const swarm = readSubmissionSwarm(saved.swarm);
-  const outcome = finished ? stage1 && stage2 && saved.outcome === "ready_for_human_decision"
+  const assessed = finished ? stage1 && stage2 && saved.outcome === "ready_for_human_decision"
     ? screeningOutcome(stage1, stage2, swarm, attention) : "human_review_required" : undefined;
 
   let snapshot: ScreeningSnapshot | undefined;
   try { snapshot = parseScreeningSnapshot(job); } catch { /* malformed snapshot */ }
   const active = job.status === "pending" || job.status === "running";
-  const mailOnly = active && job.lastErrorCode === "notification_enqueue_unavailable" && snapshot?.allowAiScreening === true &&
+  const retryingMail = active && job.lastErrorCode === "notification_enqueue_unavailable" &&
+    saved.inAppNotificationsQueued === true &&
+    z.object({ status: z.literal("retry_pending") }).strict().safeParse(saved.notifications).success;
+  // A completed job cannot turn stale evidence into an expedited candidate.
+  // Preserve the human path for legacy results without a bound receipt.
+  const verified = (retryingMail || job.status === "completed") && snapshot?.allowAiScreening === true &&
     saved.screeningFingerprint === screeningFingerprint(job) &&
-    validatedMailReceipt(saved, snapshot, stage1, stage2, swarm);
+    validatedReceipt(saved, snapshot, stage1, stage2, swarm, retryingMail);
+  const mailOnly = retryingMail && verified;
+  const outcome = !active && !verified && assessed === "ready_for_human_decision"
+    ? "human_review_required" as const : assessed;
   const route = !snapshot?.allowAiScreening || job.lastErrorCode === "submission_superseded" ? "blocked" as const
     : active && !mailOnly ? "pending" as const
     : !outcome ? "blocked" as const

@@ -38,6 +38,7 @@ import { assertStaffMfa } from "./staffAuth";
 import { attachRemoteScanner } from "../services/remoteScanner";
 import { startStorageDeletionWorker } from "../services/storageDeletion";
 import { startReviewSlaWorker } from "../services/reviewSla";
+import { startDecisionArchiveWorker } from "../services/decisionArchive";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -104,7 +105,7 @@ async function startServer() {
     stops.push(startEmailOutboxWorker(), startStorageDeletionWorker());
     if (advisoryEnabled()) stops.push(startAdvisoryWorker());
     if (!draftOnly()) {
-      stops.push(startSubmissionScreeningWorker(), startReviewSlaWorker());
+      stops.push(startSubmissionScreeningWorker(), startReviewSlaWorker(), startDecisionArchiveWorker());
       startCertificateBackupScheduler();
     }
     void ensureDefaultCommittee()

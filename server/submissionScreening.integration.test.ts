@@ -164,7 +164,10 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
   });
   it("escalates missing evidence without claiming all populated protocol fields are empty", async () => {
     const f = await fixture({ patch: { sampleSize: "50", methodology: "Existing applicant text [MISSING: recruitment procedure]" } });
+    mocks.acknowledgement.mockRejectedValueOnce(new Error("Synthetic mail failure"));
     expect((await runSubmissionScreeningBatch({ applicationId: f.app })).outcome).toBe("human_review_required");
+    expect(await getSubmissionScreeningStatus(f.app)).toMatchObject({ route: "attention", status: "escalated" });
+    await due(f.job); await runSubmissionScreeningBatch({ applicationId: f.app });
     expect(mocks.model).toHaveBeenCalledTimes(3);
     expect(await getSubmissionScreeningStatus(f.app)).toMatchObject({ status: "escalated", stage2: { status: "needs_information", score: null, issues: [{ field: "methodology", reason: "unresolved_placeholder" }] } });
   });
@@ -176,6 +179,18 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     expect(await getSubmissionScreeningStatus(f.app)).toMatchObject({ stage1: { status: "unavailable", score: null }, stage2: { status: "unavailable", score: null } });
     expect((await db.select().from(applications).where(eq(applications.id, f.app)))[0]).toMatchObject({ status: "under_review", humanDecisionAt: null, stage1AiScore: null, stage2AiScore: null });
   });
+  it("hands off a privacy stop without sending the protocol or waiting for email", async () => {
+    const f = await fixture({ patch: { methodology: "Synthetic record MRN: 123456" } });
+    mocks.acknowledgement.mockRejectedValueOnce(new Error("Synthetic mail failure"));
+    await runSubmissionScreeningBatch({ applicationId: f.app });
+    expect(await jobRow(f.job)).toMatchObject({ status: "pending", lastErrorCode: "notification_enqueue_unavailable" });
+    expect(await getSubmissionScreeningStatus(f.app)).toMatchObject({ route: "attention", status: "escalated", outcome: "human_review_required" });
+    await due(f.job);
+    await runSubmissionScreeningBatch({ applicationId: f.app });
+    expect(await jobRow(f.job)).toMatchObject({ status: "escalated", attempts: 2, lastErrorCode: null });
+    expect(mocks.reserve).not.toHaveBeenCalled();
+    expect(mocks.model).not.toHaveBeenCalled();
+  });
   it("stops at the first provider timeout even if email delivery needs retry", async () => {
     const f = await fixture();
     mocks.model.mockRejectedValue(new Error("Synthetic model timed out"));
@@ -183,6 +198,7 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     for (let i = 0; i < 2; i++) {
       await due(f.job);
       expect((await runSubmissionScreeningBatch({ applicationId: f.app })).outcome).toBe("human_review_required");
+      expect(await getSubmissionScreeningStatus(f.app)).toMatchObject({ route: "attention", status: "escalated" });
     }
     expect(mocks.model).toHaveBeenCalledTimes(1);
     expect(mocks.reserve).toHaveBeenCalledTimes(1);

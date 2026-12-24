@@ -26,8 +26,8 @@ import { TRPCError } from "@trpc/server";
 import * as db from "./db";
 import { runStage1AiReview, runStage2AiReview, aiAutoCompleteFields, aiResolveField, aiFixAllComments, calculateSampleSize, aiEnhanceStage1Fields } from "./aiReview";
 import { startOwnerSwarmAudit } from "./services/ownerSwarmAudit";
-import { generateAndStoreCertificatePdf, hasDecisionProvenance } from "./certificateV2";
-import { generateRetractionCertificatePdf } from "./retractionCertificate";
+import { hasDecisionProvenance } from "./certificateV2";
+import { saveDecisionCopy } from "./services/decisionArchive";
 import { notifyOwner } from "./_core/notification";
 import { runApplicationStageReview } from "./services/applicationStageReview";
 import { mailAdminRouter } from "./email/adminRouter";
@@ -1302,10 +1302,7 @@ const reviewRouter = router({
 async function storeDecisionCertificate(app: Awaited<ReturnType<typeof db.finalizeApplicationDecision>>) {
   let certificateUrl: string | null = null;
   try {
-    const applicant = await db.getUserById(app.applicantId);
-    const generated = await generateAndStoreCertificatePdf({ app, applicantName: applicant?.name ?? null, applicantEmail: applicant?.email ?? null });
-    const attached = await db.attachDecisionCertificate(app, generated);
-    if (attached) certificateUrl = generated;
+    certificateUrl = await saveDecisionCopy(app);
   } catch (error) {
     console.error("[Certificate] Decision recorded; PDF generation requires retry", safeLogError(error));
   }
@@ -1366,12 +1363,10 @@ const adminRouter = router({
     }))
     .mutation(async ({ ctx, input }) => {
       const app = await db.retractApprovedStudy({...input,actorUserId:ctx.user.id});
-      const applicant = await db.getUserById(app.applicantId);
       let retractionUrl = "";
       try {
         const retracted = await db.getApplicationById(app.id);
-        retractionUrl = await generateRetractionCertificatePdf(retracted!, applicant?.name || "", input.reason);
-        await db.transitionApplicationStatus(app.id, ["retracted"], { retractionCertificateUrl: retractionUrl });
+        if (retracted?.status === "retracted") retractionUrl = await saveDecisionCopy(retracted);
       } catch (e) {
         console.error("Retraction certificate generation failed:", safeLogError(e));
       }

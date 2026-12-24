@@ -6,6 +6,7 @@ import { Link } from "wouter";
 import { toast } from "sonner";
 import { reviewCategoryLabel } from "@shared/applicationLabels";
 import { handlingTargetMinutes, reminderMinutes } from "@shared/decisionTiming";
+import { verificationNumber } from "@shared/verification";
 import type { IrbCategory } from "@shared/types";
 import { trpc } from "@/lib/trpc";
 import { useT } from "@/contexts/LanguageContext";
@@ -82,6 +83,24 @@ export function useCommitteeRefresh() {
       utils.aiSwarm.formalQueue.invalidate(),
       utils.notification.invalidate(),
     ]);
+}
+
+/** Link to current standing by public number, without exposing private file locations. */
+export function VerificationLink({ number, ar }: { number?: string | null; ar: boolean }) {
+  const value = verificationNumber(number ?? "");
+  if (!value) return null;
+  return (
+    <a
+      data-verification-link
+      href={`/verify?n=${encodeURIComponent(value)}`}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-2 text-sm font-medium text-primary underline underline-offset-4"
+    >
+      {ar ? "تحقّق من الرقم" : "Verify number"}
+      <bdi dir="ltr" className="min-w-0 break-all font-mono">{value}</bdi>
+    </a>
+  );
 }
 
 export function SeniorActionNotice() {
@@ -318,6 +337,7 @@ function CaseRow({ entry, asOfMs, editor, senior, detail, approved, onAssigned, 
           {entry.title}
         </h3>
       )}
+      {editor && approved && <VerificationLink number={entry.irbNumber} ar={ar} />}
       {active && (
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
           <span>

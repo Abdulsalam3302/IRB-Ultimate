@@ -7,11 +7,30 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   auth: vi.fn(),
   language: vi.fn(),
+  retry: vi.fn(),
+  invalidate: vi.fn(),
+  mutate: vi.fn(),
+  retryButton: vi.fn(),
+  saved: vi.fn(),
+  failed: vi.fn(),
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({ useAuth: mocks.auth }));
 vi.mock("@/contexts/LanguageContext", () => ({ useT: mocks.language }));
+vi.mock("sonner", () => ({ toast: { success: mocks.saved, error: mocks.failed } }));
+vi.mock("@/components/ui/button", async importOriginal => {
+  const { Button } = await importOriginal<typeof import("@/components/ui/button")>();
+  return {
+    Button(props: React.ComponentProps<typeof Button>) {
+      if (props["aria-describedby"]?.startsWith("archive-copy-")) mocks.retryButton(props);
+      return createElement(Button, props);
+    },
+  };
+});
 vi.mock("@/lib/trpc", () => ({
-  trpc: { certificateRegister: { list: { useQuery: mocks.list } } },
+  trpc: {
+    useUtils: () => ({ certificateRegister: { list: { invalidate: mocks.invalidate } } }),
+    certificateRegister: { list: { useQuery: mocks.list }, retry: { useMutation: mocks.retry } },
+  },
 }));
 
 const render = () => renderToStaticMarkup(createElement(CertificateRegister));
@@ -34,6 +53,7 @@ beforeEach(() => {
   vi.stubGlobal("React", React);
   mocks.auth.mockReturnValue({ user: { role: "admin", isOwner: true } });
   mocks.language.mockReturnValue({ lang: "en" });
+  mocks.retry.mockReturnValue({ isPending: false, mutate: mocks.mutate });
   mocks.list.mockReturnValue({
     data: { entries: [issued, withdrawn], next: null },
   });
@@ -52,6 +72,46 @@ describe("certificate register", () => {
     mocks.auth.mockReturnValue({ user });
     expect(render()).toBe("");
     expect(mocks.list).not.toHaveBeenCalled();
+    expect(mocks.retry).not.toHaveBeenCalled();
+  });
+  it.each([issued, withdrawn])("retries only the pending $status archive copy, preserving the exact recorded decision", entry => {
+    mocks.list.mockReturnValue({ data: { entries: [{ ...entry, copySaved: false }] } });
+    const html = render();
+    expect(html).toContain("Archive copy pending");
+    expect(html).toContain(`aria-label="Retry saving copy ${entry.number}"`);
+    expect(html).toContain(`aria-describedby="archive-copy-${entry.id}"`);
+    expect(mocks.mutate).not.toHaveBeenCalled();
+    mocks.retryButton.mock.calls[0][0].onClick();
+    expect(mocks.mutate.mock.calls).toEqual([[entry]]);
+    const options = mocks.retry.mock.calls[0][0];
+    expect(options.retry).toBe(false);
+    options.onSuccess({ saved: true });
+    options.onSettled();
+    expect(mocks.saved).toHaveBeenCalledWith("Archive copy saved.");
+    expect(mocks.invalidate).toHaveBeenCalledTimes(1);
+  });
+  it("never offers a retry for an existing or unknown archive copy", () => {
+    mocks.list.mockReturnValue({
+      data: { entries: [issued, { ...withdrawn, copySaved: true }] },
+    });
+    expect(render()).not.toContain("Retry saving copy");
+    expect(mocks.retryButton).not.toHaveBeenCalled();
+  });
+  it("announces the active Arabic retry, blocks duplicate actions, and refreshes on failure", () => {
+    mocks.language.mockReturnValue({ lang: "ar" });
+    mocks.list.mockReturnValue({
+      data: { entries: [issued, withdrawn].map(entry => ({ ...entry, copySaved: false })) },
+    });
+    mocks.retry.mockReturnValue({ isPending: true, variables: withdrawn });
+    const html = render();
+    expect(html).toContain(`aria-label="جارٍ حفظ النسخة… ${withdrawn.number}"`);
+    expect(html).toContain(`aria-label="إعادة محاولة حفظ النسخة ${issued.number}"`);
+    expect(mocks.retryButton.mock.calls.map(([props]) => props.disabled)).toEqual([true, true]);
+    const options = mocks.retry.mock.calls[0][0];
+    options.onError(new Error("private details"));
+    options.onSettled();
+    expect(mocks.failed).toHaveBeenCalledWith(expect.stringContaining("تعذّر تأكيد حفظ النسخة"));
+    expect(mocks.invalidate).toHaveBeenCalledTimes(1);
   });
   it("uses only IRB numbers in verification links and authenticated routes for private extracts", () => {
     const html = render();

@@ -170,6 +170,8 @@ async function fixture(lang, level, scenario, options = {}) {
   const profile = {
     level,
     appointed,
+    appointmentKey: appointed ? "fixture-" + id : null,
+    chairWorkspace: owner,
     issuanceEnabled: options.issuanceEnabled !== false,
     memberNumber: owner ? 1 : id - 499,
     phone: null,
@@ -245,6 +247,7 @@ async function fixture(lang, level, scenario, options = {}) {
           category: app(requestNumber).irbCategory,
           submittedAt: timestamp,
           claim: approved ? "open" : claim,
+          irbNumber: approved ? "SYNTHETIC-IRB-42" : null,
           claimToken: claim === "taken" || claim === "mine" ? "synthetic-claim" : null,
           canReview: !editor && !assigned,
           assigned,
@@ -366,6 +369,9 @@ async function fixture(lang, level, scenario, options = {}) {
       case "application.getById":
         return app(input.id);
       case "admin.signingDefaults":
+        if (!options.direct) return {
+          issuingInstitution: "", ncbeRegistrationReference: "", signatoryAuthorizationReference: "",
+        };
         return {
           issuingInstitution: "Example University",
           ncbeRegistrationReference: "Example registration",
@@ -464,6 +470,10 @@ async function fixture(lang, level, scenario, options = {}) {
         calls.push({ name, input });
         return { result: { data: { json: respond(name, input) } } };
       });
+    if (options.lostResponse && post && url.pathname.includes("admin.finalDecision")) {
+      // The mock committed the decision before the gateway dropped the receipt.
+      return route.fulfill({ status: 504, body: "Synthetic response lost" });
+    }
     await route.fulfill({ json: batch ? responses : responses[0] });
   });
   const page = await context.newPage();
@@ -712,7 +722,7 @@ async function queue(f) {
 }
 
 
-async function directApproval(f) {
+async function directApproval(f, lostResponse = false) {
   const { page, visit, inputs, expect, ar, admin } = f;
   await visit("/reviews");
   await page.locator('[data-work="decide"]').click();
@@ -726,16 +736,44 @@ async function directApproval(f) {
   const approve = form.locator('button[type="submit"]');
   await approve.click();
   expect("never signs an unconfirmed decision", !inputs("admin.finalDecision").length);
+  await field("verified").check();
+  await field("signatoryAuthorizationReference").fill("Updated appointment");
+  expect("editing authority requires a fresh sign-off", !await field("verified").isChecked());
   if (admin) {
     expect("minutes and concern resolution begin empty",
       !await field("reference").inputValue() && !await field("resolution").inputValue());
     await field("reference").fill("TEST-BOARD");
     await field("resolution").fill("Synthetic safeguards confirmed by the full committee.");
+    await field("verified").check();
+    await form.getByText(ar ? "الرفض أو القرار المفصّل" : "Reject or record details").click();
+    expect("review path filled from the submitted case", await field("category").inputValue() === "full_board");
+    await field("decision").selectOption("approved");
+    expect("approval edit survives switching forms without carrying attestations",
+      await field("reference").inputValue() === "TEST-BOARD" &&
+      (await field("resolution").inputValue()).includes("Synthetic safeguards") &&
+      await field("signatoryAuthorizationReference").inputValue() === "Updated appointment" &&
+      !await field("verified").isChecked() && !await field("packet").isChecked());
+    await field("reference").fill("TEST-BOARD-UPDATED");
+    await field("decision").selectOption("rejected");
+    expect("rejection starts without any approval edits or private rationale",
+      !await field("reference").inputValue() && !await field("resolution").inputValue() &&
+      !await field("reason").inputValue() &&
+      await field("signatoryAuthorizationReference").inputValue() === "Example appointment");
+    await field("reference").fill("REJECTION-ONLY");
+    await field("resolution").fill("Synthetic private rejection resolution.");
+    await form.getByText(ar ? "العودة للموافقة المباشرة" : "Back to direct approval").click();
+    expect("only this approval's draft is restored",
+      !await field("verified").isChecked() && await field("reference").inputValue() === "TEST-BOARD-UPDATED" &&
+      (await field("resolution").inputValue()).includes("Synthetic safeguards"));
   } else {
     expect("no minutes requested on expedited path", !await field("reference").count());
     await field("verified").check();
     await form.getByText(ar ? "استخدام محضر اللجنة الموقّع" : "Use signed committee minutes").click();
     expect("changing the decision basis clears consent", !await field("verified").isChecked());
+    await field("reference").fill("DRAFT-MINUTES");
+    await form.getByText(ar ? "العودة للتقييم المعجّل" : "Use expedited review").click();
+    await form.getByText(ar ? "استخدام محضر اللجنة الموقّع" : "Use signed committee minutes").click();
+    expect("draft minutes survive returning to the signed route", await field("reference").inputValue() === "DRAFT-MINUTES");
     await form.getByText(ar ? "العودة للتقييم المعجّل" : "Use expedited review").click();
   }
   await field("verified").check();
@@ -743,9 +781,15 @@ async function directApproval(f) {
   await form.waitFor({ state: "detached" });
   const receipt = page.locator('[data-sonner-toast]').filter({ has: page.locator('a[href="/verify?n=SYNTHETIC-IRB-42"]') });
   await receipt.waitFor();
+  if (lostResponse) {
+    expect("after a lost receipt, the saved decision is checked without signing twice",
+      (await receipt.innerText()).includes(ar ? "الموافقة مسجّلة" : "Approval already recorded") &&
+      inputs("admin.finalDecision").length === 1 && inputs("application.getById").length >= 2);
+  }
   expect("number verification receipt keeps the decision document private",
     await receipt.locator('a[href^="/api/export/certificate/"]').count() === Number(admin));
   const [record] = inputs("admin.finalDecision");
+  assert.equal(record.signatoryAuthorizationReference, "Updated appointment");
   assert.equal(record.applicationId, requestNumber);
   assert.equal(record.round, round);
   assert.equal(record.decision, "approved");
@@ -753,7 +797,7 @@ async function directApproval(f) {
   assert.equal(record.committeeVote, undefined);
   assert.equal(record.signedMinutesVerified, admin || undefined);
   assert.equal(record.expeditedEligibilityVerified, !admin || undefined);
-  assert.equal(record.minutesReference, admin ? "TEST-BOARD" : "ED-" + requestNumber + "-R" + round);
+  assert.equal(record.minutesReference, admin ? "TEST-BOARD-UPDATED" : "ED-" + requestNumber + "-R" + round);
   await f.finish(["admin.finalDecision"]);
 }
 
@@ -821,10 +865,14 @@ async function delegatedDecision(f) {
   expect("resolved case removed from active work", !(await page.locator("[data-work-case]").count()));
   await page.locator('[data-scope="approved"]').click();
   await page.locator('a[href="/application/42#committee-retract"]').waitFor();
+  const verify = 'a[data-verification-link][href="/verify?n=SYNTHETIC-IRB-42"]';
+  expect("approved queue links the registered number to verification", await page.locator('[data-work-case="42"]').locator(verify).isVisible());
   expect("the admin-only approval extract link respects the signed-in role",
     (await page.locator('a[href="/api/export/certificate/42"][rel="noopener noreferrer"]').count()) === (ar ? 0 : 1));
   await page.locator('a[href="/application/42#committee-retract"]').click();
   const retract = page.locator("#committee-retract form");
+  await retract.waitFor();
+  expect("approved application links the registered number to verification", await page.locator(verify).isVisible());
   const reason = "Synthetic withdrawal record.";
   const minutesReference = "Synthetic minutes 42";
   await retract.locator('[name=reason]').fill(reason);
@@ -966,7 +1014,7 @@ async function senior(f) {
   expect(
     "institution, registration and signing authority are required",
     !inputs("admin.finalDecision").length &&
-      (await form.locator("fieldset input:invalid").count()) === 3
+      (await form.locator("input[name=issuingInstitution]:invalid, input[name=ncbeRegistrationReference]:invalid, input[name=signatoryAuthorizationReference]:invalid").count()) === 3
   );
   for (const [field, value] of Object.entries(authority)) {
     await form.locator('[name="' + field + '"]').fill(value);
@@ -1139,6 +1187,7 @@ try {
   for (const lang of ["en", "ar"]) {
     const scenario = { appeal: null, decision: null, recommendation: null };
     await directApproval(await fixture(lang, "senior", {}, { expedited: true, direct: true }));
+    await directApproval(await fixture(lang, "senior", {}, { expedited: true, direct: true, lostResponse: true }), true);
     await directApproval(await fixture(lang, "admin", {}, { direct: true }));
     await delegatedDecision(await fixture(lang, lang === "en" ? "admin" : "senior", {}, { expedited: true }));
     await applicant(await fixture(lang, "user", scenario));

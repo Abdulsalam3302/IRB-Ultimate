@@ -48,6 +48,21 @@ function fixture() {
 }
 
 describe("submission screening during notification retries", () => {
+  it("only carries a completed all-clear into direct review for the exact assessed protocol", () => {
+    const { job, receipt, read, protocol } = fixture();
+    job.status = "completed";
+    job.lastErrorCode = null;
+    receipt.notifications.status = "queued";
+    expect(read()).toMatchObject({ route: "standard", status: "completed" });
+    const original = job.snapshotJson;
+    job.snapshotJson = JSON.stringify({ ...protocol, clinicalTrialDetails: "New details." });
+    expect(read()).toMatchObject({ route: "attention", outcome: "human_review_required" });
+    job.snapshotJson = original;
+    receipt.stage2.inputFingerprint = "old";
+    expect(read()).toMatchObject({ route: "attention", status: "escalated" });
+    receipt.screeningFingerprint = "";
+    expect(read().route).toBe("attention");
+  });
   it.each(["pending", "running"] as const)("keeps a validated screening visible while email is %s", status => {
     const { job, read } = fixture();
     job.status = status;
@@ -61,6 +76,43 @@ describe("submission screening during notification retries", () => {
     expect(read().route).toBe("pending"); // contradictory all-clear
     receipt.outcome = "human_review_required";
     expect(read()).toMatchObject({ route: "attention", status: "escalated" });
+  });
+
+  it.each(["pending", "running"] as const)("routes a documented provider outage to people immediately while mail is %s", status => {
+    const { job, receipt, read } = fixture();
+    job.status = status;
+    receipt.outcome = "human_review_required";
+    receipt.screeningReason = "assessment_unavailable";
+    Object.assign(receipt.swarm, { standards: "unavailable" });
+    expect(read()).toMatchObject({ route: "attention", status: "escalated", outcome: "human_review_required" });
+
+    receipt.outcome = "ready_for_human_decision";
+    expect(read().route).toBe("pending");
+    receipt.outcome = "human_review_required";
+    Reflect.deleteProperty(receipt.swarm, "standards");
+    expect(read().route).toBe("pending");
+    Object.assign(receipt.swarm, { standards: { malformed: true } });
+    expect(read().route).toBe("pending");
+  });
+
+  it("requires both stage receipts, consent and the exact version for a privacy stop", () => {
+    const { job, protocol, receipt, read } = fixture();
+    receipt.outcome = "human_review_required";
+    receipt.screeningReason = "identifier_check";
+    Object.assign(receipt.swarm, { integrity: "unavailable", standards: "unavailable" });
+    for (const key of ["stage1", "stage2"] as const) {
+      const { inputFingerprint, reviewVersion } = receipt[key];
+      Object.assign(receipt, { [key]: {
+        inputFingerprint, reviewVersion, status: "unavailable", score: null, passed: false,
+        issues: [], unavailableReason: "provider_unavailable", retryable: false,
+      } });
+      expect(read().route).toBe(key === "stage1" ? "pending" : "attention");
+    }
+    expect(read()).toMatchObject({ status: "escalated", outcome: "human_review_required" });
+    receipt.stage2.inputFingerprint = "stale";
+    expect(read().route).toBe("pending");
+    job.snapshotJson = JSON.stringify({ ...protocol, allowAiScreening: false });
+    expect(read().route).toBe("blocked");
   });
 
   it.each([

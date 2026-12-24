@@ -1,10 +1,13 @@
 import { TRPCError } from "@trpc/server";
-import { and, desc, eq, gt, lt, or } from "drizzle-orm";
+import { and, desc, eq, gt, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { verificationNumber } from "@shared/verification";
 import { applications } from "../../drizzle/schema";
 import { ownerProcedure, router } from "../_core/trpc";
-import { getDb, reportedDecisions } from "../db";
+import { getDb, getApplicationById, reportedDecisions } from "../db";
+import { hasDecisionProvenance } from "../certificateV2";
+import { saveDecisionCopy } from "./decisionArchive";
+import { safeLogError } from "../_core/safeLog";
 
 const pageSize = 20;
 const filter = z
@@ -26,6 +29,44 @@ const filter = z
   .strict();
 
 export const certificateRegisterRouter = router({
+  retry: ownerProcedure
+    .input(
+      z
+        .object({
+          id: z.number().int().positive(),
+          number: filter.shape.number.unwrap(),
+          status: z.enum(["approved", "retracted"]),
+          approvedAt: z.date(),
+          retractedAt: z.date().nullable(),
+        })
+        .strict()
+    )
+    .mutation(async ({ input }) => {
+      const app = await getApplicationById(input.id);
+      if (
+        !app ||
+        !hasDecisionProvenance(app) ||
+        app.status !== input.status ||
+        app.irbNumber?.toUpperCase() !== input.number ||
+        app.approvedAt?.getTime() !== input.approvedAt.getTime() ||
+        app.retractedAt?.getTime() !== input.retractedAt?.getTime()
+      ) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "Refresh the certificate register.",
+        });
+      }
+      try {
+        await saveDecisionCopy(app);
+        return { saved: true as const };
+      } catch (error) {
+        console.warn("[archive] Owner retry unavailable", safeLogError(error));
+        throw new TRPCError({
+          code: "SERVICE_UNAVAILABLE",
+          message: "Unable to confirm the archive copy.",
+        });
+      }
+    }),
   list: ownerProcedure.input(filter).query(async ({ input }) => {
     const db = await getDb();
     if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
@@ -35,7 +76,16 @@ export const certificateRegisterRouter = router({
     const { id, approvedAt, retractedAt, status, irbNumber } = applications;
     const { number, before } = input;
     const rows = await db
-      .select({ id, approvedAt, retractedAt, status, irbNumber })
+      .select({
+        id,
+        approvedAt,
+        retractedAt,
+        status,
+        irbNumber,
+        copySaved: sql<number>`CASE WHEN ${status} = 'retracted'
+          THEN ${applications.retractionCertificateUrl} IS NOT NULL
+          ELSE ${applications.certificateUrl} IS NOT NULL END`,
+      })
       .from(applications)
       .where(
         and(
@@ -71,6 +121,7 @@ export const certificateRegisterRouter = router({
         status: row.status,
         approvedAt: row.approvedAt,
         retractedAt: row.retractedAt,
+        copySaved: Number(row.copySaved) === 1,
       };
     });
     const last = entries.at(-1);

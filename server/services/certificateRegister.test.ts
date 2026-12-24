@@ -25,6 +25,7 @@ const caller = (user: unknown = { openId: "synthetic-owner", role: "admin" }) =>
 const approvedAt = new Date("2026-06-01T00:00:00Z");
 const row = {
   id: 101,
+  copySaved: 1,
   irbNumber: "IRB-TEST-100",
   status: "approved",
   approvedAt,
@@ -61,6 +62,7 @@ describe("owner certificate register", () => {
       entries: [
         {
           id: 101,
+          copySaved: true,
           number: "IRB-TEST-100",
           status: "approved",
           approvedAt,
@@ -77,6 +79,7 @@ describe("owner certificate register", () => {
     expect(params).toContain("IRB-TEST-100");
     expect(Object.keys(db.select.mock.calls[0][0]).sort()).toEqual([
       "approvedAt",
+      "copySaved",
       "id",
       "irbNumber",
       "retractedAt",

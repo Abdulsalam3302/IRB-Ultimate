@@ -18,6 +18,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { verificationNumber } from "@shared/verification";
 import {
   applications as a,
   applicationVersions,
@@ -187,6 +188,7 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
       title: a.researchTitle,
       category: a.irbCategory,
       submittedAt: a.submittedAt,
+      irbNumber: approved && editor ? a.irbNumber : sql<null>`NULL`,
       claim: w,
       holder: u.name,
     })
@@ -196,7 +198,7 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
     .where(
       and(
         ne(a.applicantId, userId),
-        approved ? reportedDecisions.approved : open,
+        approved ? and(gt(a.id, 0), gt(a.applicantId, 0), reportedDecisions.approved) : open,
         applicationId ? eq(a.id, applicationId) : undefined,
         before ? lt(a.id, before) : undefined,
         after
@@ -249,6 +251,7 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
       id: row.id,
       round: row.round,
       title: editor ? row.title : null,
+      ...(approved && editor ? { irbNumber: verificationNumber(row.irbNumber ?? "") } : {}),
       category: row.category,
       submittedAt: row.submittedAt,
       claim,

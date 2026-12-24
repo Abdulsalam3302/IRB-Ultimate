@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { applications, users } from "../drizzle/schema";
+import { applications, committeeMembers, users } from "../drizzle/schema";
 import type { TrpcContext } from "./_core/context";
 import { getDb } from "./db";
 import { workRouter } from "./services/committeeWork";
@@ -13,6 +13,61 @@ const isolated =
   url.pathname.endsWith("_test");
 
 describe.skipIf(!isolated)("committee queue pagination", () => {
+  it("only returns a verification number to editors on the signed approval list", async () => {
+    const db = (await getDb())!;
+    const uid = randomUUID();
+    const ids = ["admin", "senior", "reviewer", "author"].map(role => `queue-${role}-${uid}`);
+    await db.insert(users).values(
+      ids.map((openId, i) => ({
+        openId, role: i === 0 ? "admin" as const : "user" as const, loginMethod: "test",
+      }))
+    );
+    const people = await db.select().from(users).where(inArray(users.openId, ids));
+    const [admin, senior, reviewer, author] = ids.map(id => people.find(user => user.openId === id)!);
+    const caller = (user: typeof admin) => workRouter.createCaller({ user } as TrpcContext);
+    const now = new Date();
+    try {
+      await db.insert(committeeMembers).values([senior, reviewer].map(({ id }) => ({
+        userId: id, isSenior: id === senior.id, isActive: true,
+        appointedAt: now, qualificationReference: "Synthetic queue appointment",
+      })));
+      const irbNumber = `Synthetic-${uid}`;
+      const [row] = await db.insert(applications).values({
+        applicantId: author.id, status: "under_review", submittedAt: now,
+        submissionCount: 1, researchTitle: "Synthetic verification", irbNumber,
+      });
+      const applicationId = row.insertId;
+      for (const person of [admin, senior, reviewer]) {
+        const open = await caller(person).list({ applicationId });
+        expect(open.entries).toHaveLength(1);
+        expect(open.entries[0]).not.toHaveProperty("irbNumber");
+      }
+      const approved = { applicationId, approved: true };
+      await db.update(applications).set({
+        status: "approved", approvedAt: now, humanDecisionAt: now, humanDecisionByUserId: admin.id,
+      }).where(eq(applications.id, applicationId));
+      for (const person of [admin, senior]) {
+        const closed = await caller(person).list(approved);
+        expect(closed.entries).toHaveLength(1);
+        expect(closed.entries[0].irbNumber).toBe(irbNumber.toUpperCase());
+        expect(closed.entries[0]).not.toHaveProperty("certificateUrl");
+      }
+      await expect(caller(reviewer).list(approved)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      for (const change of [
+        { humanDecisionByUserId: author.id },
+        { humanDecisionByUserId: admin.id, irbNumber: "invalid/number" },
+        { irbNumber, retractedAt: now },
+      ]) {
+        await db.update(applications).set(change).where(eq(applications.id, applicationId));
+        expect((await caller(senior).list(approved)).entries).toHaveLength(0);
+      }
+    } finally {
+      await db.delete(applications).where(eq(applications.applicantId, author.id));
+      await db.delete(committeeMembers).where(inArray(committeeMembers.userId, [senior.id, reviewer.id]));
+      await db.delete(users).where(inArray(users.openId, ids));
+    }
+  });
+
   it("orders by the current submission and survives ties and a closed cursor row", async () => {
     const db = (await getDb())!;
     const uid = randomUUID();

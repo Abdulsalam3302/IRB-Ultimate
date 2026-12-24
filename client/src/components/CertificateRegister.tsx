@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Copy, Download, ExternalLink, FileCheck2, Search } from "lucide-react";
+import { Copy, Download, ExternalLink, FileCheck2, RotateCw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { verificationNumber } from "@shared/verification";
 import { useAuth } from "@/_core/hooks/useAuth";
@@ -32,6 +32,21 @@ function PrivateRegister() {
     { number, before: pages.at(-1) },
     { gcTime: 0, retry: false }
   );
+  const utils = trpc.useUtils();
+  const retry = trpc.certificateRegister.retry.useMutation({
+    retry: false,
+    onSuccess: () => {
+      toast.success(label("Archive copy saved.", "حُفظت النسخة في الأرشيف."));
+    },
+    onError: () => {
+      toast.error(label(
+        "Could not confirm the archive copy. Check the register before retrying.",
+        "تعذّر تأكيد حفظ النسخة في الأرشيف. راجع السجل قبل إعادة المحاولة."
+      ));
+    },
+    // A concurrent withdrawal or a lost response may also change the register.
+    onSettled: () => utils.certificateRegister.list.invalidate(),
+  });
   const next = query.data?.next;
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -165,6 +180,10 @@ function PrivateRegister() {
         <ul aria-busy={query.isFetching} className="divide-y border-y">
           {query.data.entries.map(entry => {
             const revoked = entry.status === "retracted";
+            const saving = retry.isPending && retry.variables?.id === entry.id;
+            const retryLabel = saving
+              ? label("Saving copy…", "جارٍ حفظ النسخة…")
+              : label("Retry saving copy", "إعادة محاولة حفظ النسخة");
             return (
               <li
                 key={entry.id}
@@ -236,6 +255,36 @@ function PrivateRegister() {
                     </a>
                   </Button>
                 </div>
+                {entry.copySaved === false && (
+                  <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/50 p-3 text-sm">
+                    <p id={`archive-copy-${entry.id}`} role="status">
+                      {saving
+                        ? retryLabel
+                        : label(
+                            "Archive copy pending. Saving a copy leaves the decision unchanged.",
+                            "نسخة الأرشيف بانتظار الحفظ. حفظ النسخة لا يغيّر القرار."
+                          )}
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={`${retryLabel} ${entry.number}`}
+                      aria-describedby={`archive-copy-${entry.id}`}
+                      disabled={retry.isPending || query.isFetching}
+                      onClick={() => retry.mutate({
+                        id: entry.id,
+                        number: entry.number,
+                        status: entry.status,
+                        approvedAt: entry.approvedAt,
+                        retractedAt: entry.retractedAt,
+                      })}
+                    >
+                      <RotateCw aria-hidden className={saving ? "motion-safe:animate-spin" : undefined} />
+                      {retryLabel}
+                    </Button>
+                  </div>
+                )}
               </li>
             );
           })}

@@ -101,6 +101,21 @@ export function retrospectiveSourceTypes(value: StudyProfile | null, ar: boolean
   return Array.from(new Set(types)).join(ar ? "، " : ", ");
 }
 
+// A submitter may be a coordinator. Only offer the shortcut if neither
+// existing field belongs to a different investigator.
+export function matchingInvestigator(
+  form: { principalInvestigator: string; piEmail: string },
+  user: { name?: string | null; email?: string | null }
+) {
+  const name = user.name?.trim(), email = user.email?.trim();
+  const enteredName = form.principalInvestigator.trim(), enteredEmail = form.piEmail.trim();
+  if (!name || getRequiredFieldIssue(name) || name.length > 255 || /[\r\n]/.test(name) ||
+      !email || email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      (enteredName && enteredEmail) || (enteredName && enteredName !== name) ||
+      (enteredEmail && enteredEmail.toLowerCase() !== email.toLowerCase())) return null;
+  return { principalInvestigator: enteredName || name, piEmail: enteredEmail || email };
+}
+
 export function ProvisionalReviewPath({ category, isAr }: { category: IrbCategory; isAr: boolean }) {
   return (
     <div className="space-y-2">
@@ -596,6 +611,7 @@ function Stage1Editor({ appId }: { appId: number }) {
       <Button onClick={() => setLocation(`/application/${appId}`)}>{isAr ? "عرض حالة الطلب" : "View application status"}</Button>
     </main></>
   );
+  const investigator = matchingInvestigator(form, user);
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
@@ -685,6 +701,17 @@ function Stage1Editor({ appId }: { appId: number }) {
                   ? "القسم 2 · الباحث الرئيسي"
                   : "Section 2 · Principal investigator"}
               </div>
+              {investigator && (
+                <Button type="button" size="sm" variant="outline"
+                  className="h-auto max-w-full whitespace-normal"
+                  disabled={continuing || saveStage1.isPending}
+                  onClick={() => {
+                    setForm({ ...form, ...investigator });
+                    document.getElementById(form.piInstitution.trim() ? "principalInvestigator" : "piInstitution")?.focus();
+                  }}>
+                  {isAr ? "أنا الباحث الرئيسي · استخدم اسمي وبريدي" : "I’m the PI · Use my name and email"}
+                </Button>
+              )}
               <div className="grid sm:grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label htmlFor="principalInvestigator">

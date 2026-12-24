@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { toast } from "sonner";
 import { ApplicantAppeal, DecisionPanel } from "@/components/Governance";
-import { SeniorActionNotice, CommitteeWork, useCommitteeRefresh } from "@/components/CommitteeWork";
+import { SeniorActionNotice, CommitteeWork, VerificationLink, useCommitteeRefresh } from "@/components/CommitteeWork";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { canEditApplication } from "@shared/applicationWorkflow";
@@ -247,12 +247,12 @@ export default function ApplicationDetail() {
       <Navbar showBack backTo={backTo} backLabel={backLabel} />
       <div className="container py-8 max-w-4xl mx-auto">
         <div className="flex flex-wrap gap-4 items-start justify-between mb-6">
-          <div>
+          <div className="min-w-0 [overflow-wrap:anywhere]">
             <h1 className="text-2xl font-bold">
               {app.researchTitle ||
                 `${isAr ? "طلب" : "Application"} #${app.id}`}
             </h1>
-            <div className="flex items-center gap-3 mt-2">
+            <div className="flex flex-wrap items-center gap-3 mt-2">
               <Badge
                 className={
                   STATUS_COLORS[app.status as ApplicationStatus] ||
@@ -261,11 +261,10 @@ export default function ApplicationDetail() {
               >
                 {applicationStatusLabel(app.status as ApplicationStatus, isAr)}
               </Badge>
-              {app.irbNumber && (
-                <Badge variant="outline" className="font-mono">
-                  {app.irbNumber}
-                </Badge>
-              )}
+              {app.decisionVerified && app.humanDecisionAt &&
+                (app.status === "approved" || app.status === "retracted") && (
+                  <VerificationLink number={app.irbNumber} ar={isAr} />
+                )}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">

@@ -1,27 +1,20 @@
-import { useState } from "react";
-import type { inferRouterInputs } from "@trpc/server";
-import type { AppRouter } from "../../../server/routers";
+import { invalidateSignOff, type Credentials, type Decision, type useApprovalDraft } from "./decisionDraft";
 import { BadgeCheck, LockKeyhole } from "lucide-react";
-import { trpc } from "@/lib/trpc";
 import { useT } from "@/contexts/LanguageContext";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 
-type Decision = inferRouterInputs<AppRouter>["admin"]["finalDecision"];
-type Credentials = Pick<
-  Decision,
-  | "issuingInstitution"
-  | "ncbeRegistrationReference"
-  | "signatoryAuthorizationReference"
->;
 type Props = {
   id: number;
   round: number;
   category: Decision["assessedCategory"];
   attention: boolean;
   mayExpedite: boolean;
-  owner: boolean;
+  draft: ReturnType<typeof useApprovalDraft>;
+  saved?: Credentials;
+  board: boolean;
+  setBoard: (board: boolean) => void;
   authority: (Credentials & { committeeName: string }) | null;
   revision?: number;
   busy: boolean;
@@ -35,7 +28,10 @@ export function DirectApproval({
   category,
   attention,
   mayExpedite,
-  owner,
+  draft,
+  saved,
+  board,
+  setBoard,
   authority,
   revision,
   busy,
@@ -43,21 +39,7 @@ export function DirectApproval({
   onOther,
 }: Props) {
   const ar = useT().lang === "ar";
-  const [board, setBoard] = useState(false);
   const expedited = mayExpedite && !attention && !board;
-  // Never reuse another signer's inputs or reuse this case's attestation.
-  const saved = trpc.admin.signingDefaults.useQuery(undefined, {
-    enabled: !owner,
-    gcTime: 0,
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
-  if (!owner && saved.isLoading)
-    return (
-      <p role="status">
-        {ar ? "جارٍ تحميل بيانات التوقيع…" : "Loading your signing details…"}
-      </p>
-    );
   const fields = [
     ["issuingInstitution", ar ? "الجهة المصدرة" : "Issuing institution"],
     [
@@ -74,6 +56,7 @@ export function DirectApproval({
     <form
       className="space-y-4"
       autoComplete="off"
+      onChange={invalidateSignOff}
       onSubmit={event => {
         event.preventDefault();
         if (busy) return;
@@ -158,11 +141,11 @@ export function DirectApproval({
         )}
       </section>
       {!authority && (
-        <fieldset className="space-y-2">
+        <fieldset className="space-y-2" disabled={busy}>
           <legend className="font-medium">
             {ar ? "بيانات التوقيع الخاصة بك" : "Your private signing details"}
           </legend>
-          {saved.data?.signatoryAuthorizationReference && (
+          {saved?.signatoryAuthorizationReference && (
             <p>
               {ar
                 ? "تحقّق من سريان بياناتك المحفوظة وعدّلها عند الحاجة."
@@ -178,7 +161,7 @@ export function DirectApproval({
                 dir="auto"
                 minLength={key === "issuingInstitution" ? 2 : 1}
                 maxLength={200}
-                defaultValue={saved.data?.[key] ?? ""}
+                {...draft(key, saved?.[key])}
               />
             </label>
           ))}
@@ -202,6 +185,7 @@ export function DirectApproval({
             <Input
               className="mt-1"
               name="reference"
+              {...draft("minutes")}
               dir="auto"
               required
               minLength={5}
@@ -225,6 +209,7 @@ export function DirectApproval({
             <Textarea
               className="my-1"
               name="resolution"
+              {...draft("resolution")}
               dir="auto"
               required
               minLength={20}

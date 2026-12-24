@@ -1,4 +1,6 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import type { inferRouterOutputs } from "@trpc/server";
+import type { AppRouter } from "../../../server/routers";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
@@ -10,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { SeniorActionNotice, useCommitteeRefresh } from "@/components/CommitteeWork";
 import { committeeVote } from "@shared/committeeVote";
 import { DirectApproval } from "./DirectApproval";
+import { invalidateSignOff, useApprovalDraft, type Decision } from "./decisionDraft";
 
 export function levelLabel(level: string | undefined, ar: boolean) {
   switch (level) {
@@ -661,17 +664,36 @@ export function ApplicantAppeal({ app }: { app: CaseInfo }) {
   );
 }
 
-export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: CaseInfo; preferDirect?: boolean; onResolved?: () => void }) {
-  const ar = useArabic();
-  const refresh = useCommitteeRefresh();
-  const utils = trpc.useUtils();
+type DecisionProps = { app: CaseInfo; preferDirect?: boolean; onResolved?: () => void };
+type DecisionOutputs = inferRouterOutputs<AppRouter>;
+
+export function DecisionPanel(props: DecisionProps) {
+  const { app } = props;
   const profile = trpc.governance.profile.useQuery();
   const chair = trpc.chair.profile.useQuery(undefined, {
     enabled: !!profile.data?.chairWorkspace && !!profile.data.appointed,
     gcTime: 0,
     retry: false,
   });
-  const authority = profile.data?.chairWorkspace && chair.data?.active ? chair.data.record : null;
+  if (!profile.data || profile.isError || !["admin", "senior"].includes(profile.data.level))
+    return null;
+  // Clear edits, attestations and mutation state together at any change in scope.
+  const scope = [
+    app.id, app.submissionCount, app.irbCategory, app.decisionRoute, app.approvalPlan?.mayExpedite,
+    profile.data.memberNumber, profile.data.appointmentKey, profile.data.level, profile.data.chairWorkspace,
+    profile.data.appointed, profile.data.issuanceEnabled, chair.data?.revision, chair.data?.active,
+  ].join("-");
+  return <ScopedDecisionPanel key={scope} {...props} profile={{ data: profile.data }} chair={chair} />;
+}
+
+function ScopedDecisionPanel({ app, preferDirect = false, onResolved, profile, chair }: DecisionProps & {
+  profile: { data: DecisionOutputs["governance"]["profile"] };
+  chair: { data?: DecisionOutputs["chair"]["profile"]; isError: boolean };
+}) {
+  const ar = useArabic();
+  const refresh = useCommitteeRefresh();
+  const utils = trpc.useUtils();
+  const authority = profile.data.chairWorkspace && chair.data?.active ? chair.data.record : null;
   const queue = trpc.work.list.useQuery({ applicationId: app.id }, {
     enabled: !!profile.data?.appointed && ["admin", "senior"].includes(profile.data.level),
     gcTime: 0,
@@ -679,6 +701,17 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
   });
   const entry = queue.data?.entries.find(item => item.id === app.id && item.round === app.submissionCount);
   const available = !queue.isError && queue.data?.editor && (entry?.claim === "open" || entry?.claim === "mine");
+  const useDefaults = !!available && profile.data.appointed && profile.data.issuanceEnabled && !profile.data.chairWorkspace;
+  const saved = trpc.admin.signingDefaults.useQuery(undefined, {
+    enabled: useDefaults,
+    gcTime: 0,
+    retry: false,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: false,
+  });
+  // A changed appointment must never use a previous query's cached result.
+  const defaults = useDefaults && saved.isFetchedAfterMount && !saved.isError ? saved.data : undefined;
+  const draft = useApprovalDraft();
   // A decision or new round in another tab ends this view, even if the
   // application itself finished screening and no longer polls for updates.
   const ended = queue.isSuccess && queue.data.editor && !entry;
@@ -687,8 +720,7 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
   }, [ended, app.id, utils]);
   const [detailed, setDetailed] = useState(false);
   const [choice, setChoice] = useState("");
-  const [chosenCategory, setCategory] = useState("");
-  const category = chosenCategory || ((preferDirect || authority) ? app.irbCategory ?? "" : "");
+  const [category, setCategory] = useState(app.irbCategory ?? "");
   const [referred, setReferred] = useState(false);
   const eligibleForDelegation = choice === "approved" && app.irbCategory === "expedited" && app.decisionRoute === "standard" && app.approvalPlan?.mayExpedite !== false;
   const decisionBasis = category !== app.irbCategory || !choice ? undefined
@@ -700,8 +732,55 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
     setReferred(false);
     setMinutesSelected(false);
   }
+  const sending = useRef(false);
+  const [uncertain, setUncertain] = useState(false);
+  const checking = ar
+    ? "تعذّر تأكيد الحفظ. نتحقق من حالة الطلب. لا تكرر التوقيع."
+    : "Save not confirmed. Checking the case. Do not sign again.";
+  const reviewStatus = ar
+    ? "راجع الحالة الحالية قبل أي محاولة أخرى. لم نُعد إرسال القرار."
+    : "Check the current status before trying again. The decision was not resent.";
+  async function checkOutcome() {
+    setUncertain(true);
+    const id = toast.loading(checking);
+    // Read directly from the server. A previous case query can still be cached or
+    // in flight when a response is lost during certificate generation.
+    const current = await utils.client.application.getById.query({ id: app.id }).catch(() => null);
+    const recorded = current && current.id === app.id && current.submissionCount === app.submissionCount &&
+      current.decisionVerified && current.humanDecisionAt &&
+      ["approved", "rejected", "permanently_rejected"].includes(current.status);
+    void refresh(app.id);
+    if (recorded) {
+      const approved = current.status === "approved";
+      const message = approved
+        ? ar ? "الموافقة مسجّلة. لا تكرر التوقيع." : "Approval already recorded. Do not sign again."
+        : ar ? "الرفض مسجّل. لا تكرر التوقيع." : "Rejection already recorded. Do not sign again.";
+      toast.warning(message, {
+        id, duration: 15000,
+        description: approved && current.irbNumber
+          ? <a href={`/verify?n=${encodeURIComponent(current.irbNumber)}`} className="underline" target="_blank" rel="noopener noreferrer">
+              {ar ? "تحقق من الرقم" : "Verify number"} <bdi dir="ltr">{current.irbNumber}</bdi>
+            </a>
+          : <bdi>#{app.id}</bdi>,
+      });
+      onResolved?.();
+      return;
+    }
+    toast.warning(reviewStatus, {
+      id, duration: 15000,
+      description: <a href={`/application/${app.id}`} className="underline">
+        {ar ? "تحقق من الطلب" : "Check application"} <bdi>#{app.id}</bdi>
+      </a>,
+    });
+  }
   const decide = trpc.admin.finalDecision.useMutation({
+    retry: false,
+    networkMode: "always",
     onError: error => {
+      if (!error.data || error.data.httpStatus >= 500 || error.data.code === "TIMEOUT") {
+        return checkOutcome();
+      }
+      sending.current = false;
       problem(error);
       if (error.data?.code === "CONFLICT" || error.data?.code === "FORBIDDEN") {
         void refresh(app.id);
@@ -729,8 +808,12 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
       else toast.success(ar ? "تم توثيق قرار اللجنة وإنشاء المستند" : "Committee decision recorded and document generated", documentLink);
     },
   });
-  if (!profile.data || !["admin", "senior"].includes(profile.data.level))
-    return null;
+  const busy = decide.isPending || decide.isSuccess || uncertain;
+  function submit(input: Decision) {
+    if (!available || busy || sending.current) return;
+    sending.current = true;
+    decide.mutate(input);
+  }
   return (
     <Card id="committee-decision" tabIndex={-1} className="scroll-mt-32">
       <CardContent className={block}>
@@ -738,7 +821,12 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
           {ar ? "قرار اللجنة" : "Committee decision"}
         </h2>
         {profile.data.level === "senior" && <SeniorActionNotice />}
-        {!profile.data.appointed || !profile.data.issuanceEnabled ? (
+        {uncertain ? (
+          <p role="alert">
+            {decide.isPending ? checking : reviewStatus}{" "}
+            <a className="underline" href={`/application/${app.id}`}>{ar ? "تحقق من الطلب" : "Check application"} <bdi>#{app.id}</bdi></a>
+          </p>
+        ) : !profile.data.appointed || !profile.data.issuanceEnabled ? (
           <p>
             {ar
               ? "يتطلب تسجيل القرارات تعييناً موثقاً وتفعيل الصلاحية المؤسسية."
@@ -749,33 +837,40 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
           <a href="/reviews#chair-workspace" className="underline">{ar ? "تحقق من صلاحية التفويض قبل التوقيع" : "Check or renew your signing authority before recording a decision"}</a>
         ) : queue.isLoading || (profile.data.chairWorkspace && !chair.data) ? (
           <p role="status">{ar ? "جارٍ التحقق من حالة الطلب…" : "Checking case availability…"}</p>
+        ) : queue.isError ? (
+          <Button variant="outline" disabled={queue.isFetching} onClick={() => void queue.refetch()}>
+            {ar ? "إعادة التحقق من حالة الطلب" : "Recheck case availability"}
+          </Button>
         ) : !available ? (
           <p role="status">{ar ? "الطلب غير متاح للبت فيه الآن. راجع قائمة العمل لمعرفة حالته الحالية." : "This case is unavailable for a decision. Check its current status in the work queue."}</p>
         ) : !app.decisionRoute || app.decisionRoute === "blocked" ? (
           <p role="status">{ar ? "يلزم التحقق من سجل الفحص لهذه النسخة قبل القرار." : "Verify this version’s screening record before a decision."}</p>
         ) : app.decisionRoute === "pending" ? (
           <p role="status">{ar ? "الفحص جارٍ. ستتحدث هذه الصفحة تلقائيًا." : "Screening in progress. This page will update automatically."}</p>
+        ) : useDefaults && !saved.isFetchedAfterMount ? (
+          <p role="status">{ar ? "جارٍ تحميل بيانات التوقيع…" : "Loading your signing details…"}</p>
         ) : app.approvalPlan && !detailed && (app.irbCategory === "full_board" || app.irbCategory === "expedited" || app.irbCategory === "exempt") ? (
           <DirectApproval
-            key={[app.id, app.submissionCount, app.decisionRoute, app.approvalPlan.mayExpedite, chair.data?.revision, profile.data.memberNumber].join("-")}
             id={app.id} round={app.submissionCount} category={app.irbCategory}
             attention={app.decisionRoute === "attention"} mayExpedite={app.approvalPlan.mayExpedite}
-            owner={profile.data.chairWorkspace} authority={authority} revision={chair.data?.revision}
-            busy={decide.isPending || decide.isSuccess}
-            onApprove={input => decide.mutate(input)}
-            onOther={() => { resetBasis(); setChoice(""); setCategory(""); setDetailed(true); }}
+            draft={draft} saved={defaults} board={referred} setBoard={setReferred}
+            authority={authority} revision={chair.data?.revision}
+            busy={busy}
+            onApprove={submit}
+            onOther={() => { setMinutesSelected(false); setChoice(""); setCategory(app.irbCategory ?? ""); setDetailed(true); }}
           />
         ) : (
           <form
             className="space-y-4"
             autoComplete="off"
+            onChange={invalidateSignOff}
             key={`${app.id}-${app.submissionCount}-${chair.data?.revision}`}
             onSubmit={e => {
               e.preventDefault();
               const data = new FormData(e.currentTarget);
               const assessedCategory = data.get("category");
               const decision = data.get("decision");
-              if (!available || decide.isPending || decide.isSuccess || !data.has("verified") ||
+              if (!available || busy || !data.has("verified") ||
                   (decision !== "approved" && decision !== "rejected") || decision !== choice ||
                   (decision === "approved" && !data.has("packet")) ||
                   (needsVote && !data.has("chair"))) return;
@@ -798,7 +893,7 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
                 toast.error(ar ? "تحقق من النصاب والأغلبية. لا يُستخدم صوت الترجيح إلا عند التعادل." : "Check quorum and the majority in the signed minutes. A casting vote is valid only for a tie.");
                 return;
               }
-              decide.mutate({
+              submit({
                 applicationId: app.id,
                 round: app.submissionCount,
                 decision,
@@ -819,6 +914,7 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
               });
             }}
           >
+            <fieldset className="min-w-0 space-y-4" disabled={busy}>
             <label>
               {ar ? "مسار المراجعة الموثق" : "Verified review path"}
               <select
@@ -840,14 +936,14 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
                 <option value="exempt">{ar ? "إعفاء" : "Exempt"}</option>
               </select>
             </label>
-            {detailed && <Button type="button" variant="outline" disabled={decide.isPending} onClick={() => setDetailed(false)}>
+            {detailed && <Button type="button" variant="outline" disabled={busy} onClick={() => setDetailed(false)}>
               {ar ? "العودة للموافقة المباشرة" : "Back to direct approval"}
             </Button>}
             <label>
               {ar ? "القرار الموثق" : "Recorded decision"}
               <select
                 name="decision"
-                onChange={e => { setChoice(e.target.value); resetBasis(); }}
+                onChange={e => { setChoice(e.target.value); setMinutesSelected(false); }}
                 required
                 value={choice}
                 className="block w-full rounded-md border bg-background p-2"
@@ -897,7 +993,7 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
                 </p>}
               </fieldset>
             )}
-            <fieldset className="grid gap-3 rounded-lg border p-4">
+            <fieldset key={choice === "rejected" ? "reject" : "approve"} className="grid gap-3 rounded-lg border p-4">
               <legend className="px-1 font-medium">
                 {ar ? "توثيق صلاحية إصدار القرار" : "Decision authority"}
               </legend>
@@ -930,20 +1026,24 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
               </p>
               <label>
                 {ar ? "اسم المؤسسة المُصدرة للقرار" : "Issuing institution"}
-                <Input required name="issuingInstitution" dir="auto" autoComplete="off" minLength={2} maxLength={200} />
+                <Input required name="issuingInstitution" dir="auto" autoComplete="off" minLength={2} maxLength={200}
+                  {...(choice === "rejected" ? { defaultValue: defaults?.issuingInstitution } : draft("issuingInstitution", defaults?.issuingInstitution))} />
               </label>
               <label>
                 {ar ? "مرجع تسجيل اللجنة لدى اللجنة الوطنية للأخلاقيات الحيوية (NCBE)" : "NCBE committee registration reference"}
-                <Input required name="ncbeRegistrationReference" dir="auto" autoComplete="off" maxLength={200} />
+                <Input required name="ncbeRegistrationReference" dir="auto" autoComplete="off" maxLength={200}
+                  {...(choice === "rejected" ? { defaultValue: defaults?.ncbeRegistrationReference } : draft("ncbeRegistrationReference", defaults?.ncbeRegistrationReference))} />
               </label>
               <label>
                 {ar ? "مرجع تفويض الموقّع على القرار" : "Signatory authorization reference"}
-                <Input required name="signatoryAuthorizationReference" dir="auto" autoComplete="off" maxLength={200} />
+                <Input required name="signatoryAuthorizationReference" dir="auto" autoComplete="off" maxLength={200}
+                  {...(choice === "rejected" ? { defaultValue: defaults?.signatoryAuthorizationReference } : draft("signatoryAuthorizationReference", defaults?.signatoryAuthorizationReference))} />
               </label>
               </>}
               <label>
                 {ar ? "مرجع محضر اللجنة أو القرار المفوّض" : "Minutes or delegated decision reference"}
-                <Input key={`${category}-${choice}-${decisionBasis}`} required name="reference" dir="auto" autoComplete="off" minLength={5} maxLength={200} />
+                <Input key={`${category}-${choice}-${decisionBasis}`} required name="reference" dir="auto" autoComplete="off" minLength={5} maxLength={200}
+                  {...(choice === "approved" && decisionBasis && draft(decisionBasis))} />
               </label>
             </fieldset>
             {/* Never carry private text, a vote or sign-off across different decisions. */}
@@ -967,7 +1067,8 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
               </fieldset>}
               {app.decisionRoute === "attention" && <label className="block">
                 {ar ? "متابعة خاصة باللجنة. وثّق كيف عالجت اللجنة المخاوف أو أي نقص في الفحص." : "Private review record. Explain how the committee resolved the concerns or covered any missing checks."}
-                <Textarea name="resolution" required minLength={20} maxLength={2000} />
+                <Textarea name="resolution" required minLength={20} maxLength={2000}
+                  {...(choice === "approved" && draft("resolution"))} />
               </label>}
               {choice && <label className="block">
                 {choice === "rejected"
@@ -975,6 +1076,7 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
                   : ar ? "مبررات الموافقة الداخلية (٢٠ حرفًا على الأقل). أبلِغ الباحث بأي شروط في القرار الموقّع." : "Private approval rationale (at least 20 characters). Communicate any conditions to the applicant in the signed resolution."}
                 <Textarea
                   name="reason"
+                  {...(choice === "approved" && draft("rationale"))}
                   dir="auto"
                   autoComplete="off"
                   required
@@ -1000,9 +1102,10 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
                 />
               </label>
             </Fragment>
-            <Button disabled={decide.isPending || decide.isSuccess || (!!category && category !== app.irbCategory)}>
+            <Button disabled={busy || (!!category && category !== app.irbCategory)}>
               {ar ? "إصدار القرار" : "Issue decision"}
             </Button>
+            </fieldset>
           </form>
         )}
       </CardContent>

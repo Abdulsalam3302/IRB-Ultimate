@@ -2,8 +2,8 @@ import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyStudyProfile, emptyStudySite, type StudyProfile } from "@shared/studyProfile";
-import { StudyProfileFields } from "./StudyProfileFields";
-import { retrospectiveSourceTypes } from "@/pages/ApplyStage1";
+import { anotherSiteHere, StudyProfileFields } from "./StudyProfileFields";
+import { matchingInvestigator, retrospectiveSourceTypes } from "@/pages/ApplyStage1";
 
 function render(value: StudyProfile | null, ar = false, piInstitution = "Synthetic institution") {
   return renderToStaticMarkup(createElement(StudyProfileFields, {
@@ -15,6 +15,30 @@ beforeEach(() => vi.stubGlobal("React", React));
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Study details and sites", () => {
+  it("never merges the signed-in applicant's account with another PI", () => {
+    const user = { name: "Test Investigator", email: "pi@example.invalid" };
+    const empty = { principalInvestigator: "", piEmail: "" };
+    const filled = { principalInvestigator: user.name, piEmail: user.email };
+    expect(matchingInvestigator(empty, user)).toEqual(filled);
+    expect(matchingInvestigator({ ...empty, piEmail: user.email }, user)).toEqual(filled);
+    expect(matchingInvestigator({ ...empty, principalInvestigator: "Someone else" }, user)).toBeNull();
+    expect(matchingInvestigator({ ...empty, piEmail: "other@example.invalid" }, user)).toBeNull();
+    expect(matchingInvestigator(filled, user)).toBeNull();
+    expect(matchingInvestigator(empty, { ...user, email: null })).toBeNull();
+  });
+
+  it("adds a hospital in the same area without copying permissions, contacts or custom data", () => {
+    const profile = emptyStudyProfile();
+    const site = profile.sites[0];
+    expect(anotherSiteHere(site)).toBeNull();
+    Object.assign(site, { region: "Makkah", city: "Jeddah", name: "First hospital",
+      source: "Hospital records", reference: "Private office", access: "authorized" });
+    expect(anotherSiteHere(site)).toEqual({ ...emptyStudySite(), region: "Makkah", city: "Jeddah", source: "Hospital records" });
+    expect(anotherSiteHere({ ...site, source: "Custom registry" })?.source).toBe("");
+    expect(anotherSiteHere({ ...site, role: "conduct" })?.source).toBe("");
+    expect(render(profile)).toContain("Add similar site in this area");
+    expect(render(profile, true)).toContain("إضافة موقع مماثل");
+  });
   it.each([false, true])("keeps legacy drafts opt-in (Arabic %s)", ar => {
     const html = render(null, ar);
     expect(html).toContain(ar ? "إضافة تفاصيل الدراسة" : "Add study details");

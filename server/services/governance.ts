@@ -550,6 +550,10 @@ export const governanceRouter = router({
       phone: entry?.phone,
       chairWorkspace: isPlatformOwner(ctx.user),
       appointed: qualified(seat),
+      appointmentKey:
+        qualified(seat) && (level === "admin" || level === "senior")
+          ? [ctx.user.id, seat.id, seat.appointedAt!.getTime()].join("-")
+          : null,
       issuanceEnabled: issuanceEnabled(),
     };
   }),

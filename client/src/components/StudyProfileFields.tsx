@@ -195,6 +195,17 @@ function SiteFields({ site, update, previous, ar, piInstitution, scope, remove }
   );
 }
 
+// Only reusable attributes. The new site needs its own identity, permissions
+// and evidence, even when hospitals share a city or a records system.
+export function anotherSiteHere(site: StudySite | undefined) {
+  if (!site?.country.trim() || !(site.city.trim() || site.region.trim())) return null;
+  return {
+    ...emptyStudySite(),
+    country: site.country, region: site.region, city: site.city, role: site.role,
+    source: site.role !== "conduct" && Object.hasOwn(studyOptions.source, site.source) ? site.source : "",
+  };
+}
+
 export function StudyProfileFields({ value, onChange, ar, piInstitution }: Props) {
   const id = useId();
   const [active, setActive] = useState(0);
@@ -209,6 +220,13 @@ export function StudyProfileFields({ value, onChange, ar, piInstitution }: Props
     if (selector) root.current?.querySelector<HTMLElement>(selector)?.focus();
   }, [value, active]);
   const sites = value?.sites ?? [];
+  const similar = anotherSiteHere(sites[active]);
+  const add = (site: StudySite) => {
+    if (!value || sites.length >= 30) return;
+    setActive(sites.length);
+    onChange({ ...value, sites: [...sites, site] });
+    focusAfterEdit.current = '[role="group"]:not([hidden]) input';
+  };
 
   return (
     <section ref={root} dir={ar ? "rtl" : "ltr"} aria-labelledby={id}
@@ -289,13 +307,18 @@ export function StudyProfileFields({ value, onChange, ar, piInstitution }: Props
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             {sites.length < 30 ? (
-              <Button type="button" variant="outline" size="sm" onClick={() => {
-                setActive(sites.length);
-                onChange({ ...value, sites: [...sites, emptyStudySite()] });
-                focusAfterEdit.current = '[role="group"]:not([hidden]) input';
-              }}>
-                <Plus aria-hidden="true" />{ar ? "إضافة موقع أو مصدر" : "Add site or source"}
-              </Button>
+              <div className="flex min-w-0 flex-wrap gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => add(emptyStudySite())}>
+                  <Plus aria-hidden="true" />{ar ? "إضافة موقع أو مصدر" : "Add site or source"}
+                </Button>
+                {similar && (
+                  <Button type="button" variant="outline" size="sm" className="h-auto max-w-full whitespace-normal"
+                    onClick={() => add(similar)}>
+                    <Plus aria-hidden="true" />
+                    {ar ? "إضافة موقع مماثل في المنطقة نفسها" : "Add similar site in this area"}
+                  </Button>
+                )}
+              </div>
             ) : (
               <span className="text-xs text-muted-foreground">{ar ? "الحد الأقصى 30 موقعًا" : "Maximum of 30 sites"}</span>
             )}

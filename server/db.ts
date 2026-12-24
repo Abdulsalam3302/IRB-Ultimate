@@ -560,10 +560,20 @@ export async function transitionApplicationStatus(id: number, expected: Applicat
 export async function attachDecisionCertificate(expected: Application, certificateUrl: string) {
   const dbi = await getDb();
   if (!dbi) throw new Error("Database not available");
-  const result = await dbi.update(applications).set({ certificateUrl }).where(and(
+  const retracted = expected.status === "retracted";
+  if (!expected.humanDecisionByUserId || !expected.humanDecisionAt || !certificateUrl) return false;
+  const result = await dbi.update(applications).set(
+    retracted ? { retractionCertificateUrl: certificateUrl } : { certificateUrl }
+  ).where(and(
     eq(applications.id, expected.id), eq(applications.status, expected.status),
+    eq(applications.applicantId, expected.applicantId),
     eq(applications.submissionCount, expected.submissionCount),
-    expected.humanDecisionAt ? eq(applications.humanDecisionAt, expected.humanDecisionAt) : sql`FALSE`,
+    eq(applications.humanDecisionAt, expected.humanDecisionAt),
+    eq(applications.humanDecisionByUserId, expected.humanDecisionByUserId),
+    expected.approvedAt ? eq(applications.approvedAt, expected.approvedAt) : isNull(applications.approvedAt),
+    expected.retractedAt ? eq(applications.retractedAt, expected.retractedAt) : isNull(applications.retractedAt),
+    expected.retractedByUserId ? eq(applications.retractedByUserId, expected.retractedByUserId) : isNull(applications.retractedByUserId),
+    isNull(retracted ? applications.retractionCertificateUrl : applications.certificateUrl),
     expected.irbNumber ? eq(applications.irbNumber, expected.irbNumber) : isNull(applications.irbNumber),
   ));
   return result[0].affectedRows === 1;
@@ -724,7 +734,7 @@ export async function signingDefaults(seat: CommitteeMember) {
   const db = await getDb();
   if (!db || !seat.appointedAt || !seat.isActive) return empty;
   const [last] = await db.select({ details: auditLog.details }).from(auditLog)
-    .where(and(eq(auditLog.userId, seat.userId), eq(auditLog.action, "admin_approved")))
+    .where(and(eq(auditLog.userId, seat.userId), inArray(auditLog.action, ["admin_approved", "admin_rejected"])))
     .orderBy(desc(auditLog.id)).limit(1);
   if (!last?.details) return empty;
   try {

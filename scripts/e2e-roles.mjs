@@ -255,7 +255,9 @@ async function fixture(lang, level, scenario, options = {}) {
           holder: claim === "taken" && admin ? "Synthetic editor" : null,
           reason: null,
         }] : [];
-        return { entries, editor, senior: level === "senior", next: null };
+        return { entries, editor, senior: level === "senior", next: null,
+          asOfMs: editor && !input.approved && !input.held && !input.archived
+            ? Date.parse(timestamp) + 48 * 60_000 : null };
       }
       case "work.plan":
         return { draft: "Please clarify how participants will be informed." };
@@ -397,7 +399,7 @@ async function fixture(lang, level, scenario, options = {}) {
         break;
       case "admin.finalDecision":
         scenario.decision = input.decision;
-        break;
+        return { success: true, irbNumber: input.decision === "approved" ? "SYNTHETIC-IRB-42" : null };
       case "review.myAllReviews":
         return level === "committee" && scenario.recommendation
           ? [scenario.recommendation]
@@ -478,6 +480,9 @@ async function fixture(lang, level, scenario, options = {}) {
     );
   };
   const snapshot = async name => {
+    // A mobile button can sit under the new toast. Hovering the notification
+    // pauses its accessible dismissal timer until the pointer leaves.
+    await page.mouse.move(1, 1);
     await page
       .locator("[data-sonner-toast]")
       .first()
@@ -660,6 +665,7 @@ async function queue(f) {
   await act("take").click();
   await act("assign").waitFor();
   expect("editor can open case for decision after taking it", await row.locator('a[href="/application/42#committee-decision"]').isVisible());
+  expect("first-hour prompt on full-board cases", await row.getByText(ar ? "قاربت الساعة الأولى" : "Approaching one hour", { exact: false }).isVisible());
   await snapshot(admin ? "admin-queue" : "senior-queue");
   await act("assign").click();
   expect("requires a reviewer", await confirm("assign").isDisabled());
@@ -735,6 +741,10 @@ async function directApproval(f) {
   await field("verified").check();
   await approve.click();
   await form.waitFor({ state: "detached" });
+  const receipt = page.locator('[data-sonner-toast]').filter({ has: page.locator('a[href="/verify?n=SYNTHETIC-IRB-42"]') });
+  await receipt.waitFor();
+  expect("number verification receipt keeps the decision document private",
+    await receipt.locator('a[href^="/api/export/certificate/"]').count() === Number(admin));
   const [record] = inputs("admin.finalDecision");
   assert.equal(record.applicationId, requestNumber);
   assert.equal(record.round, round);

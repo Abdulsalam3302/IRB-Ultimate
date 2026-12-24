@@ -18,6 +18,9 @@ import {
   AdvisorySubmission,
 } from "@/components/AdvisorySubmission";
 import { SubmissionQualityPanel } from "@/components/SubmissionQualityPanel";
+import { StudyProfileEditor, StudyProfileSummary } from "@/components/StudyProfileSummary";
+import { canEditApplication } from "@shared/applicationWorkflow";
+import { parseStudyProfile, studyProfileIssue } from "@shared/studyProfile";
 import { requirementPath } from "@shared/applicationRequirements";
 import { STAGE2_FIELDS } from "@shared/stage2Fields";
 import {
@@ -129,7 +132,7 @@ export default function SubmitApplication() {
   const enabled = Boolean(user && Number.isSafeInteger(appId) && appId > 0);
   const appQuery = trpc.application.getById.useQuery(
     { id: appId },
-    { enabled, refetchOnMount: "always" }
+    { enabled, refetchOnMount: "always", gcTime: 0 }
   );
   const readinessQuery = trpc.application.getSubmissionReadiness.useQuery(
     { id: appId },
@@ -149,6 +152,7 @@ export default function SubmitApplication() {
   const registerDraft = trpc.application.registerPreparation.useMutation();
   const [acknowledgement, setAcknowledgement] = useState<string | null>(null);
   const [aiConsent, setAiConsent] = useState<string | null>(null);
+  const [editingProfile, setEditingProfile] = useState(false);
   const submitting = useRef(false);
   const utils = trpc.useUtils();
   const readiness = readinessQuery.data;
@@ -187,12 +191,15 @@ export default function SubmitApplication() {
   const acknowledged = Boolean(
     confirmationKey && acknowledgement === confirmationKey
   );
-  const busy =
+  const studyProfile = parseStudyProfile(app?.studyProfileJson);
+  const profileIncomplete = !!app?.studyProfileJson && (!studyProfile || !!studyProfileIssue(studyProfile, isAr));
+  const refreshing =
     appQuery.isFetching ||
     readinessQuery.isFetching ||
     submitApp.isPending ||
     registerDraft.isPending ||
     submitAdvisory.isPending;
+  const busy = refreshing || editingProfile || profileIncomplete;
   const sendAdvisory = async (allowAiScreening: true) => {
     if (
       !advisoryEnabled ||
@@ -412,6 +419,23 @@ export default function SubmitApplication() {
                   )}
                 </div>
               </div>
+              {!readiness.alreadySubmitted && canEditApplication(app) ? (
+                <StudyProfileEditor
+                  key={appId}
+                  appId={appId}
+                  json={app.studyProfileJson}
+                  piInstitution={app.piInstitution}
+                  ar={isAr}
+                  disabled={refreshing}
+                  onEditingChange={setEditingProfile}
+                  onSaved={() => {
+                    setAiConsent(null);
+                    setAcknowledgement(null);
+                  }}
+                />
+              ) : app.studyProfileJson && (
+                <StudyProfileSummary json={app.studyProfileJson} ar={isAr} />
+              )}
               {readiness.alreadySubmitted ? (
                 <div role="status" className="space-y-3">
                   <h2 className="font-semibold">
@@ -508,7 +532,7 @@ export default function SubmitApplication() {
                           <li key={item.field}>
                             <a
                               className="text-primary underline"
-                              href={requirementPath(
+                              href={item.field === "studyProfile" ? "#studyProfile" : requirementPath(
                                 appId,
                                 item.field,
                                 item.stage
@@ -749,6 +773,13 @@ export default function SubmitApplication() {
                     </section>
                   )}
                   <div className="flex flex-wrap gap-3 justify-between border-t pt-4">
+                    {(editingProfile || profileIncomplete) && (
+                      <a className="w-full text-sm text-primary underline" href="#studyProfile">
+                        {editingProfile
+                          ? isAr ? "احفظ تعديلات المواقع أو تجاهلها للمتابعة." : "Save or discard your study details to continue."
+                          : isAr ? "أكمل بيانات المواقع للمتابعة." : "Complete the study details to continue."}
+                      </a>
+                    )}
                     {request?.current && !receipt?.current && (
                       <Button onClick={() => setLocation("/dashboard")}>
                         {isAr ? "العودة إلى طلباتي" : "Back to my applications"}
@@ -757,6 +788,7 @@ export default function SubmitApplication() {
                     <Button
                       variant="outline"
                       disabled={
+                        editingProfile ||
                         submitApp.isPending ||
                         registerDraft.isPending ||
                         submitAdvisory.isPending

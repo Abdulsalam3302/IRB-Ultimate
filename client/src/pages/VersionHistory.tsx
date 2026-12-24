@@ -7,6 +7,7 @@ import { useState, useMemo } from "react";
 import { useT } from "@/contexts/LanguageContext";
 import { LanguageToggle } from "@/components/LanguageToggle";
 import { Navbar } from "@/components/Navbar";
+import { StudyProfileSummary } from "@/components/StudyProfileSummary";
 import {
   ArrowLeft, History, GitCompare, ChevronDown, ChevronUp,
   CheckCircle, XCircle, Clock, Loader2, FileText
@@ -37,22 +38,28 @@ const FIELD_LABELS: Record<string, string> = {
 };
 
 function DiffView({ oldText, newText, fieldName }: { oldText: string; newText: string; fieldName: string }) {
+  const ar = useT().lang === "ar";
   const [expanded, setExpanded] = useState(false);
   const isChanged = oldText !== newText;
+  const profile = fieldName === "studyProfileJson";
+  const label = profile ? ar ? "تفاصيل الدراسة ومواقعها" : "Study details and sites" : FIELD_LABELS[fieldName] || fieldName;
+  const content = (text: string) => profile
+    ? <StudyProfileSummary json={text} ar={ar} />
+    : text || <span className="italic text-muted-foreground">{ar ? "(فارغ)" : "(empty)"}</span>;
 
   if (!isChanged) {
     return (
       <div className="p-3 rounded-lg bg-muted/20 text-sm">
         <div className="flex items-center gap-2 text-muted-foreground">
           <CheckCircle className="h-3.5 w-3.5 text-emerald-500" />
-          <span className="font-medium">{FIELD_LABELS[fieldName] || fieldName}</span>
-          <Badge variant="outline" className="text-xs">Unchanged</Badge>
+          <span className="font-medium">{label}</span>
+          <Badge variant="outline" className="text-xs">{ar ? "دون تغيير" : "Unchanged"}</Badge>
         </div>
         {expanded && (
-          <p className="mt-2 text-xs text-muted-foreground whitespace-pre-wrap">{newText || "—"}</p>
+          <div className="mt-2 text-xs text-muted-foreground whitespace-pre-wrap [overflow-wrap:anywhere]">{content(newText)}</div>
         )}
-        <button onClick={() => setExpanded(!expanded)} className="text-xs text-primary mt-1 hover:underline">
-          {expanded ? "Hide" : "Show content"}
+        <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="text-xs text-primary mt-1 hover:underline">
+          {expanded ? ar ? "إخفاء" : "Hide" : ar ? "عرض المحتوى" : "Show content"}
         </button>
       </div>
     );
@@ -62,25 +69,44 @@ function DiffView({ oldText, newText, fieldName }: { oldText: string; newText: s
     <div className="p-3 rounded-lg bg-amber-50/50 dark:bg-amber-950/10 border border-amber-200/50 text-sm">
       <div className="flex items-center gap-2 mb-2">
         <GitCompare className="h-3.5 w-3.5 text-amber-600" />
-        <span className="font-medium">{FIELD_LABELS[fieldName] || fieldName}</span>
-        <Badge variant="secondary" className="text-xs bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">Changed</Badge>
+        <span className="font-medium">{label}</span>
+        <Badge variant="secondary" className="text-xs bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">{ar ? "معدّل" : "Changed"}</Badge>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div>
-          <p className="text-xs font-medium text-destructive/70 mb-1">Previous:</p>
-          <div className="text-xs bg-red-50 dark:bg-red-950/20 p-2 rounded border border-red-200/30 whitespace-pre-wrap max-h-40 overflow-y-auto">
-            {oldText || <span className="italic text-muted-foreground">(empty)</span>}
+          <p className="text-xs font-medium text-destructive/70 mb-1">{ar ? "السابق" : "Previous"}</p>
+          <div className="text-xs bg-red-50 dark:bg-red-950/20 p-2 rounded border border-red-200/30 whitespace-pre-wrap max-h-64 overflow-y-auto [overflow-wrap:anywhere]">
+            {content(oldText)}
           </div>
         </div>
         <div>
-          <p className="text-xs font-medium text-emerald-700/70 mb-1">Current:</p>
-          <div className="text-xs bg-emerald-50 dark:bg-emerald-950/20 p-2 rounded border border-emerald-200/30 whitespace-pre-wrap max-h-40 overflow-y-auto">
-            {newText || <span className="italic text-muted-foreground">(empty)</span>}
+          <p className="text-xs font-medium text-emerald-700/70 mb-1">{ar ? "الحالي" : "Current"}</p>
+          <div className="text-xs bg-emerald-50 dark:bg-emerald-950/20 p-2 rounded border border-emerald-200/30 whitespace-pre-wrap max-h-64 overflow-y-auto [overflow-wrap:anywhere]">
+            {content(newText)}
           </div>
         </div>
       </div>
     </div>
   );
+}
+
+function snapshot(raw: string): Record<string, string> | null {
+  try {
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+    return Object.fromEntries(Object.entries(data).map(([key, value]) => [
+      key, typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : "",
+    ]));
+  } catch {
+    return null;
+  }
+}
+
+function savedChangeCount(raw: string | null) {
+  try {
+    const changes = raw ? JSON.parse(raw) : null;
+    return Array.isArray(changes) ? changes.length : 0;
+  } catch { return 0; }
 }
 
 export default function VersionHistory() {
@@ -91,15 +117,16 @@ export default function VersionHistory() {
   const isAr = lang === "ar";
   const [compareIdx, setCompareIdx] = useState<[number, number] | null>(null);
 
-  const { data: versions, isLoading } = trpc.application.getVersions.useQuery(
+  const { data: versions, isLoading, isError } = trpc.application.getVersions.useQuery(
     { applicationId: appId },
-    { enabled: !!appId }
+    { enabled: !!appId, gcTime: 0, refetchOnMount: "always" }
   );
 
   const sortedVersions = useMemo(() => {
     if (!versions) return [];
     return [...versions].sort((a, b) => b.version - a.version);
   }, [versions]);
+  const singleProfile = sortedVersions.length === 1 ? snapshot(sortedVersions[0].snapshot)?.studyProfileJson : null;
 
   const comparison = useMemo(() => {
     if (!compareIdx || !sortedVersions.length) return null;
@@ -107,17 +134,18 @@ export default function VersionHistory() {
     const newV = sortedVersions[newIdx];
     const oldV = sortedVersions[oldIdx];
     if (!newV || !oldV) return null;
-    const newSnap = JSON.parse(newV.snapshot);
-    const oldSnap = JSON.parse(oldV.snapshot);
+    const newSnap = snapshot(newV.snapshot);
+    const oldSnap = snapshot(oldV.snapshot);
+    if (!newSnap || !oldSnap) return null;
     const allFields = Array.from(new Set([...Object.keys(newSnap), ...Object.keys(oldSnap)]));
     return {
       newVersion: newV,
       oldVersion: oldV,
-      fields: allFields.map(f => ({
+      fields: allFields.filter(f => f !== "studyProfileJson" || newSnap[f] || oldSnap[f]).map(f => ({
         field: f,
         oldValue: oldSnap[f] || "",
         newValue: newSnap[f] || "",
-        changed: oldSnap[f] !== newSnap[f],
+        changed: (oldSnap[f] || "") !== (newSnap[f] || ""),
       })),
     };
   }, [compareIdx, sortedVersions]);
@@ -143,6 +171,8 @@ export default function VersionHistory() {
           <div className="flex justify-center py-20">
             <Loader2 className="h-10 w-10 animate-spin text-primary" />
           </div>
+        ) : isError ? (
+          <p role="alert">{isAr ? "تعذّر تحميل سجل الإصدارات." : "Could not load version history."}</p>
         ) : !sortedVersions.length ? (
           <Card>
             <CardContent className="py-12 text-center">
@@ -158,8 +188,8 @@ export default function VersionHistory() {
               <h3 className="font-semibold text-sm text-muted-foreground uppercase tracking-wider mb-2">
                 {isAr ? "الإصدارات" : "Versions"} ({sortedVersions.length})
               </h3>
-              {sortedVersions.map((v: any, idx: number) => {
-                const changedFields = v.changedFields ? JSON.parse(v.changedFields) : [];
+              {sortedVersions.map((v, idx) => {
+                const changes = savedChangeCount(v.changedFields);
                 const isSelected = compareIdx && (compareIdx[0] === idx || compareIdx[1] === idx);
                 return (
                   <Card
@@ -194,9 +224,9 @@ export default function VersionHistory() {
                           </span>
                         )}
                       </div>
-                      {changedFields.length > 0 && (
+                      {changes > 0 && (
                         <p className="text-xs text-amber-600 mt-2">
-                          {changedFields.length} {isAr ? "حقول تم تغييرها" : "fields changed"}
+                          {changes} {isAr ? "حقول تم تغييرها" : "fields changed"}
                         </p>
                       )}
                     </CardContent>
@@ -232,6 +262,15 @@ export default function VersionHistory() {
                           newText={f.newValue}
                         />
                       ))}
+                  </CardContent>
+                </Card>
+              ) : compareIdx ? (
+                <p role="alert">{isAr ? "تعذرت قراءة إحدى النسختين." : "One of the saved versions could not be read."}</p>
+              ) : singleProfile ? (
+                <Card className="print:hidden">
+                  <CardHeader><CardTitle>{isAr ? "تفاصيل الدراسة ومواقعها" : "Study details and sites"}</CardTitle></CardHeader>
+                  <CardContent>
+                    <StudyProfileSummary json={singleProfile} ar={isAr}/>
                   </CardContent>
                 </Card>
               ) : (

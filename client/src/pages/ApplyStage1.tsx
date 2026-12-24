@@ -1,4 +1,9 @@
 import { DraftProcessingNotice } from "@/components/PrivacyNoticeLink";
+import { StudyProfileFields } from "@/components/StudyProfileFields";
+import {
+  parseStudyProfile, studyLabel, studyOptions, studyProfileIssue, studyProfileSchema,
+  type StudyProfile,
+} from "@shared/studyProfile";
 import { canEditApplication } from "@shared/applicationWorkflow";
 import { STAGE1_FIELDS, getRequiredFieldIssue } from "@shared/applicationRequirements";
 import {
@@ -87,6 +92,15 @@ export default function ApplyStage1() {
   return <Stage1Editor appId={appId} key={appId} />;
 }
 
+// The retrospective answer can be read by the drafting assistant. Only offer
+// known generic categories, never site names, custom sources or references.
+export function retrospectiveSourceTypes(value: StudyProfile | null, ar: boolean) {
+  const types = value?.sites
+    .filter(site => site.role !== "conduct" && Object.hasOwn(studyOptions.source, site.source))
+    .map(site => studyLabel("source", site.source, ar));
+  return Array.from(new Set(types)).join(ar ? "، " : ", ");
+}
+
 export function ProvisionalReviewPath({ category, isAr }: { category: IrbCategory; isAr: boolean }) {
   return (
     <div className="space-y-2">
@@ -156,6 +170,9 @@ function Stage1Editor({ appId }: { appId: number }) {
     labHeadPhone: "",
   });
   const [aiResult, setAiResult] = useState<ReviewView | null>(null);
+  const [profile, setProfile] = useState<StudyProfile | null>(null);
+  const profileBaseline = useRef<string | null>(null);
+  const [profileEdited, setProfileEdited] = useState(false);
   const actionLock = useRef(false);
   const [continuing, setContinuing] = useState(false);
   const [showAiResult, setShowAiResult] = useState(false);
@@ -169,6 +186,9 @@ function Stage1Editor({ appId }: { appId: number }) {
   useEffect(() => {
     if (!app) return;
     if (initialisedFor.current === app.id) return;
+    profileBaseline.current = app.studyProfileJson ?? null;
+    setProfile(parseStudyProfile(app.studyProfileJson));
+    setProfileEdited(false);
     setForm({
       researchType: app.researchType || "",
       irbCategory: app.irbCategory || "full_board",
@@ -451,14 +471,33 @@ function Stage1Editor({ appId }: { appId: number }) {
       );
       return false;
     }
-    await saveStage1.mutateAsync({
-      id: appId,
-      ...form,
-      piEmail: form.piEmail.trim(),
-      researchType: form.researchType as ResearchType,
-      irbCategory: form.irbCategory as "exempt" | "expedited" | "full_board",
-      labHeadApproval: form.labHeadApproval || undefined,
-    });
+    if (profileEdited && profile && !studyProfileSchema.safeParse(profile).success) {
+      toast.error(studyProfileIssue(profile, isAr));
+      document.getElementById("studyProfile")?.focus();
+      return false;
+    }
+    try {
+      const saved = await saveStage1.mutateAsync({
+        id: appId,
+        ...form,
+        ...(profileEdited ? { studyProfile: profile, previousStudyProfile: profileBaseline.current } : {}),
+        piEmail: form.piEmail.trim(),
+        researchType: form.researchType as ResearchType,
+        irbCategory: form.irbCategory as "exempt" | "expedited" | "full_board",
+        labHeadApproval: form.labHeadApproval || undefined,
+      });
+      if (profileEdited && saved.studyProfileJson !== undefined) {
+        profileBaseline.current = saved.studyProfileJson;
+        setProfile(parseStudyProfile(saved.studyProfileJson));
+        setProfileEdited(false);
+      }
+    } catch (error) {
+      if ((error as { data?: { code?: string } })?.data?.code !== "CONFLICT") throw error;
+      toast.error(isAr
+        ? "تغيّرت المسودة في مكان آخر. احتفظ بتعديلاتك قبل إعادة تحميل الصفحة."
+        : "This draft changed elsewhere. Copy your edits before reloading the page.");
+      return false;
+    }
     return true;
   };
   const handleSaveAndReview = async () => {
@@ -509,6 +548,8 @@ function Stage1Editor({ appId }: { appId: number }) {
   const formatReviewText = (text: string) => labelStage1Text(text, isAr);
 
   const researchType = form.researchType as ResearchType;
+  const suggestedSource = researchType === "retrospective" && !form.retrospectiveDataSource.trim()
+    ? retrospectiveSourceTypes(profile, isAr) : "";
   const requirements = researchType
     ? RESEARCH_TYPE_REQUIREMENTS[researchType]
     : null;
@@ -762,6 +803,23 @@ function Stage1Editor({ appId }: { appId: number }) {
               </div>
             </div>
 
+            <fieldset id="studyProfile" className="min-w-0 scroll-mt-28 space-y-2" tabIndex={-1}
+              disabled={continuing || saveStage1.isPending}>
+              <legend className="text-sm text-muted-foreground">
+                {isAr ? "اختياري في المسودة. يمكنك إكماله قبل التقديم." : "Optional in drafts. You can finish this before submission."}
+              </legend>
+              {profileBaseline.current && !profile && !profileEdited ? (
+                <p className="text-sm" role="alert">
+                  {isAr
+                    ? "تعذّر عرض تفاصيل الدراسة المحفوظة. لن تتغيّر عند حفظ هذه الصفحة."
+                    : "Saved study details could not be displayed. Saving this page will leave them unchanged."}
+                </p>
+              ) : (
+                <StudyProfileFields value={profile} ar={isAr} piInstitution={form.piInstitution}
+                  onChange={next => { setProfile(next); setProfileEdited(true); }} />
+              )}
+            </fieldset>
+
             {/* Research-Type-Specific Fields */}
             {researchType &&
               requirements &&
@@ -855,7 +913,7 @@ function Stage1Editor({ appId }: { appId: number }) {
 
                     {researchType === "retrospective" && (
                       <div className="space-y-2">
-                        <Label className="flex items-center gap-1">
+                        <Label htmlFor="retrospectiveDataSource" className="flex items-center gap-1">
                           {isAr ? "مصدر البيانات *" : "Data Source *"}{" "}
                           <AlertCircle className="h-3 w-3 text-red-500" />
                         </Label>
@@ -866,8 +924,8 @@ function Stage1Editor({ appId }: { appId: number }) {
                           name="retrospectiveDataSource"
                           placeholder={
                             isAr
-                              ? "صف من أين سيتم الحصول على المعلومات"
-                              : "Describe where the information will be obtained from"
+                              ? "صف نوع البيانات دون أسماء الجهات أو الأشخاص"
+                              : "Describe the data type without site or participant names"
                           }
                           value={form.retrospectiveDataSource}
                           onChange={e =>
@@ -878,6 +936,14 @@ function Stage1Editor({ appId }: { appId: number }) {
                           }
                           rows={3}
                         />
+                        {suggestedSource && (
+                          <Button type="button" size="sm" variant="outline" disabled={continuing}
+                            className="h-auto max-w-full whitespace-normal py-2 text-start"
+                            onClick={() => setForm(current => current.retrospectiveDataSource.trim()
+                              ? current : { ...current, retrospectiveDataSource: suggestedSource })}>
+                            {isAr ? "استخدام أنواع المصادر" : "Use source types"} · {suggestedSource}
+                          </Button>
+                        )}
                       </div>
                     )}
 
@@ -1146,9 +1212,10 @@ function Stage1Editor({ appId }: { appId: number }) {
               >
                 <ArrowLeft className="h-4 w-4 me-1" /> {isAr ? "رجوع" : "Back"}
               </Button>
-              <div className="flex gap-3 flex-wrap">
+              <div className="flex min-w-0 max-w-full flex-wrap gap-3">
                 <Button
                   variant="outline"
+                  className="h-auto min-h-9 max-w-full whitespace-normal"
                   onClick={handleSaveAndReview}
                   disabled={aiBusy || continuing || uploading}
                 >
@@ -1192,6 +1259,7 @@ function Stage1Editor({ appId }: { appId: number }) {
                     </Button>
                   )}
                 <Button
+                  className="h-auto min-h-9 max-w-full whitespace-normal"
                   onClick={() => void handleContinue()}
                   disabled={aiBusy || continuing || uploading}
                 >

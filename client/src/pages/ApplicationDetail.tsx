@@ -39,6 +39,7 @@ import type {
 } from "@shared/types";
 import RelatedLiterature from "@/components/RelatedLiterature";
 import { StudyLifecycle } from "@/components/StudyLifecycle";
+import { StudyProfileSummary } from "@/components/StudyProfileSummary";
 
 function RetractionPanel({ id, senior }: { id: number; senior: boolean }) {
   const ar = useT().lang === "ar";
@@ -375,6 +376,21 @@ export default function ApplicationDetail() {
                 )}
               </CardContent>
             </Card>
+
+            {app.studyProfileJson && (
+              <Card className="print:hidden">
+                <CardHeader>
+                  <CardTitle className="text-lg">{isAr ? "تفاصيل الدراسة ومواقعها" : "Study details and sites"}</CardTitle>
+                  <p className="text-xs text-muted-foreground">
+                    {isAr ? "بيانات خاصة أدخلها الباحث. تحقق من الأذونات المطلوبة لكل موقع."
+                      : "Private applicant report. Check the permissions required for each site."}
+                  </p>
+                </CardHeader>
+                <CardContent>
+                  <StudyProfileSummary json={app.studyProfileJson} ar={isAr} />
+                </CardContent>
+              </Card>
+            )}
 
             {/* Research-type-specific info */}
             {(app.questionnaireFileUrl ||

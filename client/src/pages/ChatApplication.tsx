@@ -1,6 +1,8 @@
 import { PrivacyNoticeLink } from "@/components/PrivacyNoticeLink";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { AIChatBox, type Message } from "@/components/AIChatBox";
+import { StudyProfileEditor } from "@/components/StudyProfileSummary";
+import { canEditApplication } from "@shared/applicationWorkflow";
 import { Navbar } from "@/components/Navbar";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -29,6 +31,7 @@ function introMessage(isAr: boolean): Message {
 
 const isProtocolField = (key: string) => STAGE2_FIELDS.some(field => field.key === key);
 function labelFor(key: string, isAr: boolean) {
+  if (key === "studyProfile") return isAr ? "تفاصيل الدراسة ومواقعها" : "Study details and sites";
   if (key.startsWith("declaration_")) return isAr ? "مراجعة الإقرارات" : "Review declarations";
   if (isProtocolField(key)) return stage2FieldLabel(key, isAr);
   return stage1FieldLabel(key === "questionnaire_file" ? "questionnaireFileUrl"
@@ -58,6 +61,7 @@ export default function ChatApplication() {
   const [manual, setManual] = useState(false);
   const fallback = useRef<HTMLDivElement>(null);
   const [sending, setSending] = useState(false);
+  const [editingProfile, setEditingProfile] = useState(false);
   const pendingUserText = useRef<string | null>(null);
   const hydrated = useRef(false);
   const inFlight = useRef(false);
@@ -82,6 +86,12 @@ export default function ChatApplication() {
   const history = trpc.chatApplication.history.useQuery(
     { applicationId: appId },
     { enabled: isAuthenticated && appId > 0, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0 },
+  );
+  // Site and investigator data stay in the private form, outside the chat payload.
+  const study = trpc.application.getById.useQuery(
+    { id: appId },
+    { enabled: isAuthenticated && appId > 0 && !!history.data?.editable && !history.isError,
+      gcTime: 0, retry: false, refetchOnMount: "always" }
   );
 
   useEffect(() => {
@@ -135,7 +145,7 @@ export default function ChatApplication() {
     messages: { role: "user" | "assistant"; content: string }[];
     lang: "ar" | "en";
   }) => {
-    if (inFlight.current) return;
+    if (inFlight.current || editingProfile) return;
     inFlight.current = true;
     setSending(true);
     setLastError(null);
@@ -156,7 +166,7 @@ export default function ChatApplication() {
   };
 
   const send = (content: string) => {
-    if (inFlight.current || !appId || !hydrated.current || history.isError || !content.trim() || content.length > 4000) return;
+    if (inFlight.current || editingProfile || !appId || !hydrated.current || history.isError || !content.trim() || content.length > 4000) return;
     const next = [...messages, { role: "user" as const, content }];
     setMessages(next);
     pendingUserText.current = content;
@@ -229,7 +239,8 @@ export default function ChatApplication() {
     );
   }
 
-  const editable = history.data?.editable !== false;
+  const editable = history.data?.editable !== false && (!study.data || canEditApplication(study.data));
+  const busy = sending || editingProfile;
   const required = new Set(missing);
   const protocolGaps = STAGE2_FIELDS.filter(({ key }) => required.has(key));
   const hasDeclarations = missing?.some(key => key.startsWith("declaration_"));
@@ -259,7 +270,7 @@ export default function ChatApplication() {
           <Button
             variant="outline"
             size="sm"
-            disabled={sending || !missing}
+            disabled={busy || !missing}
             onClick={() => setLocation(editable ? nextPath : `/application/${appId}`)}
           >
             {!editable ? (isAr ? "عرض حالة الطلب" : "View status")
@@ -290,10 +301,10 @@ export default function ChatApplication() {
                 </p>
               )}
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="outline" disabled={sending} onClick={() => setLocation(`/apply/${appId}/stage1`)}>
-                  {isAr ? "بيانات الدراسة" : "Study details"}
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => setLocation(`/apply/${appId}/stage1#principalInvestigator`)}>
+                  {isAr ? "بيانات الباحث الرئيس والمؤسسة" : "PI and institution details"}
                 </Button>
-                <Button size="sm" variant="outline" disabled={sending} onClick={() => setLocation(`/apply/${appId}/stage2`)}>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => setLocation(`/apply/${appId}/stage2`)}>
                   {isAr ? "تعديل البروتوكول" : "Edit protocol"}
                 </Button>
               </div>
@@ -302,7 +313,7 @@ export default function ChatApplication() {
                   <p className="font-medium">{isAr ? "راجع آخر التعديلات المحفوظة" : "Check the latest saved changes"}</p>
                   <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1">
                     {updated.map(key => (
-                      <button key={key} disabled={sending} className="text-primary underline" onClick={() => setLocation(requirementPath(appId, key, isProtocolField(key) ? 2 : 1))}>
+                      <button key={key} disabled={busy} className="text-primary underline" onClick={() => setLocation(requirementPath(appId, key, isProtocolField(key) ? 2 : 1))}>
                         {labelFor(key, isAr)}
                       </button>
                     ))}
@@ -311,6 +322,30 @@ export default function ChatApplication() {
               )}
             </CardContent>
           </Card>
+        )}
+
+        {editable && !history.isError && !study.isError && study.isFetchedAfterMount &&
+          study.data && study.data.applicantId === user?.id && (
+          <div className="mb-4">
+            <StudyProfileEditor
+              key={appId}
+              appId={appId}
+              json={study.data.studyProfileJson}
+              piInstitution={study.data.piInstitution}
+              ar={isAr}
+              disabled={sending || study.isFetching}
+              onEditingChange={setEditingProfile}
+              onSaved={() => {
+                const fresh = utils.chatApplication.history.getData({ applicationId: appId });
+                if (fresh) setMissing(fresh.missing);
+              }}
+            />
+          </div>
+        )}
+        {editable && study.isError && (
+          <Button type="button" variant="outline" className="mb-4" onClick={() => void study.refetch()}>
+            {isAr ? "إعادة تحميل تفاصيل الدراسة" : "Reload study details"}
+          </Button>
         )}
 
         {!editable && <p role="status">{isAr ? "المحادثة للقراءة فقط بعد التقديم." : "This conversation is read-only after submission."}</p>}
@@ -331,7 +366,7 @@ export default function ChatApplication() {
                       {isAr ? "ستظهر رسالتك الأخيرة للمراجعة قبل استخدامها." : "You can review your last message before using it."}
                     </p>
                   )}
-                  <Button size="sm" className="whitespace-normal h-auto" onClick={() => {
+                  <Button size="sm" disabled={busy} className="whitespace-normal h-auto" onClick={() => {
                     const gap = protocolGaps[0];
                     if (gap && pendingUserText.current && user) {
                       // Private temporary handoff. Never put an answer in the URL or browser history.
@@ -344,7 +379,7 @@ export default function ChatApplication() {
                   </Button>
                 </>
               )}
-              <Button size="sm" variant="outline" className="ms-2" onClick={retry} disabled={sending}>
+              <Button size="sm" variant="outline" className="ms-2" onClick={retry} disabled={busy}>
                 <RefreshCw className="h-3.5 w-3.5 me-1" />
                 {isAr ? "إعادة" : "Retry"}
               </Button>
@@ -369,7 +404,7 @@ export default function ChatApplication() {
         <AIChatBox
           key={appId}
           messages={messages}
-          readOnly={!editable}
+          readOnly={!editable || editingProfile}
           isLoading={sending || history.isLoading || history.isError || !hydrated.current}
           onSendMessage={send}
           placeholder={

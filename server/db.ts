@@ -644,7 +644,7 @@ export async function submitApplicationForReview(applicationId: number, applican
     await notifyPool(tx, applicantId, applicationId);
     await tx.update(applications).set({ status: nextStatus, submittedAt: now, humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null, ...(app.submittedAt ? { submissionCount: sql`${applications.submissionCount} + 1` } : {}) }).where(eq(applications.id, applicationId));
     const [version] = await tx.select({ max: sql<number>`COALESCE(MAX(${applicationVersions.version}), 0)` }).from(applicationVersions).where(eq(applicationVersions.applicationId, applicationId));
-    const snapshot = Object.fromEntries([...GATEWAY_FIELDS, ...STAGE2_FIELDS, "nbceCertificateUrl",
+    const snapshot = Object.fromEntries([...GATEWAY_FIELDS, ...STAGE2_FIELDS, "studyProfileJson", "nbceCertificateUrl",
       "declarationCompletedAt", "declarationHonesty", "declarationNbceCertification",
       "declarationConsentTruth", "declarationAcceptPolicy"].map(k => [k, app[k as keyof Application]]));
     const submittedContent = await draftRevision(tx, app);

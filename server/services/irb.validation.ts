@@ -1,4 +1,5 @@
 import { preparationEnabled } from "./intake";
+import { parseStudyProfile, studyProfileIssue } from "../../shared/studyProfile";
 import { canEditApplication } from "../../shared/applicationWorkflow";
 import type { Application } from "../../drizzle/schema";
 
@@ -21,6 +22,11 @@ function isBlank(value: string | null | undefined): boolean {
 
 export function listMissingRequirements(app: Application): string[] {
   const missing: string[] = [];
+
+  if (app.studyProfileJson != null) {
+    const profile = parseStudyProfile(app.studyProfileJson);
+    if (!profile || studyProfileIssue(profile, false)) missing.push("studyProfile");
+  }
 
   if (!app.declarationHonesty) missing.push("declaration_honesty");
   if (!app.declarationNbceCertification) missing.push("declaration_nbce_certification");

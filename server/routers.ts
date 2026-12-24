@@ -8,6 +8,7 @@ import { blindApplication, blindVersion } from "./services/decisionPrivacy";
 import { certificateRegisterRouter } from "./services/certificateRegister";
 import { chairRouter } from "./services/chair";
 import { canOfferExpedited } from "./services/expeditedEligibility";
+import { studyProfileSchema, type StudyProfile } from "../shared/studyProfile";
 import { governanceRouter, revokeAdministrator, revokeAdministratorInput, seniorProcedure, appointmentInput, appoint, permitRevision, qualified, canReviewAppeal, assignedReviews } from "./services/governance";
 import { canEditApplication, type ApplicationEditState } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
@@ -235,7 +236,30 @@ async function requireEditableUpload(user: NonNullable<TrpcContext["user"]>, app
   assertApplicantCanEdit(app);
 }
 
+const previousStudyProfile = z.string().max(100_000).nullable();
+
+function studyProfileChange(current: string | null, previous: string | null | undefined, value: StudyProfile | null) {
+  if ((current ?? null) !== previous)
+    throw new TRPCError({ code: "CONFLICT", message: "Study sites changed. Reload the application before editing them." });
+  if (!value) return null;
+  // A site used only for analysis must not retain a hidden data source after a role change.
+  return JSON.stringify({ ...value, sites: value.sites.map(site => site.role === "conduct" ? { ...site, source: "" } : site) });
+}
+
 const applicationRouter = router({
+  saveStudyProfile: protectedProcedure
+    .input(z.object({
+      id: z.number().int().positive(), studyProfile: studyProfileSchema.nullable(), previous: previousStudyProfile,
+    }).strict())
+    .mutation(async ({ ctx, input }) => {
+      const app = await db.getApplicationById(input.id);
+      if (!app || app.applicantId !== ctx.user.id) throw new TRPCError({ code: "NOT_FOUND" });
+      assertApplicantCanEdit(app);
+      const studyProfileJson = studyProfileChange(app.studyProfileJson, input.previous, input.studyProfile);
+      await db.updateEditableApplication(input.id, ctx.user.id, { studyProfileJson }, app);
+      return { success: true, studyProfileJson };
+    }),
+
   create: protectedProcedure
     .input(z.object({
       intakeChannel: z.enum(["traditional", "chatbot"]).optional(),
@@ -363,6 +387,8 @@ const applicationRouter = router({
   saveStage1: protectedProcedure
     .input(z.object({
       id: z.number().int().positive(),
+      studyProfile: studyProfileSchema.nullable().optional(),
+      previousStudyProfile: previousStudyProfile.optional(),
       researchType: z.enum(IRB_REQUIREMENTS.studyTypes),
       irbCategory: z.enum(IRB_REQUIREMENTS.irbCategories),
       researchTitle: z.string().trim().min(1).max(2000),
@@ -395,7 +421,11 @@ const applicationRouter = router({
         throw new TRPCError({ code: "BAD_REQUEST", message: "Data source is required for Retrospective Study research type" });
       }
 
+      const profile = input.studyProfile === undefined ? {} : {
+        studyProfileJson: studyProfileChange(app.studyProfileJson, input.previousStudyProfile, input.studyProfile),
+      };
       await db.updateEditableApplication(input.id, ctx.user.id, {
+        ...profile,
         researchType: input.researchType as any,
         irbCategory: input.irbCategory as any,
         researchTitle: input.researchTitle,
@@ -421,7 +451,7 @@ const applicationRouter = router({
           : {}),
       }, app);
 
-      return { success: true };
+      return { success: true, ...profile };
     }),
 
   // Ownership, incomplete-input checks and cached reviews do not consume AI quota.

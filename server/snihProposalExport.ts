@@ -38,6 +38,7 @@ import { z } from "zod";
 import { fenceUserData } from "./aiReview";
 import { invokeLLM, safeJsonParse } from "./_core/llm";
 import { AUTHOR, BRAND, PLATFORM } from "@shared/branding";
+import { privateStudyDetails } from "./applicationExport";
 
 // ---------------------------------------------------------------------------
 // AI content shape
@@ -593,6 +594,8 @@ export async function generateSnihProposalDocx(
   const refs = content.references.length
     ? content.references
     : fallbackContent(app).references;
+  // Render these fields locally in both draft modes, outside the provider context.
+  const study = privateStudyDetails(app.studyProfileJson);
 
   const children: (Paragraph | Table)[] = [
     // 1. Cover page
@@ -623,7 +626,12 @@ export async function generateSnihProposalDocx(
 
     // 7. Methodology
     sectionHeading("6. Methodology"),
+    ...(study?.summary.map(([name, value]) => labelLine(name, value, 22)) ?? []),
     ...bodyBlock(content.methodology),
+    ...(study?.sites.flatMap(site => [
+      subHeading(site.title),
+      ...site.details.map(([name, value]) => labelLine(name, value, 22)),
+    ]) ?? []),
 
     // 8. Ethical Considerations & Approval
     sectionHeading("7. Ethical Considerations & Approval"),

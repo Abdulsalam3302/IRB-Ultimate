@@ -232,6 +232,13 @@
       "when": 1797041300032,
       "tag": "0032_chair_profiles",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "5",
+      "when": 1797041300033,
+      "tag": "0033_study_profile",
+      "breakpoints": true
     }
   ]
 }

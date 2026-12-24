@@ -9,6 +9,7 @@ import { renderCertificateDocx, renderCertificateHtml } from "./certificateV2";
 import { invokeLLM } from "./_core/llm";
 import { fallbackContent, generateSnihProposalDocx } from "./snihProposalExport";
 import type { Application } from "../drizzle/schema";
+import { emptyStudyProfile, studyLabel, type StudyProfile } from "../shared/studyProfile";
 function app(overrides: Partial<Application> = {}): Application {
   const fields = ["researchObjectives", "methodology", "sampleSize", "targetPopulation", "inclusionCriteria", "exclusionCriteria", "dataCollectionMethods", "informedConsentProcess", "riskAssessment", "benefitAssessment", "confidentialityMeasures"];
   return { ...Object.fromEntries(fields.map(f => [f, `Applicant supplied ${f}`])), id: 5, applicantId: 2, humanDecisionByUserId: 7, humanDecisionAt: new Date("2026-01-02T03:04:05Z"), status: "approved", irbNumber: "IRB-SA-2026-00123", approvedAt: new Date("2026-01-02T03:04:05Z"), researchTitle: "Study & Arabic دراسة", principalInvestigator: "PI verified name", piInstitution: "Institution", ...overrides } as Application;
@@ -27,6 +28,65 @@ function zipText(buffer: Buffer, name: string): string {
 }
 describe("truthful generated documents", () => {
   afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
+  it("maps site, location and investigator facts to private exports only", async () => {
+    const profile: StudyProfile = {
+      sector: "Synthetic sector", specialty: "Synthetic discipline", piQualification: "Synthetic degree",
+      scope: "international",
+      sites: [
+        { name: "Site <A> & العربية", city: "Jeddah", region: "Makkah", country: "Saudi Arabia",
+          role: "both", source: "Local archive", access: "authorized", reference: "A-PRIVATE" },
+        { name: "Site B", city: "Toronto", region: "Ontario", country: "Canada",
+          role: "data", source: "External archive", access: "pending", reference: "" },
+      ],
+    };
+    const record = app({ studyProfileJson: JSON.stringify(profile) });
+    const html = renderApplicationHtml({ app: record, authors: [], audit: null });
+    const zip = await buffer(buildInspectorZip({ app: record, authors: [], audit: [] }).stream);
+    vi.stubEnv("AI_ENABLED", "1");
+    vi.mocked(invokeLLM).mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify({
+      abstract: "Draft text", piQualification: "Invented degree", sites: [{ name: "Invented site" }],
+    }) } }] } as never);
+    const draft = zipText(await generateSnihProposalDocx(record, { aiReserved: true }), "word/document.xml");
+    const offline = zipText(await generateSnihProposalDocx(record), "word/document.xml");
+    for (const text of [html, zipText(zip, "application.html"), draft, offline]) {
+      for (const field of [profile.sector, profile.specialty, profile.piQualification, studyLabel("scope", profile.scope, false),
+        "Site &lt;A&gt; &amp; العربية", "Jeddah, Makkah, Saudi Arabia", "Toronto, Ontario, Canada",
+        "Local archive", "External archive", "A-PRIVATE", studyLabel("role", "data", false), studyLabel("access", "pending", false)])
+        expect(text).toContain(field);
+      expect(text.indexOf("A-PRIVATE")).toBeLessThan(text.indexOf("Site B"));
+      expect(text).not.toMatch(/<A>|Invented degree|Invented site/);
+    }
+    expect(invokeLLM).toHaveBeenCalledTimes(1);
+    const cert = { app: record, applicantName: null, applicantEmail: null, redactForPublic: true };
+    for (const text of [JSON.stringify(vi.mocked(invokeLLM).mock.calls), zipText(zip, "decision.html"),
+      zipText(zip, "manifest.json"), renderCertificateHtml(cert), zipText(await renderCertificateDocx(cert), "word/document.xml")]) {
+      expect(text).not.toMatch(/Synthetic sector|Synthetic discipline|Synthetic degree|A-PRIVATE|Jeddah|Toronto|Local archive|External archive/);
+    }
+  });
+  it("does not invent profile details for legacy or damaged submissions", async () => {
+    for (const studyProfileJson of [null, "{broken", JSON.stringify(emptyStudyProfile())]) {
+      const record = app({ studyProfileJson });
+      const html = renderApplicationHtml({ app: record, authors: [], audit: null });
+      const xml = zipText(await generateSnihProposalDocx(record), "word/document.xml");
+      for (const text of [html, xml]) {
+        expect(text).toContain("Applicant supplied methodology");
+        expect(text).not.toMatch(/PI qualification|Geographic scope|Site name|\{broken/);
+      }
+    }
+  });
+  it("keeps a conduct-only site separate from the source on a partially completed draft", async () => {
+    const profile = emptyStudyProfile();
+    profile.specialty = "Population health";
+    Object.assign(profile.sites[0], { name: "University", role: "conduct", source: "Former source" });
+    const record = app({ status: "draft", studyProfileJson: JSON.stringify(profile) });
+    const html = renderApplicationHtml({ app: record, authors: [], audit: null });
+    const xml = zipText(await generateSnihProposalDocx(record), "word/document.xml");
+    for (const text of [html, xml]) {
+      expect(text).toContain("Study conduct only");
+      expect(text).toContain("Population health");
+      expect(text).not.toMatch(/Former source|PI qualification/);
+    }
+  });
   it("never renders a draft, absent approval date, or invalid date as approved", () => {
     for (const override of [{ status: "draft" }, { approvedAt: null }, { approvedAt: new Date(NaN) }, { irbNumber: null }, { humanDecisionByUserId: null }, { humanDecisionAt: null }, { humanDecisionByUserId: 2 }, { status: "retracted", retractedAt: null }, { status: "retracted", retractedByUserId: 9, retractedAt: new Date(0) }, { status: "retracted", retractedByUserId: 2, retractedAt: new Date("2026-01-08") }, { status: "retracted", retractedAt: new Date("2026-01-08") }, { irbNumber: "../invalid" }]) {
       expect(() => renderCertificateHtml({ app: app(override as never), applicantName: null, applicantEmail: null })).toThrow();

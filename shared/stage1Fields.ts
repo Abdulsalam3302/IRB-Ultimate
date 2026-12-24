@@ -1,4 +1,5 @@
 export const STAGE1_FIELD_LABELS: Record<string, [string, string]> = {
+  studyProfile: ["Study sites and data sources", "مواقع الدراسة ومصادر البيانات"],
   researchType: ["Research type", "نوع البحث"],
   irbCategory: ["Requested review category", "فئة المراجعة المطلوبة"],
   researchTitle: ["Research title", "عنوان البحث"],

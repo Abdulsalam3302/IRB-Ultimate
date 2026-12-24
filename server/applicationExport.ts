@@ -11,6 +11,7 @@ import archiver from "archiver";
 import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
 import type { Application } from "../drizzle/schema";
+import { parseStudyProfile, studyLabel } from "../shared/studyProfile";
 import { hasDecisionProvenance, isCertificateEligibleStatus, renderCertificateHtml } from "./certificateV2";
 import { documentText } from "./_core/documentText";
 
@@ -35,6 +36,38 @@ function row(label: string, value: unknown, opts: { wide?: boolean } = {}): stri
   </tr>`;
 }
 
+/** Only applicant-supplied fields for the private application and proposal.
+ * Keep each site's data source, permission and reference together. */
+export function privateStudyDetails(json?: string | null) {
+  const profile = parseStudyProfile(json);
+  if (!profile) return null;
+  const text = (value: string) => documentText(value).replace(/\s+/g, " ").trim();
+  const label = (key: Parameters<typeof studyLabel>[0], value: string) =>
+    value ? text(studyLabel(key, value, false)) : "";
+  const fields = (pairs: [string, string][]) => pairs.filter(([, value]) => value);
+  // An untouched draft starts with a local scope and one empty Saudi site.
+  // Do not turn these defaults into a reported location or permission.
+  const sites = profile.sites.filter(s => s.name || s.city || s.region || s.reference || (s.role !== "conduct" && s.source));
+  const summary = fields([
+    ["Research sector", label("sector", profile.sector)],
+    ["Discipline or specialty", label("specialty", profile.specialty)],
+    ["PI qualification", label("piQualification", profile.piQualification)],
+    ["Geographic scope", sites.length ? label("scope", profile.scope) : ""],
+  ]);
+  const locations = sites.map((site, index) => ({
+    title: `Site ${index + 1}`,
+    details: fields([
+      ["Site name", text(site.name)],
+      ["Location", [text(site.city), label("region", site.region), text(site.country)].filter(Boolean).join(", ")],
+      ["Role", label("role", site.role)],
+      ["Data source", site.role === "conduct" ? "" : label("source", site.source)],
+      ["Access reported by applicant", label("access", site.access)],
+      ["Site reference", text(site.reference)],
+    ]),
+  }));
+  return summary.length || locations.length ? { summary, sites: locations } : null;
+}
+
 interface ExportData {
   app: Application;
   authors: Array<{ name: string; email: string; institution?: string | null; department?: string | null; country?: string | null }>;
@@ -45,6 +78,7 @@ interface ExportData {
 
 export function renderApplicationHtml(data: ExportData): string {
   const { app, authors, audit, applicantName, applicantEmail } = data;
+  const study = privateStudyDetails(app.studyProfileJson);
   const unverified = isCertificateEligibleStatus(app.status) && !hasDecisionProvenance(app);
   const number = verifiedNumber(app);
   const status = unverified ? "Independent committee verification required" : String(app.status || "—");
@@ -133,11 +167,18 @@ export function renderApplicationHtml(data: ExportData): string {
   ${row("PI Email", app.piEmail)}
   ${row("Institution", app.piInstitution)}
   ${row("Department", app.piDepartment)}
+  ${study?.summary.map(([name, value]) => row(name, value)).join("") ?? ""}
   ${row("Funding Source", app.fundingSource)}
   ${row("Estimated Duration", app.estimatedDuration)}
   ${app.clinicalTrialDetails ? row("Clinical Trial Details", app.clinicalTrialDetails) : ""}
   ${app.retrospectiveDataSource ? row("Retrospective Data Source", app.retrospectiveDataSource) : ""}
 </table>
+
+${study?.sites.length ? `<h2>Study sites and data sources</h2>
+${study.sites.map(site => `<table>
+  <caption style="text-align:left;font-weight:bold;color:#064e3b">${site.title}</caption>
+  ${site.details.map(([name, value]) => row(name, value)).join("")}
+</table>`).join("")}` : ""}
 
 <h2>Co-Investigators &amp; Authors</h2>
 <table>${authorRows}</table>

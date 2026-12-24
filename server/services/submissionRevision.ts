@@ -51,7 +51,9 @@ export async function draftRevision(reader: Reader, app: Application) {
     .orderBy(fileUploads.id);
   const revision = createHash("sha256")
     .update(
-      JSON.stringify(["draft-v1", FIELDS.map(k => app[k]), authorIds, files])
+      // Preserve the exact prior hash for submissions created before site capture.
+      JSON.stringify(["draft-v1", FIELDS.map(k => app[k]), authorIds, files,
+        ...(app.studyProfileJson != null ? [app.studyProfileJson] : [])])
     )
     .digest("hex");
   return revision;

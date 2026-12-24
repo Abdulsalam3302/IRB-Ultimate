@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { inArray } from "drizzle-orm";
 import * as db from "./db";
 import { formalSubmissionRevision } from "./services/submissionRevision";
+import { emptyStudySite, parseStudyProfile, type StudyProfile } from "../shared/studyProfile";
 import { appRouter } from "./routers";
 import { normalizeStorageKey } from "./storage";
 import { listMissingRequirements, STAGE2_FIELDS } from "./services/irb.validation";
@@ -77,6 +78,40 @@ run("transactional workflow authority and privacy (isolated local database)", ()
       }
     }
     await db.closeDatabase();
+  });
+
+  it("keeps hospital and conduct sites private, revision-bound and editable only by the draft applicant", async () => {
+    const app = await application({ status: "stage2_pending" });
+    const api = caller(applicant).application;
+    const id = app.id;
+    const consent = await permission(app);
+    const studyProfile: StudyProfile = {
+      sector: "Healthcare", specialty: "Surgery", piQualification: "MD", scope: "international",
+      sites: [
+        { ...emptyStudySite(), name: "Synthetic hospital", region: "Riyadh", role: "data",
+          source: "Hospital records", reference: "Records department", access: "authorized" },
+        { ...emptyStudySite(), name: "Synthetic research center", country: "Oman", role: "conduct", source: "stale source" },
+      ],
+    };
+    const save = { id, studyProfile, previous: null };
+    await expect(caller(outsider).application.saveStudyProfile(save)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(api.saveStudyProfile({ ...save, studyProfile: { ...studyProfile, sites: Array(31).fill(studyProfile.sites[0]) } }))
+      .rejects.toMatchObject({ code: "BAD_REQUEST" });
+    const partial = await api.saveStudyProfile({ ...save, studyProfile: { ...studyProfile, sites: [] } });
+    expect(listMissingRequirements((await db.getApplicationById(id))!)).toContain("studyProfile");
+    await expect(api.saveStudyProfile(save)).rejects.toMatchObject({ code: "CONFLICT" });
+    const { studyProfileJson } = await api.saveStudyProfile({ ...save, previous: partial.studyProfileJson });
+    const current = (await db.getApplicationById(id))!;
+    expect(parseStudyProfile(current.studyProfileJson)?.sites[1].source).toBe("");
+    expect(await permission(current)).not.toEqual(consent);
+    await expect(db.submitApplicationForReview(id, applicant.id, consent)).rejects.toMatchObject({ code: "CONFLICT" });
+    await db.submitApplicationForReview(id, applicant.id, await permission(current));
+    const [version] = await db.getApplicationVersions(id);
+    expect(JSON.parse(version.snapshot).studyProfileJson).toBe(studyProfileJson);
+    expect((await caller(humans[0]).application.getById({id})).studyProfileJson).toBe(studyProfileJson);
+    await expect(caller(outsider).application.getById({id})).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(api.saveStudyProfile({ id, studyProfile: null, previous: studyProfileJson })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(JSON.stringify(await db.getAuditLogByApplication(id))).not.toContain("Synthetic hospital");
   });
 
   it("records a version-specific private receipt without an ethics submission or declaration", async () => {

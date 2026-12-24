@@ -9,6 +9,7 @@ import {
 import { assessSubmissionQuality } from "../../shared/submissionQuality";
 
 const LABELS: Record<string, [string, string]> = {
+  studyProfile: ["Study sites and data sources", "مواقع الدراسة ومصادر البيانات"],
   researchType: ["Study type", "نوع الدراسة"],
   irbCategory: ["Requested review category", "فئة المراجعة المطلوبة"],
   researchTitle: ["Research title", "عنوان البحث"],

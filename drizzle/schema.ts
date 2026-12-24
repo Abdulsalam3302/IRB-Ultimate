@@ -106,6 +106,7 @@ export const applications = mysqlTable("applications", {
   piEmail: varchar("piEmail", { length: 320 }),
   piInstitution: varchar("piInstitution", { length: 255 }),
   piDepartment: varchar("piDepartment", { length: 255 }),
+  studyProfileJson: mediumtext("studyProfileJson"),
   fundingSource: varchar("fundingSource", { length: 255 }),
   estimatedDuration: varchar("estimatedDuration", { length: 128 }),
   stage1AiScore: int("stage1AiScore"),

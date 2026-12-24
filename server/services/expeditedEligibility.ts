@@ -1,5 +1,6 @@
 import type { Application } from "../../drizzle/schema";
 import { getRequiredFieldIssue } from "../../shared/applicationRequirements";
+import { parseStudyProfile, studyProfileIssue } from "../../shared/studyProfile";
 
 const requiredFields = [
   "researchTitle",
@@ -22,7 +23,7 @@ type Protocol = Pick<
   | "irbCategory"
   | "clinicalTrialDetails"
   | "retrospectiveDataSource"
->;
+> & {studyProfileJson?: string | null};
 
 function normalize(text: string) {
   return text
@@ -73,6 +74,8 @@ export function canOfferExpedited(
   rejections: number
 ): boolean {
   if (route !== "standard" || rejections !== 0) return false;
+  const profile = parseStudyProfile(app.studyProfileJson);
+  if (app.studyProfileJson != null && (!profile || studyProfileIssue(profile, false))) return false;
   if (app.irbCategory !== "expedited" && app.irbCategory !== "full_board")
     return false;
   if (
@@ -97,6 +100,8 @@ export function canOfferExpedited(
     [
       ...requiredFields.map(field => app[field]),
       app.retrospectiveDataSource,
+      profile?.specialty,
+      profile?.sites.map(site => site.source).join(". "),
     ].join(". ")
   ).replace(
     /\bnon (?:interventional|invasive|identifiable)\b|\b(?:no|without) interventions?\b|غير (?:تدخلي|تداخلي|باضع)ة?|بدون تدخل|دون تدخل/g,

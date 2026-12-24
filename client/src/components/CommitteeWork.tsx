@@ -25,6 +25,41 @@ const riyadh = (locale: string) =>
   });
 const formatTime = { en: riyadh("en-GB"), ar: riyadh("ar-SA-u-ca-gregory") };
 
+const decisionTargetMinutes = 60;
+const elapsedUnits = (locale: string) => {
+  const unit = (unit: string) => new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short" });
+  return { hours: unit("hour"), minutes: unit("minute") };
+};
+const elapsedTime = { en: elapsedUnits("en-GB"), ar: elapsedUnits("ar-SA-u-nu-arab") };
+
+/** Measure the current submission round until decision, independent of claim expiry. */
+function SubmissionAge({ entry, asOfMs }: { entry: Entry; asOfMs: number }) {
+  const { lang } = useT();
+  const ar = lang === "ar";
+  if (!entry.submittedAt) return null;
+  const minutes = Math.floor((asOfMs - new Date(entry.submittedAt).getTime()) / 60_000);
+  if (!Number.isFinite(minutes) || minutes < 0) return null;
+  const units = elapsedTime[lang];
+  const duration = minutes === 0
+    ? ar ? "أقل من دقيقة" : "Under a minute"
+    : [
+        minutes >= 60 && units.hours.format(Math.floor(minutes / 60)),
+        minutes % 60 !== 0 && units.minutes.format(minutes % 60),
+      ].filter(Boolean).join(" ");
+  const timed = entry.category === "expedited" || entry.category === "exempt";
+  const nearing = timed && minutes >= decisionTargetMinutes - 15;
+  return (
+    <span className={`inline-flex flex-wrap items-center gap-1 font-medium tabular-nums ${nearing
+      ? "text-amber-800 dark:text-amber-300" : "text-foreground"}`}>
+      <Clock className="size-3.5 shrink-0" aria-hidden />
+      <time dateTime={`PT${minutes}M`}>{duration} {ar ? "منذ التقديم" : "since submission"}</time>
+      {nearing && (minutes >= decisionTargetMinutes
+        ? ar ? "· انقضت الساعة الأولى" : "· First hour elapsed"
+        : ar ? "· قاربت الساعة الأولى على الانتهاء" : "· Approaching one hour")}
+    </span>
+  );
+}
+
 type Props = {
   applicationId?: number;
   onAssigned?: (applicationId: number) => void;
@@ -117,7 +152,7 @@ export function CommitteeWork({ applicationId, onAssigned, chairAction }: Props)
         {ar ? "جار تحميل قائمة اللجنة" : "Loading committee queue"}
       </p>
     );
-  const { entries, editor, senior, next } = query.data;
+  const { entries, editor, senior, next, asOfMs } = query.data;
   if (applicationId && !entries.length) return null;
   const scopes = {
     active: ar ? "النشطة" : "Active",
@@ -156,6 +191,13 @@ export function CommitteeWork({ applicationId, onAssigned, chairAction }: Props)
               {ar ? "قائمة اللجنة المشتركة" : "Shared committee queue"}
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">{help[scope]}</p>
+            {editor && scope === "active" && (
+              <p className="mt-1 text-sm text-muted-foreground">
+                {ar
+                  ? "نستهدف البتّ في الطلبات المؤهلة خلال أقل من ٦٠ دقيقة. قد تتطلب المراجعة وقتًا أطول."
+                  : "We aim to decide eligible cases in under 60 minutes. Allow more time when needed."}
+              </p>
+            )}
           </div>
           {editor && (
             <div className="flex flex-wrap gap-1" role="group" aria-label={ar ? "حالة الطلب" : "Case status"}>
@@ -187,12 +229,13 @@ export function CommitteeWork({ applicationId, onAssigned, chairAction }: Props)
         <CaseRow
           key={[entry.id, entry.round, entry.claim, entry.claimToken, scope, lang].join("-")}
           entry={entry}
+          asOfMs={asOfMs}
           editor={editor}
           senior={senior}
           detail={!!applicationId}
           approved={scope === "approved"}
           onAssigned={onAssigned}
-          chairAction={scope === "active" && !applicationId && editor && !senior ? chairAction : undefined}
+          chairAction={scope === "active" && !applicationId && editor ? chairAction : undefined}
           busy={mutation.isPending}
           act={(command, onSuccess) => mutation.mutate(command, { onSuccess })}
         />
@@ -221,6 +264,7 @@ export function CommitteeWork({ applicationId, onAssigned, chairAction }: Props)
 
 type RowProps = {
   entry: Entry;
+  asOfMs: number | null;
   editor: boolean;
   senior: boolean;
   detail: boolean;
@@ -231,7 +275,7 @@ type RowProps = {
   act: (command: Command, onSuccess?: () => void) => void;
 };
 
-function CaseRow({ entry, editor, senior, detail, approved, onAssigned, chairAction, busy, act }: RowProps) {
+function CaseRow({ entry, asOfMs, editor, senior, detail, approved, onAssigned, chairAction, busy, act }: RowProps) {
   const { lang } = useT();
   const ar = lang === "ar";
   const [prompt, setPrompt] = useState<Prompt | null>(null);
@@ -257,11 +301,12 @@ function CaseRow({ entry, editor, senior, detail, approved, onAssigned, chairAct
           {ar ? "الجولة" : "Round"} {round}
         </span>
         {entry.category && <span>{reviewCategoryLabel(entry.category as IrbCategory, ar)}</span>}
-        {entry.submittedAt && (
+        {entry.submittedAt && Number.isFinite(new Date(entry.submittedAt).getTime()) && (
           <span>
             {stamp(entry.submittedAt)} {ar ? "بتوقيت الرياض" : "Riyadh"}
           </span>
         )}
+        {editor && active && asOfMs != null && <SubmissionAge entry={entry} asOfMs={asOfMs} />}
         {editor && (
           <Badge className="ms-auto" variant={claim === "mine" ? "default" : "secondary"}>
             {approved ? (ar ? "موافق عليه" : "Approved") : state[claim]}

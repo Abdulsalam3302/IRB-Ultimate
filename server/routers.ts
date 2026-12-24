@@ -7,6 +7,7 @@ import { clientIpKey } from "./_core/security";
 import { blindApplication, blindVersion } from "./services/decisionPrivacy";
 import { certificateRegisterRouter } from "./services/certificateRegister";
 import { chairRouter } from "./services/chair";
+import { canOfferExpedited } from "./services/expeditedEligibility";
 import { governanceRouter, revokeAdministrator, revokeAdministratorInput, seniorProcedure, appointmentInput, appoint, permitRevision, qualified, canReviewAppeal, assignedReviews } from "./services/governance";
 import { canEditApplication, type ApplicationEditState } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
@@ -278,11 +279,14 @@ const applicationRouter = router({
       const signer = app.applicantId !== ctx.user.id && ["under_review", "pending_admin"].includes(app.status)
         ? await db.getCommitteeMemberByUserId(ctx.user.id) : null;
       const canRecord = signer && qualified(signer) && (signer.isSenior || ctx.user.role === "admin");
+      const mayExpedite = canRecord && canOfferExpedited(app, screening?.route, 0)
+        && !(await db.getReviewsByApplication(app.id)).some(review => review.status === "rejected");
       // Only the owner can see cross-application AI findings. The owner's own
       // application always has the same progress-only view as any applicant.
       return { ...blindApplication(app), decisionVerified: hasDecisionProvenance(app), applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
         submissionRevision: app.applicantId === ctx.user.id ? await submissionRevision(app) : null,
-        ...(canRecord ? { decisionRoute: screening?.route ?? "blocked" as const } : {}),
+        ...(canRecord ? { decisionRoute: screening?.route ?? "blocked" as const,
+          approvalPlan: { mayExpedite: !!mayExpedite } } : {}),
         screening: app.applicantId !== ctx.user.id && isPlatformOwner(ctx.user) ? screening : applicantScreeningView(screening) };
     }),
 
@@ -1287,6 +1291,12 @@ async function storeDecisionCertificate(app: Awaited<ReturnType<typeof db.finali
 }
 
 const adminRouter = router({
+  signingDefaults: seniorProcedure.query(async ({ ctx }) => {
+    const seat = await db.getCommitteeMemberByUserId(ctx.user.id);
+    if (!seat || !qualified(seat) || isPlatformOwner(ctx.user))
+      throw new TRPCError({ code: "FORBIDDEN" });
+    return db.signingDefaults(seat);
+  }),
   allApplications: adminProcedure.query(() => db.getAdminApplicationList()),
 
   stats: adminProcedure.query(async () => {
@@ -1302,7 +1312,9 @@ const adminRouter = router({
     signatoryAuthorizationReference:z.string().min(1).max(200),
     minutesReference:z.string().min(5).max(200),
     independent:z.literal(true), signatoryVerified:z.literal(true),
-    decisionBasis: z.enum(["delegated","minutes"]).optional(),
+    decisionBasis: z.enum(["delegated","minutes","signed_minutes","expedited_review"]).optional(),
+    signedMinutesVerified: z.literal(true).optional(),
+    expeditedEligibilityVerified: z.literal(true).optional(),
     committeeVote: committeeVote.optional(), approvalPacketVerified: z.literal(true).optional(),
     escalationResolution: z.string().trim().min(20).max(2000).optional(),
     assessedCategory:z.enum(["full_board","expedited","exempt"]), confirm:z.string().max(64)

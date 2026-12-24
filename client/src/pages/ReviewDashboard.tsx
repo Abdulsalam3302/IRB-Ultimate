@@ -30,6 +30,8 @@ export default function ReviewDashboard() {
   const chair = user?.role === "admin" && user.isOwner === true && profile.isFetchedAfterMount &&
     profile.data?.level === "admin" && profile.data.chairWorkspace;
   const signingEnabled = !!profile.data?.appointed && profile.data.issuanceEnabled;
+  const seniorSigner = user?.role === "user" && profile.isFetchedAfterMount &&
+    profile.data?.level === "senior" && !profile.data.chairWorkspace && signingEnabled;
   const authorized = isAuthenticated && !loading && !error && !profile.isError && (user?.role === "admin" || !!profile.data?.appointed);
   const senior = user?.role === "admin" || profile.data?.level==="senior";
   const [confirmed,setConfirmed] = useState<Record<number,boolean>>({});
@@ -161,8 +163,8 @@ export default function ReviewDashboard() {
             </a>}
             <CommitteeWork
               onAssigned={setTarget}
-              chairAction={chair ? item => (
-                <ChairDecision key={signingEnabled ? "decision" : "setup"} {...item} enabled={signingEnabled} />
+              chairAction={chair || seniorSigner ? item => (
+                <ChairDecision key={signingEnabled ? profile.data?.level : "setup"} {...item} enabled={signingEnabled} />
               ) : undefined}
             />
             <h2 className="mb-3 mt-7 scroll-mt-24 font-semibold" id="personal-work">{isAr ? "تكليفاتي" : "My assignments"}</h2>

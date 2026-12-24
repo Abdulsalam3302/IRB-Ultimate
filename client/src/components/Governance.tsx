@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { SeniorActionNotice, useCommitteeRefresh } from "@/components/CommitteeWork";
 import { committeeVote } from "@shared/committeeVote";
+import { DirectApproval } from "./DirectApproval";
 
 export function levelLabel(level: string | undefined, ar: boolean) {
   switch (level) {
@@ -567,6 +568,7 @@ export function SeniorQueues({
 }
 
 type CaseInfo = {
+  approvalPlan?: { mayExpedite: boolean };
   decisionRoute?: "blocked" | "standard" | "attention" | "pending";
   id: number;
   submissionCount: number;
@@ -683,11 +685,12 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
   useEffect(() => {
     if (ended) void utils.application.getById.invalidate({ id: app.id });
   }, [ended, app.id, utils]);
+  const [detailed, setDetailed] = useState(false);
   const [choice, setChoice] = useState("");
   const [chosenCategory, setCategory] = useState("");
   const category = chosenCategory || ((preferDirect || authority) ? app.irbCategory ?? "" : "");
   const [referred, setReferred] = useState(false);
-  const eligibleForDelegation = choice === "approved" && app.irbCategory === "expedited" && app.decisionRoute === "standard";
+  const eligibleForDelegation = choice === "approved" && app.irbCategory === "expedited" && app.decisionRoute === "standard" && app.approvalPlan?.mayExpedite !== false;
   const decisionBasis = category !== app.irbCategory || !choice ? undefined
     : eligibleForDelegation && !referred ? "delegated" : "minutes";
   const [minutesSelected, setMinutesSelected] = useState(false);
@@ -751,6 +754,16 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
           <p role="status">{ar ? "يلزم التحقق من سجل الفحص لهذه النسخة قبل القرار." : "Verify this version’s screening record before a decision."}</p>
         ) : app.decisionRoute === "pending" ? (
           <p role="status">{ar ? "الفحص جارٍ. ستتحدث هذه الصفحة تلقائيًا." : "Screening in progress. This page will update automatically."}</p>
+        ) : app.approvalPlan && !detailed && (app.irbCategory === "full_board" || app.irbCategory === "expedited" || app.irbCategory === "exempt") ? (
+          <DirectApproval
+            key={[app.id, app.submissionCount, app.decisionRoute, app.approvalPlan.mayExpedite, chair.data?.revision, profile.data.memberNumber].join("-")}
+            id={app.id} round={app.submissionCount} category={app.irbCategory}
+            attention={app.decisionRoute === "attention"} mayExpedite={app.approvalPlan.mayExpedite}
+            owner={profile.data.chairWorkspace} authority={authority} revision={chair.data?.revision}
+            busy={decide.isPending || decide.isSuccess}
+            onApprove={input => decide.mutate(input)}
+            onOther={() => { resetBasis(); setChoice(""); setCategory(""); setDetailed(true); }}
+          />
         ) : (
           <form
             className="space-y-4"
@@ -826,6 +839,9 @@ export function DecisionPanel({ app, preferDirect = false, onResolved }: { app: 
                 <option value="exempt">{ar ? "إعفاء" : "Exempt"}</option>
               </select>
             </label>
+            {detailed && <Button type="button" variant="outline" disabled={decide.isPending} onClick={() => setDetailed(false)}>
+              {ar ? "العودة للموافقة المباشرة" : "Back to direct approval"}
+            </Button>}
             <label>
               {ar ? "القرار الموثق" : "Recorded decision"}
               <select

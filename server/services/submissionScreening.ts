@@ -1,12 +1,12 @@
 import { availableWork, eligibleSeat, humanAccount } from "./workControl";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, inArray, lt, lte, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { applicationScreeningJobs, type ApplicationScreeningJob } from "../../drizzle/screeningSchema";
 import { applications, applicationVersions, auditLog, committeeMembers, reviewAssignments, notifications, users, type Application } from "../../drizzle/schema";
 import { getDb } from "../db";
 import { enqueueAdministrativeEmail, queueApplicationEmail } from "../emailService";
-import { getColorFromScore, normalizeReviewJson, STAGE1_REVIEW_FIELDS, type AiReviewResult } from "../aiReview";
+import { getColorFromScore, normalizeReviewJson, stageReviewPreflight, STAGE1_REVIEW_FIELDS, type AiReviewResult } from "../aiReview";
 import { evaluateStageSnapshot, stageReviewFingerprint, stageReviewInput, STAGE_REVIEW_VERSION } from "./applicationStageReview";
 import { STAGE1_FIELDS, STAGE2_FIELDS } from "./irb.validation";
 import { startAdaptivePoller, type AdaptivePoller } from "../_core/adaptivePoller";
@@ -19,6 +19,15 @@ import { draftOnly } from "./intake";
 const LEASE_MS = 120_000;
 const MAX_ATTEMPTS = 3;
 const activeStatuses = ["under_review", "pending_admin"] as const;
+
+// The swarm also reads fields outside the two stage fingerprints. Bind its
+// receipt to the entire original job, including the submission version.
+function screeningFingerprint(job: ApplicationScreeningJob) {
+  return createHash("sha256").update(JSON.stringify([
+    job.applicationId, job.applicationVersion, job.applicantId, job.snapshotJson,
+  ])).digest("hex");
+}
+
 const submittedSnapshotSchema = z.object(Object.fromEntries([
   ...STAGE1_FIELDS, ...STAGE2_FIELDS, "fundingSource", "estimatedDuration", "clinicalTrialDetails", "retrospectiveDataSource", "stage1AiFeedback", "stage2AiFeedback",
 ].map(field => [field, z.string().max(field.endsWith("Feedback") ? 250_000 : 20_000).nullish()])));
@@ -74,7 +83,7 @@ async function activeContext(job: ApplicationScreeningJob) {
 }
 
 /** Commit only while both account and immutable submission are still current. */
-async function checkpoint(job: ApplicationScreeningJob, result: Record<string, unknown>, terminal?: "completed" | "escalated", lastErrorCode: string | null = null) {
+async function checkpoint(job: ApplicationScreeningJob, result: Record<string, unknown>, terminal?: "completed" | "escalated" | "pending", lastErrorCode: string | null = null) {
   const db = await getDb(); if (!db) throw new Error("screening_storage_unavailable");
   return db.transaction(async tx => {
     // Same user→application order as erasure. A late result cannot recreate erased data.
@@ -84,7 +93,18 @@ async function checkpoint(job: ApplicationScreeningJob, result: Record<string, u
     if (!account || account.loginMethod === "deleted") {
       await tx.delete(applicationScreeningJobs).where(eq(applicationScreeningJobs.id, job.id)); return false;
     }
-    if (!app?.submittedAt || app.applicantId !== job.applicantId || !activeStatuses.includes(app.status as typeof activeStatuses[number]) || version?.version !== job.applicationVersion) {
+    const sameSubmission = app?.submittedAt && app.applicantId === job.applicantId && version?.version === job.applicationVersion;
+    if (!sameSubmission || !activeStatuses.includes(app.status as typeof activeStatuses[number])) {
+      // A decision can now beat the mail retry. Retire the reminder without
+      // replacing the assessed version's evidence with a supersession error.
+      if (sameSubmission && ["approved", "rejected", "permanently_rejected", "retracted"].includes(app.status)) {
+        const receipt = completedMailRetry(job);
+        if (receipt) {
+          await tx.update(applicationScreeningJobs).set({ status: receipt.status, leaseToken: null, leaseUntil: null })
+            .where(and(eq(applicationScreeningJobs.id, job.id), eq(applicationScreeningJobs.leaseToken, job.leaseToken!)));
+          return false;
+        }
+      }
       await tx.update(applicationScreeningJobs).set({ status: "escalated", leaseToken: null, leaseUntil: null, lastErrorCode: "submission_superseded", resultJson: JSON.stringify({ outcome: "human_review_required", reason: "Submission changed; this screening result was not applied." }) }).where(and(eq(applicationScreeningJobs.id, job.id), eq(applicationScreeningJobs.leaseToken, job.leaseToken!)));
       return false;
     }
@@ -127,6 +147,7 @@ async function checkpoint(job: ApplicationScreeningJob, result: Record<string, u
     const leaseUntil = new Date(Date.now() + LEASE_MS);
     await tx.update(applicationScreeningJobs).set({ resultJson: JSON.stringify({ ...result, inAppNotificationsQueued }), lastErrorCode,
       ...(terminal ? { status: terminal, leaseToken: null, leaseUntil: null } : { leaseUntil, nextAttemptAt: leaseUntil }),
+      ...(terminal === "pending" ? { nextAttemptAt: new Date(Date.now() + 30_000 * 2 ** (job.attempts - 1)) } : {}),
     }).where(and(eq(applicationScreeningJobs.id, job.id), eq(applicationScreeningJobs.status, "running"), eq(applicationScreeningJobs.leaseToken, job.leaseToken!)));
     // SELECT FOR UPDATE above owns this exact token. An unchanged receipt
     // (e.g. an immediate retry) can report zero affected rows on MySQL.
@@ -179,6 +200,22 @@ export async function runSubmissionScreeningBatch(options: { applicationId?: num
     let notificationRetry = false;
     try { progress.notifications = await queueSubmissionNotices(job); }
     catch { notificationRetry = true; progress.notifications = { status: job.attempts < MAX_ATTEMPTS ? "retry_pending" : "unavailable" }; }
+    const retryMail = notificationRetry && job.attempts < MAX_ATTEMPTS;
+    const notificationError = notificationRetry ? "notification_enqueue_unavailable" : null;
+    const receipt = completedMailRetry(job);
+    if (job.lastErrorCode === "notification_enqueue_unavailable") {
+      // No intermediate checkpoint: keep the completed assessment visible
+      // throughout this attempt, even if mail delivery fails again.
+      // A damaged or incompatible receipt must not be rebuilt as a pass
+      // from cached panels. The worker already attempted screening once.
+      if (!receipt) {
+        if (progress.screeningFingerprint !== screeningFingerprint(job) || progress.screeningReason === "completed")
+          progress = { notifications: progress.notifications, screeningReason: "assessment_unavailable" };
+        progress.outcome = "human_review_required";
+      }
+      const written = await checkpoint(job, progress, retryMail ? "pending" : receipt?.status ?? "escalated", notificationError);
+      return { processed: 1, outcome: written ? receipt?.outcome ?? "human_review_required" : "superseded" };
+    }
     if (!await checkpoint(job, progress)) return { processed: 1, outcome: "superseded" };
     const results: AiReviewResult[] = [];
     const blocked = screeningBlock(snapshot);
@@ -240,17 +277,12 @@ export async function runSubmissionScreeningBatch(options: { applicationId?: num
     progress.swarm = completeSwarm;
     progress.screeningReason = blocked ?? (stopProviderRequests ? "assessment_unavailable" : "completed");
     const outcome = screeningOutcome(results[0], results[1], completeSwarm, attention);
-    progress = { ...progress, outcome, attention, completedAt: typeof progress.completedAt === "string" && Number.isFinite(Date.parse(progress.completedAt)) ? progress.completedAt : new Date().toISOString() };
-    const retryMail = notificationRetry && job.attempts < MAX_ATTEMPTS;
-    const written = await checkpoint(job, progress, retryMail ? undefined : outcome === "ready_for_human_decision" ? "completed" : "escalated", notificationRetry ? "notification_enqueue_unavailable" : null);
+    progress = { ...progress, outcome, attention, screeningFingerprint: screeningFingerprint(job),
+      completedAt: typeof progress.completedAt === "string" && Number.isFinite(Date.parse(progress.completedAt)) ? progress.completedAt : new Date().toISOString() };
+    const written = await checkpoint(job, progress, retryMail ? "pending" : outcome === "ready_for_human_decision" ? "completed" : "escalated", notificationError);
     if (written && outcome === "human_review_required" && (blocked !== "no_ai_permission" || attention.length)) {
       // Escalate to administrators without exposing findings outside the confidential review workspace.
       await notifyScreeningEscalation(job.applicationId, job.applicationVersion, job.applicantId).catch(() => undefined);
-    }
-    if (written && retryMail) {
-      const db = await getDb(); if (!db) throw new Error("screening_storage_unavailable");
-      await db.update(applicationScreeningJobs).set({ status: "pending", leaseToken: null, leaseUntil: null, nextAttemptAt: new Date(Date.now() + 30_000 * 2 ** (job.attempts - 1)) })
-        .where(and(eq(applicationScreeningJobs.id, job.id), eq(applicationScreeningJobs.leaseToken, job.leaseToken!)));
     }
     return { processed: 1, outcome: written ? outcome : "superseded" };
   } catch {
@@ -297,6 +329,36 @@ export async function getSubmissionScreeningStatus(applicationId: number) {
   return decodeSubmissionScreening(job);
 }
 
+/** A mail failure alone cannot establish that the screening is complete.
+ * Revalidate both stage receipts against the exact snapshot and require
+ * both full panels, the deterministic checks and the derived outcome. */
+function validatedMailReceipt(saved: Record<string, unknown>, snapshot: ScreeningSnapshot,
+  stage1: AiReviewResult | undefined, stage2: AiReviewResult | undefined, swarm: SubmissionSwarm) {
+  if (saved.screeningReason !== "completed" || saved.inAppNotificationsQueued !== true ||
+      !z.object({ status: z.literal("retry_pending") }).strict().safeParse(saved.notifications).success ||
+      typeof saved.completedAt !== "string" || !Number.isFinite(Date.parse(saved.completedAt)) || Date.parse(saved.completedAt) > Date.now() ||
+      stage1?.status !== "completed" || stage2?.status !== "completed" ||
+      swarmPasses.some(pass => swarm[pass] === "unavailable") || screeningBlock(snapshot)) return false;
+  for (const stage of [1, 2] as const) {
+    const review = stage === 1 ? stage1 : stage2;
+    const raw = saved[stage === 1 ? "stage1" : "stage2"] as Record<string, unknown>;
+    const data = stageReviewInput(stage, snapshot);
+    if (!review.reviewedAt || Date.parse(review.reviewedAt) > Date.parse(saved.completedAt) ||
+        raw.reviewVersion !== STAGE_REVIEW_VERSION || raw.inputFingerprint !== stageReviewFingerprint(stage, data) ||
+        raw.passed !== review.passed || !Array.isArray(raw.issues) || raw.issues.length || stageReviewPreflight(stage, data)) return false;
+  }
+  const flags = attentionFlags(snapshot);
+  return Array.isArray(saved.attention) && JSON.stringify(saved.attention) === JSON.stringify(flags) &&
+    saved.outcome === screeningOutcome(stage1, stage2, swarm, flags);
+}
+
+function completedMailRetry(job: ApplicationScreeningJob) {
+  if (job.lastErrorCode !== "notification_enqueue_unavailable" || job.status !== "running") return;
+  const { route, status, outcome } = decodeSubmissionScreening(job);
+  if ((route === "standard" || route === "attention") && (status === "completed" || status === "escalated") && outcome)
+    return { status, outcome };
+}
+
 /** Only the current, consented version can reach the decision desk. */
 export function decodeSubmissionScreening(job: ApplicationScreeningJob) {
   let saved: Record<string, unknown> = {};
@@ -308,15 +370,19 @@ export function decodeSubmissionScreening(job: ApplicationScreeningJob) {
   const outcome = finished ? stage1 && stage2 && saved.outcome === "ready_for_human_decision"
     ? screeningOutcome(stage1, stage2, swarm, attention) : "human_review_required" : undefined;
 
-  let consented = false;
-  try { consented = parseScreeningSnapshot(job).allowAiScreening === true; } catch { /* malformed snapshot */ }
-  const route = !consented || job.lastErrorCode === "submission_superseded" ? "blocked" as const
-    : job.status === "pending" || job.status === "running" ? "pending" as const
+  let snapshot: ScreeningSnapshot | undefined;
+  try { snapshot = parseScreeningSnapshot(job); } catch { /* malformed snapshot */ }
+  const active = job.status === "pending" || job.status === "running";
+  const mailOnly = active && job.lastErrorCode === "notification_enqueue_unavailable" && snapshot?.allowAiScreening === true &&
+    saved.screeningFingerprint === screeningFingerprint(job) &&
+    validatedMailReceipt(saved, snapshot, stage1, stage2, swarm);
+  const route = !snapshot?.allowAiScreening || job.lastErrorCode === "submission_superseded" ? "blocked" as const
+    : active && !mailOnly ? "pending" as const
     : !outcome ? "blocked" as const
-    : job.status === "completed" && outcome === "ready_for_human_decision" &&
+    : (job.status === "completed" || mailOnly) && outcome === "ready_for_human_decision" &&
       saved.screeningReason === "completed" && Array.isArray(saved.attention) && saved.attention.length === 0
       ? "standard" as const : "attention" as const;
-  return { route, version: job.applicationVersion, status: outcome ? (outcome === "ready_for_human_decision" ? "completed" as const : "escalated" as const) : job.status,
+  return { route, version: job.applicationVersion, status: outcome && (!active || mailOnly) ? (outcome === "ready_for_human_decision" ? "completed" as const : "escalated" as const) : job.status,
     ...(saved.screeningReason === "no_ai_permission" ? { localChecksOnly: true } : {}),
     outcome, stage1, stage2, ...(finished && saved.swarm ? { swarm } : {}),
     ...(attention.length ? { attention: attention.map(id => ({ id, titleEn: ATTENTION_CHECKS[id][0], titleAr: ATTENTION_CHECKS[id][1] })) } : {}),

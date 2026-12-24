@@ -252,6 +252,8 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
   return {
     editor,
     senior,
+    // One reference time for all active rows, refreshed by the queue poll.
+    asOfMs: editor && !paused && !approved ? now.getTime() : null,
     entries,
     next: rows.length > pageSize ? page[page.length - 1].id : null,
   };

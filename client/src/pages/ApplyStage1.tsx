@@ -62,7 +62,7 @@ import {
   RESEARCH_TYPE_LABELS,
   RESEARCH_TYPE_REQUIREMENTS,
 } from "@shared/types";
-import type { ResearchType } from "@shared/types";
+import type { IrbCategory, ResearchType } from "@shared/types";
 
 interface AuthorForm {
   name: string;
@@ -85,6 +85,33 @@ export default function ApplyStage1() {
   const { id } = useParams<{ id: string }>();
   const appId = /^\d+$/.test(id || "") ? Number(id) : 0;
   return <Stage1Editor appId={appId} key={appId} />;
+}
+
+export function ProvisionalReviewPath({ category, isAr }: { category: IrbCategory; isAr: boolean }) {
+  return (
+    <div className="space-y-2">
+      <Label htmlFor="irbCategory">
+        {isAr ? "مسار المراجعة المبدئي" : "Provisional review path"}
+      </Label>
+      <output
+        id="irbCategory"
+        tabIndex={-1}
+        aria-describedby="review-path-help"
+        className="flex min-h-10 items-center rounded-md border bg-muted/50 px-3 py-2 text-sm"
+      >
+        {reviewCategoryLabel(category, isAr)}
+      </output>
+      <p id="review-path-help" className="text-sm text-muted-foreground">
+        {category === "full_board"
+          ? isAr
+            ? "تظهر المراجعة الكاملة افتراضيًا. بعد التقديم، يمكن للجنة تقييم أهلية دراستك للمراجعة المعجّلة."
+            : "Full board is the default. After submission, the committee can assess whether your study qualifies for expedited review."
+          : isAr
+            ? "تحدّد اللجنة مسار المراجعة المناسب بعد التقديم."
+            : "The committee confirms the appropriate review path after submission."}
+      </p>
+    </div>
+  );
 }
 
 function Stage1Editor({ appId }: { appId: number }) {
@@ -553,8 +580,8 @@ function Stage1Editor({ appId }: { appId: number }) {
             </CardTitle>
             <CardDescription>
               {isAr
-                ? "اختر تصميم الدراسة وأكمل بيانات الباحث. تحدد اللجنة المخولة مسار المراجعة."
-                : "Choose your study design and complete the investigator details. The authorized committee determines the review pathway."}
+                ? "اختر تصميم الدراسة وأكمل بيانات الباحث."
+                : "Choose your study design and complete the investigator details."}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
@@ -584,22 +611,7 @@ function Stage1Editor({ appId }: { appId: number }) {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-2">
-                <Label>
-                  {isAr ? "فئة مراجعة IRB *" : "IRB Review Category *"}
-                </Label>
-                <div tabIndex={-1} id="irbCategory" className="flex items-center h-10 px-3 rounded-md border bg-muted/50 text-sm">
-                  {reviewCategoryLabel(
-                    form.irbCategory as "full_board" | "expedited" | "exempt",
-                    isAr
-                  )}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {isAr
-                    ? "تتحقق اللجنة المخولة من فئة المراجعة المناسبة."
-                    : "The authorized committee confirms the appropriate review category."}
-                </p>
-              </div>
+              <ProvisionalReviewPath category={form.irbCategory as IrbCategory} isAr={isAr} />
             </div>
 
             <div className="space-y-2">

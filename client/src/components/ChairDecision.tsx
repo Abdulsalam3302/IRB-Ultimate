@@ -58,8 +58,8 @@ export function ChairDecisionDialog({ id, round, dismiss }: Case & { dismiss: ()
   const app = application.data;
   const fresh = profile.isFetchedAfterMount && application.isFetchedAfterMount;
   const failed = profile.isError || application.isError;
-  const allowed = profile.data?.chairWorkspace && profile.data.level === "admin" &&
-    profile.data.appointed && profile.data.issuanceEnabled;
+  const allowed = profile.data?.appointed && profile.data.issuanceEnabled &&
+    (profile.data.chairWorkspace ? profile.data.level === "admin" : profile.data.level === "senior");
   const current = app && app.id === id && app.submissionCount === round && !!app.submittedAt &&
     !app.humanDecisionAt && ["pending_admin", "under_review"].includes(app.status) && !!app.decisionRoute;
   const stale = fresh && !failed && (!allowed || !current);

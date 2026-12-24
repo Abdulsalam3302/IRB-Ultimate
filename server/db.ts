@@ -1,6 +1,7 @@
 import { availableWork, assertActionable, notifyPool, notifyAdministrators } from "./services/workControl";
 import { workClaims } from "../drizzle/workSchema";
 import { committeeVote, type CommitteeVote } from "../shared/committeeVote";
+import { canOfferExpedited } from "./services/expeditedEligibility";
 import { draftRevision, formalSubmissionRevision } from "./services/submissionRevision";
 import type { ScreeningConsent } from "../shared/submissionConsent";
 import { retryWriteConflict } from "./services/retryWriteConflict";
@@ -715,9 +716,30 @@ export function validDecisionReferences(record: DecisionReferences) {
     valid(record.minutesReference, 5);
 }
 
+// Only the current signer's own, still-current appointment may supply defaults.
+// A new appointment never inherits a predecessor's or a chair's credentials.
+export async function signingDefaults(seat: CommitteeMember) {
+  const empty = { issuingInstitution: seat.institution ?? "", ncbeRegistrationReference: "", signatoryAuthorizationReference: "" };
+  const db = await getDb();
+  if (!db || !seat.appointedAt || !seat.isActive) return empty;
+  const [last] = await db.select({ details: auditLog.details }).from(auditLog)
+    .where(and(eq(auditLog.userId, seat.userId), eq(auditLog.action, "admin_approved")))
+    .orderBy(desc(auditLog.id)).limit(1);
+  if (!last?.details) return empty;
+  try {
+    const data = JSON.parse(last.details);
+    if (data.authorityRevision || data.appointmentId !== seat.id ||
+        data.appointedAt !== seat.appointedAt.toISOString() || !validDecisionReferences(data)) return empty;
+    const { issuingInstitution, ncbeRegistrationReference, signatoryAuthorizationReference } = data as DecisionReferences;
+    return { issuingInstitution, ncbeRegistrationReference, signatoryAuthorizationReference };
+  } catch { return empty; }
+}
+
 /** Final decisions require an explicitly appointed independent human signer. */
 export async function finalizeApplicationDecision(input: DecisionReferences & {
-  decisionBasis?: "delegated" | "minutes";
+  decisionBasis?: "delegated" | "minutes" | "signed_minutes" | "expedited_review";
+  signedMinutesVerified?: true;
+  expeditedEligibilityVerified?: true;
   escalationResolution?: string; committeeVote?: CommitteeVote; approvalPacketVerified?: true;
   applicationId: number; actorUserId: number; decision: "approved" | "rejected"; notes: string; round:number; assessedCategory:NonNullable<Application["irbCategory"]>; independent:true; signatoryVerified: true;
 }) {
@@ -756,7 +778,7 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     const required = app.irbCategory === "full_board" ? 3 : 1;
     const approvals = recommendations("approved");
     const rejections = recommendations("rejected");
-    if (input.decisionBasis !== undefined && !["delegated","minutes"].includes(input.decisionBasis))
+    if (input.decisionBasis !== undefined && !["delegated","minutes","signed_minutes","expedited_review"].includes(input.decisionBasis))
       throw new TRPCError({ code:"BAD_REQUEST", message:"Unsupported decision process." });
     if (!input.decisionBasis && input.decision === "rejected" && (rejections < required || rejections <= approvals)) {
       throw new TRPCError({ code: "PRECONDITION_FAILED", message: `At least ${required} independent rejection recommendation(s) and a majority are required.` });
@@ -784,25 +806,32 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"Document how the committee addressed the escalated case before signing."});
     if (input.decision === "approved" && input.approvalPacketVerified !== true)
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"Verify the complete study packet and signed resolution before recording approval."});
-    // Expedited reviewers can refer for rejection, never reject alone.
-    // A committee can meet on a referral regardless of the requested category.
-    // Recording those minutes always requires the full vote and quorum checks.
-    const requireVote = app.irbCategory === "full_board" || input.decision === "rejected" || input.decisionBasis === "minutes";
-    // One authorized signer may record an existing signed committee decision
-    // without duplicating its votes online. Delegation never covers rejections.
-    if (input.decisionBasis === "delegated" &&
-        (app.irbCategory !== "expedited" || input.decision !== "approved" || route !== "standard" || rejections > 0))
+    // For external minutes the voter record remains in the signed original.
+    // Never synthesize counts or let a signer mix the two evidence formats.
+    const signed = input.decisionBasis === "signed_minutes";
+    const expedited = input.decisionBasis === "expedited_review";
+    if (signed !== !!input.signedMinutesVerified || expedited !== !!input.expeditedEligibilityVerified ||
+        ((signed || expedited) && (input.decision !== "approved" || input.committeeVote !== undefined)))
+      throw new TRPCError({code:"PRECONDITION_FAILED", message:"Verify the applicable approval record for this submission."});
+    if ((expedited || input.decisionBasis === "delegated") &&
+        (input.decision !== "approved" || (!expedited && app.irbCategory !== "expedited") ||
+          !canOfferExpedited(app, route, rejections)))
       throw new TRPCError({code:"PRECONDITION_FAILED",message:"Delegated review requires an eligible expedited approval with no unresolved concerns."});
+    const requireVote = !signed && !expedited &&
+      (app.irbCategory === "full_board" || input.decision === "rejected" || input.decisionBasis === "minutes");
     if (requireVote && !committeeVote.safeParse(input.committeeVote).success)
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"Record the full committee's quorum and majority from the signed minutes."});
     const status = input.decision === "approved" ? "approved" : app.submissionCount >= 2 ? "permanently_rejected" : "rejected";
     const irbNumber = input.decision === "approved" ? `IRB-SA-${new Date().getUTCFullYear()}-${randomBytes(10).toString("hex").toUpperCase()}` : null;
-    await tx.update(applications).set({ status, irbNumber, humanDecisionAt: new Date(), humanDecisionByUserId: input.actorUserId, adminNotes: input.notes || null, approvedAt: input.decision === "approved" ? new Date() : null, rejectionReason: input.decision === "rejected" ? input.notes || "Application rejected by the human committee" : null, certificateUrl: null }).where(eq(applications.id, app.id));
+    // Frozen submission and screening keep the original request. The certificate
+    // and register must show the actual review route selected by the signer.
+    const finalCategory = expedited ? "expedited" : signed ? "full_board" : app.irbCategory;
+    await tx.update(applications).set({ status, irbNumber, irbCategory: finalCategory, humanDecisionAt: new Date(), humanDecisionByUserId: input.actorUserId, adminNotes: input.notes || null, approvedAt: input.decision === "approved" ? new Date() : null, rejectionReason: input.decision === "rejected" ? input.notes || "Application rejected by the human committee" : null, certificateUrl: null }).where(eq(applications.id, app.id));
     await tx.update(reviewAssignments).set({ status: "expired" }).where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "pending")));
     await tx.delete(workClaims).where(eq(workClaims.applicationId, app.id));
     // Inform appointed members of expedited approvals in the same commit as
     // the decision, so a repeated signing attempt cannot send a second notice.
-    if (app.irbCategory === "expedited" && input.decision === "approved")
+    if (finalCategory === "expedited" && input.decision === "approved")
       await notifyPool(tx, app.applicantId, app.id, "expedited_approved");
     if (actor.user.role !== "admin") await notifyAdministrators(tx, actor.user.id, input.decision === "approved" ? "admin_approved" : "admin_rejected", app.id);
     // These references belong only to the private decision audit, never to the
@@ -814,6 +843,12 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
       action: input.decision === "approved" ? "admin_approved" : "admin_rejected",
       details: JSON.stringify({
         authorityRevision: authority?.revision,
+        appointmentId: actor.member.id,
+        appointedAt: actor.member.appointedAt,
+        requestedCategory: app.irbCategory,
+        finalCategory,
+        signedMinutesVerified: input.signedMinutesVerified,
+        expeditedEligibilityVerified: input.expeditedEligibilityVerified,
         issuingInstitution: input.issuingInstitution.trim(),
         ncbeRegistrationReference: input.ncbeRegistrationReference.trim(),
         signatoryAuthorizationReference: input.signatoryAuthorizationReference.trim(),

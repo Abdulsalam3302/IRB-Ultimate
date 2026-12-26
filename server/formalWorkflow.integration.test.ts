@@ -61,7 +61,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
     let memberId: number;
     let getSubmissionScreeningStatus: typeof import("./services/submissionScreening").getSubmissionScreeningStatus;
     let publicApi: ReturnType<typeof caller>["verify"];
-    let flagPrivacy = false;
+    let flagPrivacy: boolean | "clarify" = false;
     const forbidden = { data: { code: "FORBIDDEN" } };
     const precondition = { data: { code: "PRECONDITION_FAILED" } };
 
@@ -117,8 +117,8 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
                 name === "swarm_standards" &&
                 domain === "privacy"
                   ? {
-                      signal: "red_flag",
-                      finding: "Missing oversight.",
+                      signal: flagPrivacy === "clarify" ? "clarify" : "red_flag",
+                      finding: flagPrivacy === "clarify" ? "Verify source anonymity." : "Missing oversight.",
                       action: "Ask the committee for safeguards.",
                     }
                   : {
@@ -132,11 +132,11 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
               ...(first ? { score: 90 } : {}),
               feedback: "Synthetic assessment.",
               recommendations: [],
-              hasRedFlags: false,
+              hasRedFlags: !first && flagPrivacy === "clarify",
               fieldScores: (first ? STAGE1_REVIEW_FIELDS : STAGE2_KEYS).map(
                 field => ({
                   field,
-                  score: 90,
+                  score: !first && flagPrivacy === "clarify" ? 61 : 90,
                   feedback: "Evidence reviewed.",
                   suggestion: "",
                 })
@@ -302,7 +302,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       allowAiScreening: boolean,
       claimReview = true,
       irbCategory: "expedited" | "full_board" = "expedited",
-      protocol: Partial<Stage2Values> = {}
+      { retrospectiveDataSource, ...protocol }: Partial<Stage2Values> & { retrospectiveDataSource?: string } = {}
     ) {
       const api = caller(applicant).application;
       const { id } = await api.create.mutate({ intakeChannel });
@@ -316,7 +316,8 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       });
       await api.saveStage1.mutate({
         id,
-        researchType: "observational",
+        researchType: retrospectiveDataSource ? "retrospective" : "observational",
+        retrospectiveDataSource,
         irbCategory,
         researchTitle: "Synthetic workflow test only",
         principalInvestigator: "Synthetic Investigator",
@@ -375,7 +376,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         "https://synthetic.example.invalid/verify/" + irbNumber
       );
       expect(text).not.toMatch(
-        /@example\.invalid|confidential withdrawal|private minutes|private authority/i
+        /@example\.invalid|confidential withdrawal|private minutes|private authority|PRIVATE-SITE-17/i
       );
     }
 
@@ -1486,5 +1487,136 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         1
       );
     }, 60000);
+
+    it("keeps escalated records on the board route until a chair verifies the source and resolves the clarification", async () => {
+      const chair = caller(owner);
+      const { revision } = await chair.chair.profile.query();
+      const { revision: authorityRevision } = await chair.chair.record.mutate({
+        revision, newProfile: true, confirmed: true,
+        issuingInstitution: authority.issuingInstitution,
+        committeeName: "Private authority synthetic records committee",
+        ncbeRegistrationReference: authority.ncbeRegistrationReference,
+        signatoryAuthorizationReference: authority.signatoryAuthorizationReference,
+        qualificationReference: "Private authority synthetic appointment",
+        validFrom: "2023-01-01", validUntil: null,
+      });
+      expect(await chair.chair.profile.query()).toMatchObject({ active: true, revision: authorityRevision });
+      const applicant = await account("records");
+      flagPrivacy = "clarify";
+      const id = await submit(applicant, "traditional", true, false, "full_board", {
+        retrospectiveDataSource: "Pre-existing anonymous routine safety reports from a synthetic hospital archive.",
+        researchObjectives: "The primary objective is to compare annual reporting rates across two historical periods.",
+        methodology: "Retrospective review of existing routine monitoring reports from 2021 (pre-intervention) and 2022 (post-intervention). The planned analysis compares aggregate counts.",
+        sampleSize: "Census of all 120 eligible reports.",
+        targetPopulation: "Anonymous safety reports.",
+        inclusionCriteria: "All routine reports filed in the two calendar years.",
+        exclusionCriteria: "Exclude duplicates and incomplete reports.",
+        dataCollectionMethods: "The custodian will release anonymous records from the archive. No patient contact.",
+        informedConsentProcess: "No patient contact. A waiver is requested because consent is impracticable for anonymous reports with minimal risk.",
+        riskAssessment: "Minimal risk of disclosure, reduced by suppressing small cells.",
+        confidentialityMeasures: "Anonymized at source, no linking key. Encrypted access is restricted. Delete after one year.",
+      });
+      await vi.waitFor(async () => expect(await getSubmissionScreeningStatus(id)).toMatchObject({
+        status: "escalated", route: "attention",
+        stage1: { status: "completed" }, stage2: { status: "completed", hasRedFlags: true, passed: false },
+        swarm: { standards: { privacy: { signal: "clarify" } } },
+      }), { timeout: 10_000 });
+      const read = () => chair.application.getById.query({ id });
+      const plan = { mayExpedite: false, recordsReview: true };
+      expect(await read()).toMatchObject({ irbCategory: "full_board", approvalPlan: plan });
+      expect((await caller(applicant).application.getById.query({ id })).approvalPlan).toBeUndefined();
+      const recordsReview = {
+        sourceReference: "PRIVATE-SITE-17", scopeVerified: true,
+        privacyVerified: true, consentWaiverGranted: true,
+      } as const;
+      const sign = {
+        ...proposal(id, "approved"),
+        assessedCategory: "full_board", decisionBasis: "expedited_review",
+        expeditedEligibilityVerified: true, authorityRevision, recordsReview,
+        minutesReference: `ED-${id}-R1`,
+        escalationResolution: "The custodian confirmed anonymous historical reports only, with no linkage. Contact is impossible. A waiver is granted for future aggregate analysis only.",
+      } as const;
+      const act = chair.admin.finalDecision;
+      for (const omitted of ["scopeVerified", "privacyVerified", "consentWaiverGranted", "sourceReference"]) {
+        await expect(act.mutate({ ...sign, recordsReview: { ...recordsReview, [omitted]: undefined } }))
+          .rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
+      }
+      await expect(act.mutate({ ...sign, recordsReview: { ...recordsReview, sourceReference: "PRIVATE\nSITE" } }))
+        .rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
+      for (const change of [
+        { recordsReview: undefined }, { expeditedEligibilityVerified: undefined },
+        { escalationResolution: undefined }, { signedMinutesVerified: true as const },
+      ]) await expect(act.mutate({ ...sign, ...change })).rejects.toMatchObject(precondition);
+
+      // A stale job must lose eligibility even if the chair already opened the form.
+      const [job] = await db.select().from(applicationScreeningJobs).where(eq(applicationScreeningJobs.applicationId, id));
+      const receipt = JSON.parse(job.resultJson!);
+      expect(receipt).toMatchObject({ attention: [], screeningReason: "completed" });
+      const { hasRecordsEvidence } = await import("./services/submissionScreening");
+      const record = (await database.getApplicationById(id))!;
+      const frozen = (await database.getApplicationVersions(id))[0].snapshot;
+      const revisionHash = JSON.parse(job.snapshotJson).submittedContent;
+      const evidence = (changes: object, version = frozen) =>
+        hasRecordsEvidence({ ...job, ...changes }, record, version, revisionHash);
+      const updated = (changes: object) => JSON.stringify({ ...receipt, ...changes });
+      expect(evidence({})).toBe(true);
+      expect(evidence({}, "{}")).toBe(false);
+      expect(evidence({ status: "pending" })).toBe(false);
+      expect(evidence({ resultJson: updated({ swarm: {} }) })).toBe(false);
+      const red = structuredClone(receipt.swarm);
+      red.standards.privacy.signal = "red_flag";
+      expect(evidence({ resultJson: updated({ swarm: red }) })).toBe(false);
+      expect(evidence({ resultJson: updated({ screeningFingerprint: undefined }),
+        createdAt: new Date("2027-01-02") })).toBe(false);
+      // Legacy records require the original inputs of both stages, the same
+      // frozen protocol and a completion date before whole-job receipts.
+      const legacy = {
+        screeningFingerprint: undefined,
+        completedAt: "2025-12-18T12:00:00Z",
+        stage1: { ...receipt.stage1, reviewedAt: "2025-12-18T11:55:00Z" },
+        stage2: { ...receipt.stage2, reviewedAt: "2025-12-18T11:58:00Z" },
+      };
+      const legacyJob = { createdAt: new Date("2025-12-18T11:54:00Z"), resultJson: updated(legacy) };
+      expect(evidence(legacyJob)).toBe(true);
+      expect(evidence({ ...legacyJob, resultJson: updated({ ...legacy,
+        stage1: { ...legacy.stage1, inputFingerprint: "" } }) })).toBe(false);
+      const replace = (resultJson: string) => db.update(applicationScreeningJobs)
+        .set({ resultJson }).where(eq(applicationScreeningJobs.id, job.id));
+      await replace(JSON.stringify({ ...receipt, screeningFingerprint: "0".repeat(64) }));
+      try {
+        expect((await read()).approvalPlan).not.toMatchObject({ recordsReview: true });
+        await expect(act.mutate(sign)).rejects.toMatchObject(precondition);
+      } finally {
+        await replace(job.resultJson!);
+      }
+      expect(await database.getApplicationById(id)).toMatchObject({
+        irbCategory: "full_board", humanDecisionAt: null, certificateUrl: null, irbNumber: null,
+      });
+      expect((await read()).approvalPlan).toEqual(plan);
+      const decision = await act.mutate(sign);
+      expect(decision).toMatchObject({ success: true, certificatePending: false });
+      const irbNumber = decision.irbNumber!;
+      expect(await database.getApplicationById(id)).toMatchObject({
+        status: "approved", irbCategory: "expedited", humanDecisionByUserId: owner.id,
+        irbNumber, certificateUrl: decision.certificateUrl,
+      });
+      const audit = (await database.getAuditLogByApplication(id)).filter(e => e.action === "admin_approved");
+      expect(audit).toHaveLength(1);
+      const details = JSON.parse(audit[0].details!);
+      expect(details).toMatchObject({
+        requestedCategory: "full_board", finalCategory: "expedited", authorityRevision,
+        screeningRoute: "attention", expeditedEligibilityVerified: true, recordsReview,
+        decisionBasis: "expedited_review", minutesReference: sign.minutesReference,
+        escalationResolution: sign.escalationResolution,
+      });
+      expect(details.committeeVote).toBeUndefined();
+      expect(details.signedMinutesVerified).toBeUndefined();
+      const verification = await publicApi.verifyIrb.query({ irbNumber });
+      expect(verification).toMatchObject({ found: true, retracted: false, hasCertificate: true });
+      const view = await caller(applicant).application.getById.query({ id });
+      expect(JSON.stringify([verification, view])).not.toMatch(/private authority|PRIVATE-SITE-17|custodian confirmed/i);
+      const approval = await publicApi.certificateDownload.mutate({ irbNumber, kind: "certificate" });
+      await checkPdf(approval.url, decision.certificateUrl!, irbNumber, "APPROVED");
+    }, 60_000);
   }
 );

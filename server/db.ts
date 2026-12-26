@@ -2,14 +2,14 @@ import { handlingTargetMinutes } from "../shared/decisionTiming";
 import { availableWork, assertActionable, notifyPool, notifyAdministrators } from "./services/workControl";
 import { workClaims } from "../drizzle/workSchema";
 import { committeeVote, type CommitteeVote } from "../shared/committeeVote";
-import { canOfferExpedited } from "./services/expeditedEligibility";
+import { canAssessAnonymousRecords, canOfferExpedited } from "./services/expeditedEligibility";
 import { draftRevision, formalSubmissionRevision } from "./services/submissionRevision";
 import type { ScreeningConsent } from "../shared/submissionConsent";
 import { retryWriteConflict } from "./services/retryWriteConflict";
 import { draftOnly, issuanceEnabled } from "./services/intake";
 import { isPlatformOwner } from "./_core/ownerAuthority";
 import { blindApplication, blindVersion } from "./services/decisionPrivacy";
-import { checkChair, saudiDay } from "./services/chairRules";
+import { activeChair, checkChair, recordsAssessment, saudiDay, type RecordsAssessment } from "./services/chairRules";
 import { appeals, directory, chairAuthority, chairProfiles } from "../drizzle/governanceSchema";
 import { canEditApplication } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
@@ -751,6 +751,7 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
   decisionBasis?: "delegated" | "minutes" | "signed_minutes" | "expedited_review";
   signedMinutesVerified?: true;
   expeditedEligibilityVerified?: true;
+  recordsReview?: RecordsAssessment;
   escalationResolution?: string; committeeVote?: CommitteeVote; approvalPacketVerified?: true;
   applicationId: number; actorUserId: number; decision: "approved" | "rejected"; notes: string; round:number; assessedCategory:NonNullable<Application["irbCategory"]>; independent:true; signatoryVerified: true;
 }) {
@@ -799,21 +800,23 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     }
     // Lock the current version and its job in the same transaction as the
     // decision. A successful earlier round cannot qualify a resubmission.
-    const [version] = await tx.select({ number: applicationVersions.version }).from(applicationVersions)
+    const [version] = await tx.select({ number: applicationVersions.version, snapshot: applicationVersions.snapshot }).from(applicationVersions)
       .where(eq(applicationVersions.applicationId, app.id)).orderBy(desc(applicationVersions.version)).limit(1).for("update");
     const [job] = version ? await tx.select().from(applicationScreeningJobs)
       .where(and(eq(applicationScreeningJobs.applicationId, app.id), eq(applicationScreeningJobs.applicantId, app.applicantId),
         eq(applicationScreeningJobs.applicationVersion, version.number))).limit(1).for("update") : [];
-    const { decodeSubmissionScreening } = await import("./services/submissionScreening");
+    const { decodeSubmissionScreening, hasRecordsEvidence } = await import("./services/submissionScreening");
     const route = job && decodeSubmissionScreening(job).route;
     if (!job || !route || route === "blocked" || route === "pending")
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"The current submission needs a completed screening or a recorded escalation before a decision."});
     const snapshot = JSON.parse(job.snapshotJson);
+    const revision = await draftRevision(tx, app);
     if (snapshot.submissionCount !== app.submissionCount || snapshot.irbCategory !== app.irbCategory ||
-        snapshot.submittedContent !== await draftRevision(tx, app))
+        snapshot.submittedContent !== revision)
       throw new TRPCError({code:"CONFLICT", message:"The screened submission has changed. Review a new submission before signing."});
     const resolution = input.escalationResolution?.trim();
-    if (route === "attention" && (!resolution || resolution.length < 20 || resolution.length > 2000))
+    const assessingRecords = input.recordsReview !== undefined;
+    if ((route === "attention" || assessingRecords) && (!resolution || resolution.length < 20 || resolution.length > 2000))
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"Document how the committee addressed the escalated case before signing."});
     if (input.decision === "approved" && input.approvalPacketVerified !== true)
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"Verify the complete study packet and signed resolution before recording approval."});
@@ -824,12 +827,18 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     if (signed !== !!input.signedMinutesVerified || expedited !== !!input.expeditedEligibilityVerified ||
         ((signed || expedited) && (input.decision !== "approved" || input.committeeVote !== undefined)))
       throw new TRPCError({code:"PRECONDITION_FAILED", message:"Verify the applicable approval record for this submission."});
+    if (assessingRecords && (!expedited || !authority || !isPlatformOwner(actor.user) ||
+        !recordsAssessment.safeParse(input.recordsReview).success ||
+        input.minutesReference !== `ED-${app.id}-R${app.submissionCount}` ||
+        !canAssessAnonymousRecords(app) || !hasRecordsEvidence(job, app, version.snapshot, revision))) {
+      throw new TRPCError({code:"PRECONDITION_FAILED", message:"The current submission requires a documented chair assessment of records access, risk and the consent waiver."});
+    }
     if (expedited || input.decisionBasis === "delegated") {
       // A recorded objection remains material even if its author has left the committee.
       const [objection] = await tx.select({ id: reviewAssignments.id }).from(reviewAssignments)
         .where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "rejected"))).limit(1).for("update");
       if (input.decision !== "approved" || (!expedited && app.irbCategory !== "expedited") ||
-          objection || !canOfferExpedited(app, route, rejections))
+          objection || rejections || (!assessingRecords && !canOfferExpedited(app, route, rejections)))
         throw new TRPCError({code:"PRECONDITION_FAILED",message:"Delegated review requires an eligible expedited approval with no unresolved concerns."});
     }
     const requireVote = !signed && !expedited &&
@@ -865,6 +874,7 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
         finalCategory,
         signedMinutesVerified: input.signedMinutesVerified,
         expeditedEligibilityVerified: input.expeditedEligibilityVerified,
+        recordsReview: input.recordsReview,
         issuingInstitution: input.issuingInstitution.trim(),
         ncbeRegistrationReference: input.ncbeRegistrationReference.trim(),
         signatoryAuthorizationReference: input.signatoryAuthorizationReference.trim(),
@@ -874,7 +884,7 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
         approvalPacketVerified: input.decision === "approved" ? true : undefined,
         screeningVersion: job.applicationVersion,
         screeningRoute: route,
-        escalationResolution: route === "attention" ? resolution : undefined,
+        escalationResolution: route === "attention" || assessingRecords ? resolution : undefined,
         committeeVote: requireVote ? input.committeeVote : undefined,
         recommendations: { approvals, rejections },
         independent: input.independent,
@@ -1066,6 +1076,24 @@ const profileForRevision = and(
   eq(chairProfiles.userId, chairAuthority.userId),
   eq(chairProfiles.revision, chairAuthority.revision)
 );
+
+/** Read-only preview. The decision rechecks the active appointment, objections,
+ * exact version and evidence under lock, including after another tab changes. */
+export async function chairRecordsPlan(app: Application, seat: CommitteeMember,
+  job: typeof applicationScreeningJobs.$inferSelect) {
+  const db = await getDb();
+  if (!db || !issuanceEnabled() || !canAssessAnonymousRecords(app)) return false;
+  const [row] = await db.select({authority:chairAuthority,removedAt:chairProfiles.removedAt})
+    .from(chairAuthority).leftJoin(chairProfiles,profileForRevision)
+    .where(eq(chairAuthority.userId, seat.userId)).orderBy(desc(chairAuthority.revision)).limit(1);
+  if (!row || row.removedAt || !activeChair(row.authority, seat)) return false;
+  const [version] = await db.select({snapshot:applicationVersions.snapshot,number:applicationVersions.version})
+    .from(applicationVersions).where(eq(applicationVersions.applicationId, app.id))
+    .orderBy(desc(applicationVersions.version)).limit(1);
+  if (!version || version.number !== job.applicationVersion) return false;
+  const { hasRecordsEvidence } = await import("./services/submissionScreening");
+  return hasRecordsEvidence(job, app, version.snapshot, await draftRevision(db, app));
+}
 
 async function latestSigningAuthority(
   tx: Parameters<Parameters<NonNullable<Awaited<ReturnType<typeof getDb>>>["transaction"]>[0]>[0],

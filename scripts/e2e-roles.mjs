@@ -20,6 +20,7 @@ const sourceFiles = [
   "client/src/main.tsx",
   "client/src/App.tsx",
   "client/src/components/Governance.tsx",
+  "client/src/components/DirectApproval.tsx",
   "client/src/components/CommitteeWork.tsx",
   "client/src/components/OwnerOversight.tsx",
   ...["Profile", "AdminDashboard", "ReviewDashboard", "ApplicationDetail"].map(
@@ -120,6 +121,10 @@ const grounds =
   "The revised consent procedure was attached in this submission.";
 const reference = "Synthetic appointment record 123";
 const title = "Synthetic protocol";
+const clearPanel = Object.fromEntries(
+  ["methodology", "ethics", "regulatory", "advocacy", "privacy", "scientific"]
+    .map(domain => [domain, { signal: "clear", finding: "No concerns.", action: "" }])
+);
 const tab = (page, name) =>
   page.locator('[role=tab][id$="-trigger-' + name + '"]');
 const mutations = new Set([
@@ -151,6 +156,7 @@ const lists = new Set([
 async function fixture(lang, level, scenario, options = {}) {
   const ar = lang === "ar";
   const owner = options.owner === true;
+  const submissionRound = options.recordsReview ? 1 : round;
   const admin = level === "admin";
   const appointed = level !== "user" && options.appointed !== false;
   const id = owner
@@ -206,15 +212,26 @@ async function fixture(lang, level, scenario, options = {}) {
     return {
       id,
       applicantId: 501,
-      submissionCount: round,
+      submissionCount: submissionRound,
       status,
       createdAt: timestamp,
       submittedAt: timestamp,
       researchTitle: title + " " + id,
-      researchType: "observational",
+      researchType: options.recordsReview ? "retrospective" : "observational",
       irbCategory: options.expedited ? "expedited" : "full_board",
       decisionRoute: options.expedited ? "standard" : "attention",
-      ...(options.direct && { approvalPlan: { mayExpedite: !!options.expedited } }),
+      ...(options.direct && { approvalPlan: { mayExpedite: !!options.expedited, recordsReview: !!options.recordsReview } }),
+      ...(options.recordsReview && {
+        retrospectiveDataSource: "Synthetic hospital, anonymous aggregate records only.",
+        screening: {
+          status: "escalated", outcome: "human_review_required",
+          stage1: { score: 90 }, stage2: { score: 86, feedback: "Verify the data release." },
+          swarm: {
+            integrity: clearPanel,
+            standards: { ...clearPanel, privacy: { signal: "clarify", finding: "Confirm anonymity.", action: "Check the export." } },
+          },
+        },
+      }),
       irbNumber: status === "approved" ? "SYNTHETIC-IRB-42" : null,
       approvedAt: status === "approved" ? timestamp : null,
       retractedAt: status === "retracted" ? timestamp : null,
@@ -242,7 +259,7 @@ async function fixture(lang, level, scenario, options = {}) {
            claim !== "held" && claim !== "archived"));
         const entries = visible ? [{
           id: requestNumber,
-          round,
+          round: submissionRound,
           title: editor ? title + " " + requestNumber : null,
           category: app(requestNumber).irbCategory,
           submittedAt: timestamp,
@@ -368,6 +385,15 @@ async function fixture(lang, level, scenario, options = {}) {
         break;
       case "application.getById":
         return app(input.id);
+      case "chair.profile": {
+        if (!owner || !options.recordsReview) errors.push("Unexpected chair profile request");
+        const record = {
+          issuingInstitution: "Example University", committeeName: "Synthetic committee",
+          ncbeRegistrationReference: "Example registration", signatoryAuthorizationReference: "Example appointment",
+          qualificationReference: "Example qualification", validFrom: "2025-01-01", validUntil: null,
+        };
+        return { active: true, revision: 3, profileId: 1, record, profiles: [{ id: 1, revision: 3, record }] };
+      }
       case "admin.signingDefaults":
         if (!options.direct) return {
           issuingInstitution: "", ncbeRegistrationReference: "", signatoryAuthorizationReference: "",
@@ -399,7 +425,7 @@ async function fixture(lang, level, scenario, options = {}) {
         });
         break;
       case "governance.cases":
-        return scenario.decision ? [] : [{ id: requestNumber, title, round }];
+        return scenario.decision ? [] : [{ id: requestNumber, title, round: submissionRound }];
       case "admin.retractApplication":
         scenario.decision = "retracted";
         break;
@@ -801,6 +827,62 @@ async function directApproval(f, lostResponse = false) {
   await f.finish(["admin.finalDecision"]);
 }
 
+async function recordsApproval(f) {
+  const { page, visit, inputs, expect, ar } = f;
+  await visit("/reviews");
+  await page.locator('[data-work="decide"]').click();
+  const dialog = page.locator('[role="dialog"]');
+  const form = dialog.locator("#committee-decision form");
+  const field = name => form.locator('[name="' + name + '"]');
+  await field("reference").waitFor();
+  expect("chair sees a clarification and starts on the signed minutes route",
+    (await dialog.innerText()).includes(ar ? "استيضاحات 1" : "Clarifications 1") &&
+    !await field("sourceReference").count());
+  await field("verified").check();
+  await form.locator("button[data-records-review]").click();
+  const checks = ["scopeVerified", "privacyVerified", "consentWaiverGranted", "verified"];
+  const approve = form.getByRole("button", { name: ar ? "اعتماد وإصدار الشهادة" : "Approve & issue certificate" });
+  const sourceReference = "Synthetic hospital release 2025-017 and data dictionary v2";
+  const resolution = "The custodian verified irreversible anonymisation before release and suppression of small cells.";
+  expect("records review starts with no minutes, evidence or attestations",
+    !await field("reference").count() && !await field("sourceReference").inputValue() &&
+    !await field("resolution").inputValue() && !await form.locator("input:checked").count());
+  for (const name of checks) await field(name).check();
+  await approve.click();
+  expect("no submission without evidence", !inputs("admin.finalDecision").length && await field("sourceReference").evaluate(el => !el.validity.valid));
+  await field("sourceReference").fill(sourceReference);
+  expect("new evidence clears all four confirmations", !await form.locator("input:checked").count());
+  for (const name of checks) await field(name).check();
+  await approve.click();
+  expect("screening concerns require a resolution", !inputs("admin.finalDecision").length && await field("resolution").evaluate(el => !el.validity.valid));
+  await field("resolution").fill(resolution);
+  expect("resolution requires fresh sign-off", !await field("verified").isChecked());
+  for (const name of checks) {
+    await field(name).uncheck();
+    if (name !== "verified") await field("verified").check();
+    await approve.click();
+    expect("blocks missing " + name, !inputs("admin.finalDecision").length && await field(name).evaluate(el => !el.validity.valid));
+    await field(name).check();
+  }
+  await approve.click();
+  await form.waitFor({ state: "detached" });
+  await page.locator('[data-sonner-toast] a[href="/verify?n=SYNTHETIC-IRB-42"]').waitFor();
+  const [record] = inputs("admin.finalDecision");
+  assert.equal(record.applicationId, requestNumber);
+  assert.equal(record.round, 1);
+  assert.equal(record.authorityRevision, 3);
+  assert.equal(record.decision, "approved");
+  assert.equal(record.decisionBasis, "expedited_review");
+  assert.equal(record.minutesReference, "ED-" + requestNumber + "-R1");
+  assert.equal(record.expeditedEligibilityVerified, true);
+  assert.equal(record.escalationResolution, resolution);
+  assert.deepEqual(record.recordsReview, { sourceReference, scopeVerified: true, privacyVerified: true, consentWaiverGranted: true });
+  assert.equal(record.committeeVote, undefined);
+  assert.equal(record.signedMinutesVerified, undefined);
+  assert.doesNotMatch(record.notes, /signed minutes|quorum/i);
+  await f.finish(["admin.finalDecision"]);
+}
+
 async function delegatedDecision(f) {
   const { page, visit, inputs, expect, ar } = f;
   await visit("/reviews");
@@ -1189,6 +1271,7 @@ try {
     await directApproval(await fixture(lang, "senior", {}, { expedited: true, direct: true }));
     await directApproval(await fixture(lang, "senior", {}, { expedited: true, direct: true, lostResponse: true }), true);
     await directApproval(await fixture(lang, "admin", {}, { direct: true }));
+    await recordsApproval(await fixture(lang, "admin", {}, { direct: true, owner: true, recordsReview: true }));
     await delegatedDecision(await fixture(lang, lang === "en" ? "admin" : "senior", {}, { expedited: true }));
     await applicant(await fixture(lang, "user", scenario));
     await committee(await fixture(lang, "committee", scenario));

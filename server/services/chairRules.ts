@@ -31,6 +31,15 @@ const field = (min: number, max = 200) =>
         )
     );
 
+export const recordsAssessment = z.object({
+  sourceReference: field(5).refine(value => !/@|:\/\/|^ED-\d+-R\d+$/i.test(value),
+    "Enter the private access authorization reference."),
+  scopeVerified: z.literal(true),
+  privacyVerified: z.literal(true),
+  consentWaiverGranted: z.literal(true),
+}).strict();
+export type RecordsAssessment = z.infer<typeof recordsAssessment>;
+
 export const chairRecord = z
   .object({
     revision: z.number().int().nonnegative(),

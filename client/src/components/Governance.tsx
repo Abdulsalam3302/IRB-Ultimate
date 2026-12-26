@@ -571,7 +571,7 @@ export function SeniorQueues({
 }
 
 type CaseInfo = {
-  approvalPlan?: { mayExpedite: boolean };
+  approvalPlan?: { mayExpedite: boolean; recordsReview?: boolean };
   decisionRoute?: "blocked" | "standard" | "attention" | "pending";
   id: number;
   submissionCount: number;
@@ -679,7 +679,7 @@ export function DecisionPanel(props: DecisionProps) {
     return null;
   // Clear edits, attestations and mutation state together at any change in scope.
   const scope = [
-    app.id, app.submissionCount, app.irbCategory, app.decisionRoute, app.approvalPlan?.mayExpedite,
+    app.id, app.submissionCount, app.irbCategory, app.decisionRoute, app.approvalPlan?.mayExpedite, app.approvalPlan?.recordsReview,
     profile.data.memberNumber, profile.data.appointmentKey, profile.data.level, profile.data.chairWorkspace,
     profile.data.appointed, profile.data.issuanceEnabled, chair.data?.revision, chair.data?.active,
   ].join("-");
@@ -722,7 +722,7 @@ function ScopedDecisionPanel({ app, preferDirect = false, onResolved, profile, c
   const [choice, setChoice] = useState("");
   const [category, setCategory] = useState(app.irbCategory ?? "");
   const [referred, setReferred] = useState(false);
-  const eligibleForDelegation = choice === "approved" && app.irbCategory === "expedited" && app.decisionRoute === "standard" && app.approvalPlan?.mayExpedite !== false;
+  const eligibleForDelegation = choice === "approved" && app.irbCategory === "expedited" && app.decisionRoute === "standard" && app.approvalPlan?.mayExpedite !== false && !app.approvalPlan?.recordsReview;
   const decisionBasis = category !== app.irbCategory || !choice ? undefined
     : eligibleForDelegation && !referred ? "delegated" : "minutes";
   const [minutesSelected, setMinutesSelected] = useState(false);
@@ -853,6 +853,7 @@ function ScopedDecisionPanel({ app, preferDirect = false, onResolved, profile, c
           <DirectApproval
             id={app.id} round={app.submissionCount} category={app.irbCategory}
             attention={app.decisionRoute === "attention"} mayExpedite={app.approvalPlan.mayExpedite}
+            recordsReview={app.approvalPlan.recordsReview}
             draft={draft} saved={defaults} board={referred} setBoard={setReferred}
             authority={authority} revision={chair.data?.revision}
             busy={busy}

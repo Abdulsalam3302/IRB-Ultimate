@@ -8,6 +8,7 @@ import { blindApplication, blindVersion } from "./services/decisionPrivacy";
 import { certificateRegisterRouter } from "./services/certificateRegister";
 import { chairRouter } from "./services/chair";
 import { canOfferExpedited } from "./services/expeditedEligibility";
+import { recordsAssessment } from "./services/chairRules";
 import { studyProfileSchema, type StudyProfile } from "../shared/studyProfile";
 import { governanceRouter, revokeAdministrator, revokeAdministratorInput, seniorProcedure, appointmentInput, appoint, permitRevision, qualified, canReviewAppeal, assignedReviews } from "./services/governance";
 import { canEditApplication, type ApplicationEditState } from "../shared/applicationWorkflow";
@@ -32,7 +33,7 @@ import { notifyOwner } from "./_core/notification";
 import { runApplicationStageReview } from "./services/applicationStageReview";
 import { mailAdminRouter } from "./email/adminRouter";
 import { chatApplicationTurn } from "./services/chatApplication.service";
-import { formalScreeningQueue, applicantScreeningView, getSubmissionScreeningStatus, wakeSubmissionScreeningWorker } from "./services/submissionScreening";
+import { formalScreeningQueue, applicantScreeningView, currentScreeningJob, decodeSubmissionScreening, wakeSubmissionScreeningWorker } from "./services/submissionScreening";
 import { reassignExpiredReviews } from "./services/reviewSla";
 import { ownerStatistics } from "./services/ownerStatistics";
 import { advisoryEnabled, draftOnly as intakeIsRestricted } from "./services/intake";
@@ -299,18 +300,24 @@ const applicationRouter = router({
       const app = await loadApplicationForViewer(ctx, input.id);
       const applicant = await db.getUserById(app.applicantId);
       const authors = await db.getAuthorsByApplication(input.id);
-      const screening = await getSubmissionScreeningStatus(input.id);
+      const job = await currentScreeningJob(input.id);
+      const screening = job && decodeSubmissionScreening(job);
       const signer = app.applicantId !== ctx.user.id && ["under_review", "pending_admin"].includes(app.status)
         ? await db.getCommitteeMemberByUserId(ctx.user.id) : null;
       const canRecord = signer && qualified(signer) && (signer.isSenior || ctx.user.role === "admin");
-      const mayExpedite = canRecord && canOfferExpedited(app, screening?.route, 0)
-        && !(await db.getReviewsByApplication(app.id)).some(review => review.status === "rejected");
+      const standard = canRecord && canOfferExpedited(app, screening?.route, 0);
+      const assessRecords = canRecord && !standard && isPlatformOwner(ctx.user) && job &&
+        (screening?.route === "attention" || screening?.route === "standard") &&
+        await db.chairRecordsPlan(app, signer, job);
+      const unobstructed = (standard || assessRecords) &&
+        !(await db.getReviewsByApplication(app.id)).some(review => review.status === "rejected");
       // Only the owner can see cross-application AI findings. The owner's own
       // application always has the same progress-only view as any applicant.
       return { ...blindApplication(app), decisionVerified: hasDecisionProvenance(app), applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
         submissionRevision: app.applicantId === ctx.user.id ? await submissionRevision(app) : null,
         ...(canRecord ? { decisionRoute: screening?.route ?? "blocked" as const,
-          approvalPlan: { mayExpedite: !!mayExpedite } } : {}),
+          approvalPlan: { mayExpedite: !!(standard && unobstructed),
+            ...(assessRecords && unobstructed && { recordsReview: true }) } } : {}),
         screening: app.applicantId !== ctx.user.id && isPlatformOwner(ctx.user) ? screening : applicantScreeningView(screening) };
     }),
 
@@ -1342,6 +1349,7 @@ const adminRouter = router({
     decisionBasis: z.enum(["delegated","minutes","signed_minutes","expedited_review"]).optional(),
     signedMinutesVerified: z.literal(true).optional(),
     expeditedEligibilityVerified: z.literal(true).optional(),
+    recordsReview: recordsAssessment.optional(),
     committeeVote: committeeVote.optional(), approvalPacketVerified: z.literal(true).optional(),
     escalationResolution: z.string().trim().min(20).max(2000).optional(),
     assessedCategory:z.enum(["full_board","expedited","exempt"]), confirm:z.string().max(64)

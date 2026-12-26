@@ -74,6 +74,32 @@ export function canOfferExpedited(
   rejections: number
 ): boolean {
   if (route !== "standard" || rejections !== 0) return false;
+  return passesProtocolChecks(app, false);
+}
+
+/** A private chair assessment, never an automated change to the review category.
+ * The units here are reports, so a declaration that every participant is an
+ * adult would be misleading. Require evidence specific to unlinked records. */
+export function canAssessAnonymousRecords(app: Protocol) {
+  if (app.researchType !== "retrospective") return false;
+  const source = normalize(app.retrospectiveDataSource ?? "");
+  const consent = normalize(app.informedConsentProcess ?? "");
+  const privacy = normalize(app.confidentialityMeasures ?? "");
+  return (
+    !/\b(?:not|never) (?:fully |completely )?(?:anonymous|anonymi[sz]ed|de identified)|\b(?:denied|refused|rejected)\b|غير مجهول|رفض/.test([privacy, source, consent].join(". ")) &&
+    /\b(?:retrospective|historical|look back)\b|استعادي|باثر رجعي/.test(normalize(app.methodology ?? "")) &&
+    /\b(?:records?|reports?|incidents?|entries|files)\b|سجلات|تقارير|بلاغات|حوادث/.test(normalize(app.targetPopulation ?? "")) &&
+    /\b(?:pre ?existing|existing|previously (?:collected|recorded))\b|سابقا|موجودة مسبقا/.test(source) &&
+    /\b(?:routine|non ?research)\b|روتيني|لغير اغراض البحث/.test(source) &&
+    /\b(?:no|without) (?:any )?(?:direct )?(?:patient |participant |human )?contact\b|(?:دون|لا يوجد) (?:اي )?تواصل/.test([consent, source, normalize(app.dataCollectionMethods ?? "")].join(". ")) &&
+    /\b(?:waiver|waive)\b|اعفاء/.test(consent) &&
+    /\b(?:anonymous|anonymi[sz]ed|de identified) (?:at (?:the )?source|before (?:receipt|transfer|release|access))\b|مجهولة الهوية (?:عند المصدر|قبل النقل)|اخفاء الهوية عند المصدر/.test(privacy) &&
+    /\b(?:no|without) (?:a |any )?(?:master )?(?:linking |linkage |reidentification )keys?\b|\bcannot be linked\b|لا يمكن ربط|لا يوجد مفتاح (?:لل)?ربط/.test(privacy) &&
+    passesProtocolChecks(app, true)
+  );
+}
+
+function passesProtocolChecks(app: Protocol, records: boolean) {
   const profile = parseStudyProfile(app.studyProfileJson);
   if (app.studyProfileJson != null && (!profile || studyProfileIssue(profile, false))) return false;
   if (app.irbCategory !== "expedited" && app.irbCategory !== "full_board")
@@ -96,7 +122,7 @@ export function canOfferExpedited(
     return false;
 
   // Consider only the included population. Exclusion criteria often explicitly list minors.
-  const protocol = normalize(
+  let protocol = normalize(
     [
       ...requiredFields.map(field => app[field]),
       app.retrospectiveDataSource,
@@ -111,6 +137,14 @@ export function canOfferExpedited(
   const population = normalize(
     [app.targetPopulation, app.inclusionCriteria].join(". ")
   );
+  if (records) {
+    if (profile?.sites.some(site => site.access === "pending")) return false;
+    // Historical period labels in a records comparison do not themselves
+    // describe an intervention assigned by the researchers.
+    protocol = protocol.replace(/\b(?:pre|post) intervention(?=[.,;:)\s]|$)/g, "");
+    if (/\b(?:we|researchers|investigators|research team|study team) (?:will )?(?:introduc|implement|deliver|perform|start|contact)|\b(?:contact|enrol|call|follow up with) (?:the )?(?:staff|patients|participants|individuals)|\b(?:can be linked|not anonymi[sz]ed|will be contacted|retain\w* (?:a |the )?(?:key|names?|identifiers?))\b/.test(protocol)) return false;
+    if (/\b(?:recruit\w*|prospective|interviews?|surveys?|questionnaires?|assign\w*|administer\w*|recontact\w*|reidentify|reidentification|pseudonym\w*|coded records?|linkable|uncensored|unredacted|unmasked|record linkage)\b|تجنيد|مستقبلي|مقابلات|استبيان|تخصيص|اعادة التعرف/.test(protocol)) return false;
+  }
   if (
     mixedAges.test(population) ||
     concerns.some(pattern => pattern.test(protocol))
@@ -119,8 +153,9 @@ export function canOfferExpedited(
 
   // All requests need affirmative, field-specific evidence before
   // the signer can consider a different pathway. Anonymity alone is insufficient.
+  const risk = normalize(app.riskAssessment ?? "");
   return (
-    lowRisk.test(normalize(app.riskAssessment ?? "")) &&
+    (lowRisk.test(risk) || (records && /\bno foreseeable (?:(?:(?:and |or )?(?:physical|psychological|privacy|social|emotional|financial),? ){0,6})risks?\b/.test(risk))) &&
     observational.test(
       normalize(
         [
@@ -130,6 +165,6 @@ export function canOfferExpedited(
         ].join(" ")
       )
     ) &&
-    adults.test(population)
+    (records || adults.test(population))
   );
 }

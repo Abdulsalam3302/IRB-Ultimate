@@ -12,7 +12,7 @@ import { STAGE1_FIELDS, STAGE2_FIELDS } from "./irb.validation";
 import { startScreeningQueue, type ScreeningClaim } from "./screeningQueue";
 import { notifyScreeningEscalation } from "./reviewSla";
 import { ATTENTION_CHECKS, assessSubmissionQuality, isAttentionCheck, type AttentionCheck } from "../../shared/submissionQuality";
-import { swarmPasses, type SubmissionSwarm } from "../../shared/submissionSwarm";
+import { swarmDomains, swarmPasses, type SubmissionSwarm } from "../../shared/submissionSwarm";
 import { assessSubmissionPass, readSubmissionSwarm, screeningBlock, swarmClear, type ScreeningSnapshot } from "./submissionSwarm";
 import { draftOnly } from "./intake";
 
@@ -327,14 +327,19 @@ function sanitizeScreeningStageResult(stage: 1 | 2, raw: unknown): AiReviewResul
   return unavailable("Automated review is unavailable. Human review is required.");
 }
 
-/** Caller must authorize application access before calling this read helper. */
-export async function getSubmissionScreeningStatus(applicationId: number) {
+/** Private server input only. Never return the job or snapshots to a browser. */
+export async function currentScreeningJob(applicationId: number) {
   const db = await getDb(); if (!db) return null;
   const [version] = await db.select({ version: applicationVersions.version }).from(applicationVersions).where(eq(applicationVersions.applicationId, applicationId)).orderBy(desc(applicationVersions.version)).limit(1);
   if (!version) return null;
   const [job] = await db.select().from(applicationScreeningJobs).where(and(eq(applicationScreeningJobs.applicationId, applicationId), eq(applicationScreeningJobs.applicationVersion, version.version))).limit(1);
-  if (!job) return null;
-  return decodeSubmissionScreening(job);
+  return job ?? null;
+}
+
+/** Caller must authorize application access before calling this read helper. */
+export async function getSubmissionScreeningStatus(applicationId: number) {
+  const job = await currentScreeningJob(applicationId);
+  return job && decodeSubmissionScreening(job);
 }
 
 /** A mail failure alone cannot establish that screening finished. A recorded
@@ -381,6 +386,45 @@ function validatedReceipt(saved: Record<string, unknown>, snapshot: ScreeningSna
   const flags = attentionFlags(snapshot);
   return Array.isArray(saved.attention) && JSON.stringify(saved.attention) === JSON.stringify(flags) &&
     saved.outcome === screeningOutcome(stage1, stage2, swarm, flags);
+}
+
+// Early receipts bound both stages but did not yet bind the entire swarm.
+// They can inform a manual assessment only, never a standard screening pass.
+// Limit that compatibility path to submissions and results predating the change.
+const wholeReceiptIntroduced = Date.parse("2026-12-24T02:31:48Z");
+
+export function hasRecordsEvidence(job: ApplicationScreeningJob, app: Application,
+  frozenVersion: string, revision: string) {
+  if (job.applicationId !== app.id || job.applicantId !== app.applicantId ||
+      !["escalated", "completed"].includes(job.status) || job.lastErrorCode) return false;
+  try {
+    const raw = JSON.parse(job.snapshotJson);
+    const frozen = JSON.parse(frozenVersion);
+    const saved = JSON.parse(job.resultJson ?? "null");
+    const snapshot = parseScreeningSnapshot(job);
+    const keys = [...STAGE1_FIELDS, ...STAGE2_FIELDS, "fundingSource", "estimatedDuration",
+      "retrospectiveDataSource", "clinicalTrialDetails", "studyProfileJson"] as const;
+    if (!snapshot.allowAiScreening || raw.id !== app.id || raw.applicantId !== app.applicantId ||
+        raw.submittedContent !== revision || raw.submissionCount !== app.submissionCount ||
+        keys.some(key => (raw[key] ?? null) !== (app[key] ?? null) ||
+          (frozen[key] ?? null) !== (app[key] ?? null))) return false;
+    const legacy = !Object.hasOwn(saved, "screeningFingerprint") &&
+      job.createdAt.getTime() < wholeReceiptIntroduced && Date.parse(saved.completedAt) < wholeReceiptIntroduced;
+    if (!legacy && saved.screeningFingerprint !== screeningFingerprint(job)) return false;
+    const stage1 = sanitizeScreeningStageResult(1, saved.stage1);
+    const stage2 = sanitizeScreeningStageResult(2, saved.stage2);
+    const swarm = readSubmissionSwarm(saved.swarm);
+    if (stage1?.status !== "completed" || stage2?.status !== "completed" ||
+        !Array.isArray(saved.attention) || saved.attention.length ||
+        !validatedReceipt(saved, snapshot, stage1, stage2, swarm, false)) return false;
+    if (job.status === "escalated" && saved.outcome !== "human_review_required") return false;
+    return swarmPasses.every(pass => {
+      const panel = swarm[pass];
+      return panel !== "unavailable" && swarmDomains.every(domain => panel[domain].signal !== "red_flag");
+    });
+  } catch {
+    return false;
+  }
 }
 
 function completedMailRetry(job: ApplicationScreeningJob) {

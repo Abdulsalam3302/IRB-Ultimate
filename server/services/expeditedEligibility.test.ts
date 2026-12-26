@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyStudyProfile, emptyStudySite } from "../../shared/studyProfile";
-import { canOfferExpedited } from "./expeditedEligibility";
+import { canAssessAnonymousRecords, canOfferExpedited } from "./expeditedEligibility";
 
 type Protocol = Parameters<typeof canOfferExpedited>[0];
 const application: Protocol = {
@@ -160,4 +160,58 @@ describe("expedited review suggestions for human confirmation", () => {
       );
     }
   );
+});
+
+describe("chair assessment of routine historical records", () => {
+  const reports: Protocol = {
+    ...application,
+    researchType: "retrospective",
+    retrospectiveDataSource: "Pre-existing routine operational records.",
+    methodology: "Retrospective comparison of pre-intervention and post-intervention years.",
+    targetPopulation: "Archive of annual service reports",
+    inclusionCriteria: "Complete reports in both periods.",
+    sampleSize: "Census of reports",
+    dataCollectionMethods: "Secondary analysis. No patient contact.",
+    informedConsentProcess: "A waiver of consent is requested.",
+    riskAssessment: "No foreseeable physical or privacy risks.",
+    confidentialityMeasures: "Anonymized at the source. No linking key exists.",
+  };
+  it("permits a human assessment without asserting adult ages or clearing the screening", () => {
+    expect(canAssessAnonymousRecords(reports)).toBe(true);
+    expect(canOfferExpedited(reports, "attention", 0)).toBe(false);
+    expect(canOfferExpedited(reports, "standard", 0)).toBe(false);
+  });
+  it("supports an Arabic records protocol", () => {
+    expect(canAssessAnonymousRecords({
+      ...reports, retrospectiveDataSource: "تقارير روتينية جمعت سابقا",
+      methodology: "دراسة استعادية", targetPopulation: "سجلات سابقة",
+      informedConsentProcess: "طلب إعفاء دون تواصل مباشر",
+      riskAssessment: "مخاطر منخفضة", dataCollectionMethods: "تحليل السجلات فقط",
+      confidentialityMeasures: "إخفاء الهوية عند المصدر ولا يمكن ربط البيانات بالأفراد",
+    })).toBe(true);
+  });
+  it.each([
+    { researchType: "observational" },
+    { clinicalTrialDetails: "Investigational treatment" },
+    { methodology: "Retrospective review of a trial" },
+    { methodology: "Retrospective analysis with a new intervention." },
+    { methodology: "Retrospective review. We will implement a new program." },
+    { methodology: "Retrospective review to identify new potential risks." },
+    { inclusionCriteria: "Pediatric reports only." },
+    { researchObjectives: "Linkable records for interviews with staff" },
+    { dataCollectionMethods: "Contact patients for additional data" },
+    { confidentialityMeasures: "Anonymized at source, linkage key retained." },
+    { confidentialityMeasures: "Not anonymized at source. No linking key." },
+    { informedConsentProcess: "Consent waiver denied" },
+    { riskAssessment: "Minimal physical risk and high risk of disclosure" },
+    { riskAssessment: "Risk unknown" },
+    { retrospectiveDataSource: "Previous research study." },
+    { targetPopulation: "People visiting the service." },
+    { studyProfileJson: JSON.stringify({
+      ...emptyStudyProfile(), sector: "Healthcare", specialty: "Medicine",
+      sites: [{ ...emptyStudySite(), name: "Test site", region: "Riyadh", source: "Hospital records", access: "pending" }],
+    }) },
+  ] satisfies Partial<Protocol>[])("does not offer the assessment for %o", patch => {
+    expect(canAssessAnonymousRecords({ ...reports, ...patch })).toBe(false);
+  });
 });

@@ -59,7 +59,7 @@ export async function evaluateStageSnapshot(
   let result: AiReviewResult = { status: "unavailable", score: null, passed: false, issues: [], hasRedFlags: false, fieldScores: [], recommendations: [], unavailableReason: "timeout", retryable: true, feedback: "AI review took too long. Your saved draft and previous completed assessment are unchanged. Retry later or continue to human review." };
   for (let index = 0; ; index++) {
     let budget;
-    try { budget = await reserveLlmCall(userId); }
+    try { budget = mode === "screening" ? await reserveLlmCall(userId, "screening") : await reserveLlmCall(userId); }
     catch (error) { if (index > 0) break; throw error; }
     if (!budget.ok) {
       if (index > 0) break; // Preserve the truthful first unavailable result.
@@ -73,12 +73,15 @@ export async function evaluateStageSnapshot(
     // deadline. Never spend another allowance replaying it after a timeout.
     const limit = index > 0 ? 10_000 : stage === 2 ? 32_000 : 24_000;
     const options = { timeoutMs: Math.min(limit, remaining - 5500) };
+    // Applicants no longer pick a review path. The fingerprint above keeps the
+    // stored value, so earlier receipts stay valid.
+    const shown = { ...data, irbCategory: "Set by the platform after submission. Do not comment on it." };
     const gateway = mode === "screening" && stage === 1
-      ? { ...data, principalInvestigator: "Provided, withheld for privacy", piInstitution: "Provided, withheld for privacy", piDepartment: "Provided, withheld for privacy" }
-      : data;
+      ? { ...shown, principalInvestigator: "Provided, withheld for privacy", piInstitution: "Provided, withheld for privacy", piDepartment: "Provided, withheld for privacy" }
+      : shown;
     result = stage === 1
       ? await runStage1AiReview(gateway as unknown as Parameters<typeof runStage1AiReview>[0], options)
-      : await runStage2AiReview(data as unknown as Parameters<typeof runStage2AiReview>[0], options);
+      : await runStage2AiReview(shown as unknown as Parameters<typeof runStage2AiReview>[0], options);
     if (mode === "screening" || result.status !== "unavailable" || !result.retryable || index >= 1) break;
     if (stage === 2 && (result.unavailableReason === "timeout" || deadline - Date.now() < 15_500)) break;
     if (deadline - Date.now() < 7000) break;

@@ -979,32 +979,6 @@ describe("verify.verifyIrb - retracted handling", () => {
 
 // ─── Round 6 Tests ───────────────────────────────────────────────────────
 
-describe("Round 6 - proceedDespiteStage1 input validation", () => {
-  it("rejects unauthenticated users", async () => {
-    const ctx = createUnauthContext();
-    const caller = appRouter.createCaller(ctx);
-    await expect(caller.application.proceedDespiteStage1({ id: 1, reason: "test reason" })).rejects.toThrow();
-  });
-  it("requires a reason string", async () => {
-    const ctx = createUserContext();
-    const caller = appRouter.createCaller(ctx);
-    await expect(caller.application.proceedDespiteStage1({ id: 1, reason: "" })).rejects.toThrow();
-  });
-});
-
-describe("Round 6 - proceedDespiteStage2 input validation", () => {
-  it("rejects unauthenticated users", async () => {
-    const ctx = createUnauthContext();
-    const caller = appRouter.createCaller(ctx);
-    await expect(caller.application.proceedDespiteStage2({ id: 1, reason: "test reason" })).rejects.toThrow();
-  });
-  it("requires a reason string", async () => {
-    const ctx = createUserContext();
-    const caller = appRouter.createCaller(ctx);
-    await expect(caller.application.proceedDespiteStage2({ id: 1, reason: "" })).rejects.toThrow();
-  });
-});
-
 describe("Round 6 - fixAllComments input validation", () => {
   it("rejects unauthenticated users", async () => {
     const ctx = createUnauthContext();
@@ -1029,10 +1003,6 @@ describe("Round 6 - Email notification functions", () => {
   it("exports notifyApplicationDeleted function", async () => {
     const emailService = await import("./emailService");
     expect(typeof emailService.notifyApplicationDeleted).toBe("function");
-  });
-  it("exports notifyProceedDespiteScore function", async () => {
-    const emailService = await import("./emailService");
-    expect(typeof emailService.notifyProceedDespiteScore).toBe("function");
   });
 });
 

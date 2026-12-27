@@ -35,6 +35,8 @@ export function listMissingRequirements(app: Application): string[] {
   if (!app.declarationCompletedAt) missing.push("declaration_phase");
 
   for (const field of STAGE1_FIELDS) {
+    // The platform assigns the review path, so applicants are never asked for it.
+    if (field === "irbCategory") continue;
     const value = app[field];
     if (typeof value === "string" && isBlank(value)) missing.push(field);
     else if (value === null || value === undefined) missing.push(field);
@@ -102,10 +104,10 @@ export const IRB_REQUIREMENTS = {
   conditionalFields: { retrospective: "retrospectiveDataSource" },
   optionalDraftSteps: ["stage1_ai_review", "stage2_ai_review"],
   submissionSteps: [
-    "declaration",
-    "stage1_classification",
+    "stage1_basics",
     "stage2_protocol",
-    "check_draft",
+    "check_draft_and_fix_blockers",
+    "confirm_declarations",
     "confirm_saved_revision_and_ai_screening_consent",
     "final_submit_to_committee",
   ],

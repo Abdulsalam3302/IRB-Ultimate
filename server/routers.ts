@@ -18,13 +18,13 @@ import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, protectedProcedure, staffProcedure, adminProcedure, aiProcedure, ownerProcedure, isPlatformOwner, router } from "./_core/trpc";
 import { assertStaffMfa, staffMfaRequired } from "./_core/staffAuth";
-import { inspectLlmBudget, reserveLlmCall } from "./_core/budget";
+import { inspectLlmBudget } from "./_core/budget";
 import { ENV } from "./_core/env";
 import { sdk } from "./_core/sdk";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import * as db from "./db";
-import { runStage1AiReview, runStage2AiReview, aiAutoCompleteFields, aiResolveField, aiFixAllComments, calculateSampleSize, aiEnhanceStage1Fields } from "./aiReview";
+import { aiAutoCompleteFields, aiResolveField, aiFixAllComments, calculateSampleSize } from "./aiReview";
 import { startOwnerSwarmAudit } from "./services/ownerSwarmAudit";
 import { hasDecisionProvenance } from "./certificateV2";
 import { saveDecisionCopy } from "./services/decisionArchive";
@@ -41,11 +41,13 @@ import { approvalRegisterCsv, correctInput, correctRecord, decisionLog, logInput
 import { decisionRouteLabel } from "../shared/decisionRoutes";
 import { decideRouter } from "./services/decisionRouter";
 import { accessRouter } from "./services/access";
-import { screeningConsent } from "../shared/submissionConsent";
+import { screeningConsent, submissionConsent } from "../shared/submissionConsent";
 import { formalSubmissionRevision } from "./services/submissionRevision";
 import { preparationStatus, registerPreparation } from "./services/preparation";
 import { getSubmissionReadiness } from "./services/submissionReadiness";
-import { IRB_REQUIREMENTS } from "./services/irb.validation";
+import { IRB_REQUIREMENTS, STAGE2_FIELDS } from "./services/irb.validation";
+import { submissionBlockers } from "../shared/submissionQuality";
+import type { InsertApplication } from "../drizzle/schema";
 import { assertStorageBinding, storagePut } from "./storage";
 import { reserveStorageUpload, expediteStorageCleanup } from "./services/storageDeletion";
 import { scanUploadedFile } from "./services/uploadScanner";
@@ -302,9 +304,17 @@ const applicationRouter = router({
       });
     }
     const intakeChannel = input?.intakeChannel === "chatbot" ? "chatbot" : "traditional";
+    // Start from what we already know. The applicant can change every field.
+    const last = mine.filter(a => a.principalInvestigator && a.piEmail).sort((a, b) => b.id - a.id)[0];
+    const email = mailboxSchema.safeParse(ctx.user.email ?? "");
+    const investigator = last
+      ? { principalInvestigator: last.principalInvestigator, piEmail: last.piEmail, piInstitution: last.piInstitution, piDepartment: last.piDepartment }
+      : { principalInvestigator: ctx.user.name?.trim().slice(0, 255) || null, piEmail: email.success ? email.data : null };
     const id = await db.createApplication({
       applicantId: ctx.user.id,
       status: "draft",
+      irbCategory: "full_board",
+      ...investigator,
       intakeChannel,
       institutionId: input?.institutionId ?? null,
     });
@@ -329,7 +339,10 @@ const applicationRouter = router({
         (ctx.user.role === "admin" || !!(await db.seatForApplication(ctx.user.id, app))?.isSenior);
       // Only the owner can see cross-application AI findings. The owner's own
       // application always has the same progress-only view as any applicant.
-      return { ...blindApplication(app), decisionVerified: hasDecisionProvenance(app), applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
+      return { ...blindApplication(app),
+        // The applicant sees progress, not how the submission was assessed.
+        ...(app.applicantId === ctx.user.id ? { aiCategoryReason: null } : {}),
+        decisionVerified: hasDecisionProvenance(app), applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
         submissionRevision: app.applicantId === ctx.user.id ? await submissionRevision(app) : null,
         ...(canRecord ? { decisionRoute: screening?.route ?? "blocked" as const } : {}),
         screening: app.applicantId !== ctx.user.id && isPlatformOwner(ctx.user) ? screening : applicantScreeningView(screening) };
@@ -337,7 +350,7 @@ const applicationRouter = router({
 
   myApplications: protectedProcedure.query(async ({ ctx }) => {
     const rows = await db.getApplicationsByApplicant(ctx.user.id);
-    return rows.map(app => ({ ...blindApplication(app), decisionVerified: hasDecisionProvenance(app) }));
+    return rows.map(app => ({ ...blindApplication(app), aiCategoryReason: null, decisionVerified: hasDecisionProvenance(app) }));
   }),
 
   // Alias for older SPA builds / fallbacks when chatApplication.* is missing.
@@ -411,7 +424,8 @@ const applicationRouter = router({
       studyProfile: studyProfileSchema.nullable().optional(),
       previousStudyProfile: previousStudyProfile.optional(),
       researchType: z.enum(IRB_REQUIREMENTS.studyTypes),
-      irbCategory: z.enum(IRB_REQUIREMENTS.irbCategories),
+      // Accepted from older clients and ignored. The platform assigns the path.
+      irbCategory: z.enum(IRB_REQUIREMENTS.irbCategories).optional(),
       researchTitle: z.string().trim().min(1).max(2000),
       principalInvestigator: z.string().max(255),
       piEmail: mailboxSchema,
@@ -448,7 +462,7 @@ const applicationRouter = router({
       await db.updateEditableApplication(input.id, ctx.user.id, {
         ...profile,
         researchType: input.researchType as any,
-        irbCategory: input.irbCategory as any,
+        irbCategory: app.irbCategory ?? "full_board",
         researchTitle: input.researchTitle,
         principalInvestigator: input.principalInvestigator,
         piEmail: input.piEmail,
@@ -480,10 +494,27 @@ const applicationRouter = router({
     .input(z.object({ id: z.number().int().positive() }))
     .mutation(({ ctx, input }) => runApplicationStageReview(1, input.id, ctx.user.id)),
 
-  // Save draft (auto-save)
+  // Save draft (auto-save). Partial on purpose: an unfinished answer is kept.
   saveDraft: protectedProcedure
     .input(z.object({
       id: z.number().int().positive(),
+      researchType: z.enum(IRB_REQUIREMENTS.studyTypes).optional(),
+      researchTitle: z.string().max(2000).optional(),
+      principalInvestigator: z.string().max(255).optional(),
+      piEmail: mailboxSchema.or(z.literal("")).optional(),
+      piInstitution: z.string().max(255).optional(),
+      piDepartment: z.string().max(255).optional(),
+      fundingSource: z.string().max(255).optional(),
+      estimatedDuration: z.string().max(128).optional(),
+      retrospectiveDataSource: z.string().max(20_000).optional(),
+      clinicalTrialDetails: z.string().max(20_000).optional(),
+      questionnaireFileUrl: uploadedUrl.optional(),
+      supplementaryFilesJson: z.string().max(20_000).optional(),
+      nbceCertificateUrl: uploadedUrl.optional(),
+      labHeadApproval: z.boolean().optional(),
+      labHeadName: z.string().max(255).optional(),
+      labHeadEmail: z.string().max(320).optional(),
+      labHeadPhone: z.string().max(64).optional(),
       researchObjectives: z.string().max(20_000).optional(),
       methodology: z.string().max(20_000).optional(),
       sampleSize: z.string().max(20_000).optional(),
@@ -503,13 +534,15 @@ const applicationRouter = router({
       if (!app) throw new TRPCError({ code: "NOT_FOUND" });
       if (app.applicantId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
       assertApplicantCanEdit(app);
-      await assertOwnedUploadReferences(ctx.user.id, input.id, [input.rejectionFileUrl]);
+      await assertOwnedUploadReferences(ctx.user.id, input.id, [input.rejectionFileUrl, input.questionnaireFileUrl,
+        input.nbceCertificateUrl, ...supplementaryUploadUrls(input.supplementaryFilesJson)]);
 
-      const updates: Record<string, any> = {};
-      const fields = ["researchObjectives", "methodology", "sampleSize", "targetPopulation", "inclusionCriteria", "exclusionCriteria", "dataCollectionMethods", "informedConsentProcess", "riskAssessment", "benefitAssessment", "confidentialityMeasures", "conflictOfInterest", "rejectionFileUrl"];
-      for (const f of fields) {
-        if ((input as any)[f] !== undefined) updates[f] = (input as any)[f];
-      }
+      const { id, ...sent } = input;
+      const protocol: readonly string[] = STAGE2_FIELDS;
+      const updates: Partial<InsertApplication> = Object.fromEntries(Object.entries(sent)
+        .filter(([, value]) => value !== undefined)
+        // A cleared basic answer or attachment is stored as empty, as before.
+        .map(([key, value]) => [key, value === "" && !protocol.includes(key) ? null : value]));
       if (Object.keys(updates).length > 0) {
         await db.updateEditableApplication(input.id, ctx.user.id, updates, app);
       }
@@ -561,120 +594,11 @@ const applicationRouter = router({
           piDepartment: app.piDepartment || undefined,
           fundingSource: app.fundingSource || undefined,
           estimatedDuration: app.estimatedDuration || undefined,
-          irbCategory: app.irbCategory || undefined,
           stage1AiScore: app.stage1AiScore ?? null,
           stage1FeedbackSummary: stage1Summary,
         },
       });
       return result;
-    }),
-
-  // Stage 1 AI Enhance & Re-review — one-click flow:
-  //   1) AI rewrites the gateway fields to address the current review.
-  //   2) Persist the enhanced fields.
-  //   3) Re-run Stage 1 AI review against the enhanced fields.
-  //   4) Persist the new score + feedback.
-  // Returns both the enhanced fields and the new review result so the
-  // client can update form + result card in a single render. SA-03 budget-bound.
-  aiEnhanceStage1: aiProcedure
-    .input(z.object({ id: z.number().int().positive() }))
-    .mutation(async ({ ctx, input }) => {
-      const app = await db.getApplicationById(input.id);
-      if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-      if (app.applicantId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
-      assertApplicantCanEdit(app);
-
-      // The middleware reserves the editor call. This flow also runs a second
-      // model review; reserve it before either attempt or any draft mutation.
-      const reviewBudget = await reserveLlmCall(ctx.user.id);
-      if (!reviewBudget.ok) {
-        throw new TRPCError({
-          code: "TOO_MANY_REQUESTS",
-          message: `Enhance and re-review requires two AI calls. The remaining daily budget is too low. Resets at ${reviewBudget.resetAt}.`,
-        });
-      }
-
-      const stage1Fields = {
-        researchTitle: app.researchTitle || "",
-        principalInvestigator: app.principalInvestigator || "",
-        piInstitution: app.piInstitution || "",
-        piDepartment: app.piDepartment || "",
-        fundingSource: app.fundingSource || "",
-        estimatedDuration: app.estimatedDuration || "",
-      };
-
-      // 1) Polish/expand the existing values via the dedicated editor
-      // function (does not invent data, does not refuse sloppy-but-real
-      // input). Pulls the previous AI feedback summary so the rewrite
-      // directly addresses what the reviewer flagged.
-      let prevSummary = "";
-      if (app.stage1AiFeedback) {
-        try {
-          const parsed = JSON.parse(app.stage1AiFeedback);
-          prevSummary = String(parsed.feedback || "").slice(0, 1200);
-        } catch {}
-      }
-      const merged = await aiEnhanceStage1Fields({
-        researchType: app.researchType || "",
-        irbCategory: app.irbCategory || "",
-        current: stage1Fields,
-        stage1FeedbackSummary: prevSummary,
-      });
-
-      // 2) Persist and invalidate old review results.
-      const enhancedApp = await db.updateEditableApplication(input.id, ctx.user.id, {
-        researchTitle: merged.researchTitle,
-        principalInvestigator: merged.principalInvestigator,
-        piInstitution: merged.piInstitution,
-        piDepartment: merged.piDepartment,
-        fundingSource: merged.fundingSource,
-        estimatedDuration: merged.estimatedDuration,
-      }, app);
-
-      // 3) Re-run Stage 1 review against the enhanced data.
-      const review = await runStage1AiReview({
-        researchType: app.researchType || "",
-        irbCategory: app.irbCategory || "",
-        researchTitle: merged.researchTitle,
-        principalInvestigator: merged.principalInvestigator,
-        piInstitution: merged.piInstitution,
-        piDepartment: merged.piDepartment,
-        fundingSource: merged.fundingSource,
-        estimatedDuration: merged.estimatedDuration,
-      });
-
-      // 4) Persist the new review (skip if AI was unavailable).
-      if (review.status === "completed") {
-        await db.updateEditableApplication(input.id, ctx.user.id, {
-          stage1AiScore: review.score,
-          stage1AiFeedback: JSON.stringify({
-            status: review.status,
-            issues: review.issues,
-            feedback: review.feedback,
-            recommendations: review.recommendations,
-            fieldScores: review.fieldScores,
-            hasRedFlags: review.hasRedFlags,
-          }),
-          stage1Passed: review.passed,
-          status: review.passed ? "stage2_pending" : "stage1_failed",
-        }, enhancedApp);
-
-        await db.addAuditLog({
-          applicationId: input.id,
-          userId: ctx.user.id,
-          action: "stage1_ai_enhance",
-          details: `AI Enhance & Re-review: score ${review.score}/100 — ${review.passed ? "PASSED" : "FAILED"}`,
-        });
-      } else {
-        await db.addAuditLog({
-          applicationId: input.id,
-          userId: ctx.user.id,
-          action: "stage1_ai_enhance_unavailable",
-          details: "Edited draft saved; no validated new AI score was recorded. Previous scores are invalidated when study details change.",
-        });
-      }
-
-      return { fields: merged, review };
     }),
 
   // AI resolve single field — SA-03 budget-bound. SA-34: cap every text
@@ -838,79 +762,13 @@ const applicationRouter = router({
 
   // Atomically acknowledge once; the durable worker performs screening and email.
   submit: protectedProcedure
-    .input(screeningConsent.extend({ id: z.number().int().positive() }))
+    .input(submissionConsent.extend({ id: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
       const result = await db.submitApplicationForReview(input.id, ctx.user.id, input);
       // Screening starts now; the durable job still guarantees completion after a restart.
       if (!result.alreadySubmitted) wakeSubmissionScreeningWorker();
       return { success: true, assignedMembers: result.selected.length, accelerated: null,
         alreadySubmitted: result.alreadySubmitted, reviewStatus: "queued" as const };
-    }),
-
-  // Proceed despite Stage 1 AI score (red flag)
-  proceedDespiteStage1: protectedProcedure
-    .input(z.object({
-      id: z.number().int().positive(),
-      reason: z.string().trim().min(1, "Please provide a reason.").max(5000),
-    }))
-    .mutation(async ({ ctx, input }) => {
-      const app = await db.getApplicationById(input.id);
-      if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-      if (app.applicantId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
-      assertApplicantCanEdit(app);
-
-      await db.updateEditableApplication(input.id, ctx.user.id, {
-        proceedDespiteStage1: true,
-        proceedDespiteStage1Reason: input.reason,
-        stage1Passed: false,
-        status: "stage2_pending",
-      }, app);
-
-      await db.addAuditLog({
-        applicationId: input.id,
-        userId: ctx.user.id,
-        action: "proceed_despite_stage1",
-        details: `RED FLAG: Proceeded despite AI Stage 1 score. Reason: ${input.reason}`,
-      });
-
-      try {
-        await emailService.notifyProceedDespiteScore(ctx.user.id, input.id, 1, input.reason);
-      } catch (e) { /* best-effort */ }
-
-      return { success: true };
-    }),
-
-  // Proceed despite Stage 2 AI score (red flag)
-  proceedDespiteStage2: protectedProcedure
-    .input(z.object({
-      id: z.number().int().positive(),
-      reason: z.string().trim().min(1, "Please provide a reason.").max(5000),
-    }))
-    .mutation(async ({ ctx, input }) => {
-      const app = await db.getApplicationById(input.id);
-      if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-      if (app.applicantId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
-      assertApplicantCanEdit(app);
-
-      await db.updateEditableApplication(input.id, ctx.user.id, {
-        proceedDespiteStage2: true,
-        proceedDespiteStage2Reason: input.reason,
-        stage2Passed: false,
-        status: "stage2_pending",
-      }, app);
-
-      await db.addAuditLog({
-        applicationId: input.id,
-        userId: ctx.user.id,
-        action: "proceed_despite_stage2",
-        details: `RED FLAG: Proceeded despite AI Stage 2 score. Reason: ${input.reason}`,
-      });
-
-      try {
-        await emailService.notifyProceedDespiteScore(ctx.user.id, input.id, 2, input.reason);
-      } catch (e) { /* best-effort */ }
-
-      return { success: true };
     }),
 
   // Fix All Comments — batch AI resolve for all flagged fields. SA-03
@@ -1846,6 +1704,7 @@ const chatApplicationRouter = router({
           .filter(r => r.role === "user" || r.role === "assistant")
           .map(r => ({ role: r.role as "user" | "assistant", content: r.content })),
         missing: applicantChecklist(app),
+        fixes: submissionBlockers(app),
       };
     }),
 });

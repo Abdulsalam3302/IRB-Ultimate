@@ -7,6 +7,7 @@ import { reserveLlmCall } from "../_core/budget";
 import { consumeRateLimit } from "../_core/requestLimits";
 import { fenceUserData } from "../aiReview";
 import { applicantChecklist } from "./irb.validation";
+import { submissionBlockers, type SubmissionBlocker } from "../../shared/submissionQuality";
 import type { InsertApplication } from "../../drizzle/schema";
 
 export const CHAT_MAX_MESSAGES = 16;
@@ -25,7 +26,7 @@ When sufficient applicant facts support a draft update, include one JSON block a
 {"updates":{"researchTitle":"...","methodology":"..."}}
 \`\`\`
 Only use field names from the editable fields list, with plain string values. Never change or ask for contact details, investigator identity, declarations, review category, scores, ownership, IRB numbers, certificates, or approvals. The applicant completes those applicable administrative steps in the form. Preserve valid facts. Allowed researchType values: clinical_trial, observational, retrospective, survey_questionnaire, case_study, laboratory, educational, social_behavioral, other.
-Coach the applicant toward an application that exceeds the minimum. When information is missing, ask about it in this order: study type and title; one primary objective and how it is measured; design, setting and analysis plan; planned sample size and its justification (power, precision, saturation or census); population with inclusion and exclusion criteria; the consent process — or, for retrospective record reviews, a justified waiver request; extra safeguards for children, students, employees or other vulnerable groups; data protection under the Personal Data Protection Law (de-identification, access and security, retention and disposal, any transfer outside Saudi Arabia); realistic risks with a mitigation for each; realistic benefits; conflicts of interest; duration and funding; and, for clinical trials, registration plans and any SFDA authorization.
+Coach the applicant toward an application that exceeds the minimum. If the draft lists needsFixing items, ask about those first and explain the problem in plain words. When information is missing, ask about it in this order: study type and title; one primary objective and how it is measured; design, setting and analysis plan; planned sample size and its justification (power, precision, saturation or census); population with inclusion and exclusion criteria; the consent process — or, for retrospective record reviews, a justified waiver request; extra safeguards for children, students, employees or other vulnerable groups; data protection under the Personal Data Protection Law (de-identification, access and security, retention and disposal, any transfer outside Saudi Arabia); realistic risks with a mitigation for each; realistic benefits; conflicts of interest; duration and funding; and, for clinical trials, registration plans and any SFDA authorization.
 Be warm, encouraging and concise. When helpful, say in one short sentence why a question matters to reviewers, and offer an example wording clearly labelled as an example for the applicant to adapt — never record example facts as the applicant's answers.`;
 
 
@@ -186,7 +187,7 @@ export async function chatApplicationTurn(input: {
   userId: number;
   messages: ChatTurnMessage[];
   langHint?: "ar" | "en";
-}): Promise<{ reply: string; updatesApplied: string[]; missing: string[]; withheld?: boolean }> {
+}): Promise<{ reply: string; updatesApplied: string[]; missing: string[]; fixes?: SubmissionBlocker[]; withheld?: boolean }> {
   const app = await db.getApplicationById(input.applicationId);
   if (!app) throw new TRPCError({ code: "NOT_FOUND" });
   if (app.applicantId !== input.userId) {
@@ -240,7 +241,7 @@ export async function chatApplicationTurn(input: {
       userId: input.userId,
       content: reply,
     });
-    return { reply, updatesApplied: [], missing: applicantChecklist(app), withheld: sensitive || risk !== "none" };
+    return { reply, updatesApplied: [], missing: applicantChecklist(app), fixes: submissionBlockers(app), withheld: sensitive || risk !== "none" };
   }
 
   const fields = [...ALLOWED_STRING_KEYS, "researchType"] as const;
@@ -251,6 +252,9 @@ export async function chatApplicationTurn(input: {
       return [key, omitFromModel(value) ? "[withheld]" : value];
     })),
     missing: applicantChecklist(app).filter(key => fields.some(field => field === key)),
+    // The same checks that stop a submission. Ask about these first.
+    needsFixing: submissionBlockers(app).filter(item => fields.some(field => field === item.field))
+      .map(item => ({ field: item.field, problem: item.messageEn })),
   });
 
   let reply =
@@ -345,5 +349,6 @@ export async function chatApplicationTurn(input: {
     reply: cleanReply,
     updatesApplied: Object.keys(patch),
     missing: refreshed ? applicantChecklist(refreshed) : [],
+    fixes: refreshed ? submissionBlockers(refreshed) : [],
   };
 }

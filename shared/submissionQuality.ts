@@ -1,4 +1,12 @@
+import { STAGE2_FIELDS } from "./stage2Fields";
+import { STAGE1_FIELD_LABELS } from "./stage1Fields";
+import { parseStudyProfile } from "./studyProfile";
+import { affirmed, normalizeProtocolText, protocolSentences, protocolSignals } from "./protocolSignals";
+
 /**
+ * Two layers. `submissionBlockers` lists clear problems that stop a submission
+ * until they are fixed. `assessSubmissionQuality` gives advice only.
+ *
  * Deterministic, instant pre-submission quality guidance (no AI call, no cost).
  *
  * These checks look for the elements research ethics committees most often
@@ -6,7 +14,7 @@
  * Living Creatures and its Implementing Regulations (NCBE), the Personal Data
  * Protection Law, and international guidance (Declaration of Helsinki, ICH E6
  * GCP, CIOMS). They are recommendations to help applicants submit above the
- * minimum standard; they never block submission and never replace human review.
+ * minimum standard and never replace human review.
  * Keyword matching is bilingual (English/Arabic) and intentionally lenient.
  */
 export type QualityStatus = "pass" | "improve" | "attention";
@@ -144,4 +152,144 @@ export function assessSubmissionQuality(app: QualityInput): SubmissionQuality {
   const score = items.length ? Math.round((items.reduce((sum, row) => sum + weights[row.status], 0) / items.length) * 100) : 0;
   const attention = items.some(row => row.status === "attention");
   return { score, level: score >= 90 && !attention ? "excellent" : score >= 70 && !attention ? "good" : "needs_work", items };
+}
+
+export type SubmissionBlocker = {
+  code: string;
+  field: string;
+  stage: 1 | 2;
+  messageEn: string;
+  messageAr: string;
+};
+export type BlockerInput = QualityInput & {
+  principalInvestigator?: string | null;
+  piInstitution?: string | null;
+  piDepartment?: string | null;
+  studyProfileJson?: string | null;
+};
+
+const protocolKeys = STAGE2_FIELDS.map(field => field.key);
+const basicsKeys = ["researchTitle", "principalInvestigator", "piInstitution", "piDepartment", "fundingSource", "estimatedDuration", "retrospectiveDataSource", "clinicalTrialDetails"] as const;
+type BlockerKey = (typeof protocolKeys)[number] | (typeof basicsKeys)[number];
+const label = (key: BlockerKey): [string, string] => {
+  const field = STAGE2_FIELDS.find(item => item.key === key);
+  return field ? [field.en, field.ar] : STAGE1_FIELD_LABELS[key];
+};
+
+const wordsIn = (value: string) => value.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}'’-]*/gu) ?? [];
+// Straight runs along a keyboard row, in either direction, four keys or more.
+const rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm", "ضصثقفغعهخحجد", "شسيبلاتنمكط", "ئءؤرلاىةوزظ"];
+const reversed = (value: string) => Array.from(value).reverse().join("");
+// The whole word must be the run, because real words contain short ones ("property").
+const onRow = (part: string) => rows.some(row => row.includes(part) || row.includes(reversed(part)));
+const mash = (word: string) => {
+  const least = /[a-z]/.test(word) ? 4 : 5;
+  const unit = /^(.{3,}?)\1+/.exec(word)?.[1];
+  return (word.length >= least && onRow(word)) || (!!unit && onRow(unit));
+};
+const fillerText = /^(?:(?:this is )?(?:a )?(?:test|tests|testing|sample|example|demo|dummy|text|abc|abcd|xyz|xxx|blah|hello|hi|ok|okay|nothing|something|anything|random|lorem|ipsum)[\s.,]*)+$|^(?:(?:تجربة|تجريبي|اختبار|نص|مثال|كلام|اي شيء|مرحبا)[\s.,،]*)+$/i;
+
+/** Text that cannot be an answer: keyboard mashing, one word repeated, or random letters. */
+export function isGibberish(value: string): boolean {
+  const text = normalizeProtocolText(value).trim();
+  if (!text) return false;
+  if (fillerText.test(text)) return true;
+  const words = wordsIn(text);
+  if (!words.length) return true;
+  if (/([\p{L}])\1{4,}/u.test(text)) return true;
+  if (words.some(mash)) return true;
+  if (words.length >= 5 && new Set(words).size / words.length <= 0.35 && words.length <= 60) return true;
+  // The same phrase pasted over and over.
+  if (words.length >= 12) {
+    const phrases = words.slice(0, -2).map((_, i) => words.slice(i, i + 3).join(" "));
+    if (new Set(phrases).size / phrases.length < 0.4) return true;
+  }
+  // Latin words without vowels, or with five consonants in a row. Short acronyms are normal.
+  const latin = value.match(/[A-Za-z]{5,}/g)?.filter(word => word !== word.toUpperCase()) ?? [];
+  const noise = latin.filter(word => !/[aeiouy]/i.test(word) || /[^aeiouy]{6,}/i.test(word) || /(.)\1{3,}/i.test(word));
+  return latin.length > 0 && noise.length / words.length >= 0.4;
+}
+
+// A field that repeats another answer is not an answer. These pairs often match in real studies.
+const mayMatch = [
+  ["targetPopulation", "inclusionCriteria"],
+  ["methodology", "dataCollectionMethods"],
+  ["dataCollectionMethods", "retrospectiveDataSource"],
+].map(pair => pair.join());
+function pastedFields(app: BlockerInput) {
+  const seen = new Map<string, BlockerKey[]>();
+  for (const key of [...protocolKeys, "retrospectiveDataSource" as const]) {
+    const value = normalizeProtocolText(text(app[key])).replace(/[\s.,،;:!]+/g, " ").trim();
+    if (value.length < 25) continue;
+    seen.set(value, [...(seen.get(value) ?? []), key]);
+  }
+  return Array.from(seen.values()).filter(keys => keys.length > 2 || (keys.length === 2 && !mayMatch.includes(keys.join())));
+}
+
+const numberWords = /\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen)\b|(?:واحد|اثنان|ثلاث|اربع|خمس|ست[ةه]|سبع|ثمان|تسع|عشر|مئ[ةه]|مائ[ةه]|الف)/;
+const wholeSet = /\b(?:census|saturation|all|every|entire|whole|total|complete)\b|حصر|تشبع|جميع|كل |كامل|كافة|المتاح/;
+const consentWords = /\bconsent\w*|\bagree\w*|\bvoluntar\w*|\binform(?:ed|ation)\b|\bpermission\b|\baccept\w*|\bopt(?:s|ed)?[ -](?:in|out)\b|\bassent\b|\bwaive\w*|\bexempt\w*|موافق|طوع|يوافق|اقرار|اذن|اعفاء|ورقة المعلومات/;
+const noConsent = /^(?:(?:no|none|nil|n ?\/? ?a|not (?:needed|required|necessary|applicable|available|obtained|taken)|no (?:need|consent(?: (?:is |will be )?(?:needed|required|taken|obtained|necessary))?)|consent (?:is )?not (?:needed|required|necessary|applicable))|لا يوجد|لا ينطبق|غير مطلوب[ةه]?|لا (?:يلزم|تلزم|حاجة)(?: موافقة)?|بدون موافقة)[\s.!،,]*$/;
+const access = /\b(?:permission|permit\w*|approv\w*|authori[sz]\w*|access|granted|custodian|agreement|public(?:ly)?|open data|provide[sd]?|suppl(?:y|ied|ies)|release[sd]?|sends?|shared? by|from the \w+ (?:department|office|unit|committee))\b|اذن|موافق|تصريح|صلاحي|يسلم|يزود|يوفر|متاح|اتاح|ادارة|قسم/;
+const registration = /\b(?:sctr|sfda|nct ?\d+|isrctn|clinicaltrials\.?gov|clinical trials? registr\w*|regist(?:er|ered|ration|ry)|saudi food and drug)\b|السجل|تسجيل|يسجل|مسجل|سيسجل|الغذاء والدواء/;
+const minorSafeguard = /\b(?:assent|guardians?|parent(?:s|al)?|legally authori[sz]ed|lar)\b|ولي|اولياء|والدي|موافقة (?:ال)?(?:طفل|ام|اب)|وصي/;
+const careSafeguard = /\b(?:guardians?|legally authori[sz]ed|lar|capacity|surrogate|next of kin|relatives?|famil(?:y|ies)|voluntar\w*|withdraw\w*|refus\w*|coerc\w*|pressure|support|counsel\w*|refer\w*|independent|will not affect|midwi\w*|private|stop at any time|declin\w*)\b|ولي|وصي|طوع|انسحاب|ينسحب|رفض|اكراه|ضغط|دعم|احال|اهلية|لن يؤثر|لن تتاثر|خصوصية/;
+const recordSafeguard = /\b(?:waive\w*|coded?|anonym\w*|de ?identif\w*|identifiers?|no contact)\b|اعفاء|ترميز|مرمز|رمز|هوية/;
+
+/** Clear problems only. Every one names the field and how to fix it. */
+export function submissionBlockers(app: BlockerInput): SubmissionBlocker[] {
+  const found: SubmissionBlocker[] = [];
+  const add = (code: string, field: BlockerKey, messageEn: string, messageAr: string) => {
+    // One problem per field is enough to act on.
+    if (found.some(item => item.field === field)) return;
+    found.push({ code, field, stage: (protocolKeys as readonly string[]).includes(field) ? 2 : 1, messageEn, messageAr });
+  };
+  const value = (key: BlockerKey) => text(app[key]);
+  const plain = (key: BlockerKey) => normalizeProtocolText(value(key));
+
+  for (const key of [...basicsKeys, ...protocolKeys]) {
+    if (!value(key)) continue; // Empty fields are listed separately.
+    const [en, ar] = label(key);
+    if (PLACEHOLDER.test(value(key))) add("placeholder", key,
+      `${en}: replace the placeholder with the real answer.`, `${ar}: استبدل النص المؤقت بالإجابة الفعلية.`);
+    else if (isGibberish(value(key))) add("not_an_answer", key,
+      `${en}: this text cannot be read. Write a real answer.`, `${ar}: النص غير مفهوم. اكتب إجابة فعلية.`);
+  }
+  for (const keys of pastedFields(app)) {
+    const last = keys[keys.length - 1];
+    add("pasted_text", last, `${keys.map(key => label(key)[0]).join(", ")}: these have the same text. Give each one its own answer.`,
+      `${keys.map(key => label(key)[1]).join("، ")}: النص نفسه مكرر. اكتب إجابة خاصة بكل حقل.`);
+  }
+  if (value("researchTitle") && (wordsIn(value("researchTitle")).length < 3 || value("researchTitle").length < 10)) add("title_too_short", "researchTitle",
+    "Research title: say what you study and in whom. Example: Sleep quality of nurses in Riyadh.", "عنوان البحث: اذكر ما تدرسه ولدى من. مثال: جودة النوم لدى الممرضين في الرياض.");
+  const methods = wordsIn(`${value("methodology")} ${value("dataCollectionMethods")}`).length;
+  if (value("methodology") && (wordsIn(value("methodology")).length < 4 || methods < 10)) add("methods_too_short", "methodology",
+    "Methodology: add the study design, what participants or researchers will do, and how you will analyse the data.", "المنهجية: أضف تصميم الدراسة وما سيفعله المشاركون أو الباحثون وطريقة تحليل البيانات.");
+
+  const read = protocolSignals(app);
+  const type = text(app.researchType);
+  const people = !read.records && !read.publicData && type !== "case_study";
+  if (value("sampleSize") && type !== "case_study" && !numberWords.test(plain("sampleSize")) && !wholeSet.test(plain("sampleSize"))) add("sample_size", "sampleSize",
+    "Sample size: give a number, or say that you will include all eligible people or records.", "حجم العينة: اذكر عدداً، أو وضّح أنك ستشمل جميع المشاركين أو السجلات المؤهلة.");
+
+  const protection = normalizeProtocolText([value("informedConsentProcess"), value("riskAssessment"), value("methodology"), value("targetPopulation"), value("inclusionCriteria"),
+    ...(read.records ? [value("confidentialityMeasures"), value("dataCollectionMethods")] : [])].join(". "));
+  const protectedBy = (pattern: RegExp) => pattern.test(protection) || (read.records && recordSafeguard.test(protection));
+  if (read.signals.includes("minors") && value("informedConsentProcess") && !protectedBy(minorSafeguard)) add("minor_safeguards", "informedConsentProcess",
+    "Your study includes people under 18. Say how a parent or guardian gives permission and how the child agrees.", "تشمل دراستك من هم دون 18 سنة. وضّح كيف يوافق ولي الأمر وكيف يوافق الطفل.");
+  else if (read.signals.includes("vulnerable") && value("informedConsentProcess") && !protectedBy(careSafeguard)) add("vulnerable_safeguards", "informedConsentProcess",
+    "Your study includes people who need extra protection. Say how they can refuse freely and who supports them.", "تشمل دراستك أشخاصاً يحتاجون إلى حماية إضافية. وضّح كيف يمكنهم الرفض بحرية ومن يدعمهم.");
+  if (people && value("informedConsentProcess") && (noConsent.test(plain("informedConsentProcess")) || !consentWords.test(plain("informedConsentProcess")))) add("consent_process", "informedConsentProcess",
+    "Informed consent: say how people learn about the study and agree to take part, or why you ask for a waiver.", "الموافقة المستنيرة: وضّح كيف يعرف المشاركون بالدراسة ويوافقون، أو سبب طلب الإعفاء.");
+  if (type === "clinical_trial" && !affirmed(protocolSentences([value("clinicalTrialDetails"), value("methodology"), value("dataCollectionMethods")].join("\n")), registration)) add("trial_registration", "clinicalTrialDetails",
+    "Trial details: say where the trial is or will be registered, or which SFDA approval applies.", "تفاصيل التجربة: اذكر مكان تسجيل التجربة أو موافقة الهيئة العامة للغذاء والدواء اللازمة.");
+  if (type === "retrospective" && value("retrospectiveDataSource")) {
+    const granted = parseStudyProfile(app.studyProfileJson)?.sites.some(site => site.name && site.role !== "conduct");
+    const sources = (["retrospectiveDataSource", "dataCollectionMethods", "confidentialityMeasures", "informedConsentProcess", "methodology"] as const).map(plain).join(". ");
+    if (!granted && !access.test(sources)) add("data_access", "retrospectiveDataSource",
+      "Data source: say where the records come from and who gives permission to use them.", "مصدر البيانات: اذكر مصدر السجلات ومن يأذن باستخدامها.");
+  }
+  if (read.contradictsAnonymity) add("not_anonymous", "confidentialityMeasures",
+    "You say the data are anonymous, but the study collects names, contacts or ID numbers. Remove them, or say the data are coded.", "ذكرت أن البيانات مجهولة الهوية لكن الدراسة تجمع أسماء أو بيانات تواصل أو أرقام هوية. احذفها أو وضّح أن البيانات مرمّزة.");
+  return found;
 }

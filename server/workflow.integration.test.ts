@@ -4,6 +4,7 @@ import { inArray } from "drizzle-orm";
 import * as db from "./db";
 import { formalSubmissionRevision } from "./services/submissionRevision";
 import { emptyStudySite, parseStudyProfile, type StudyProfile } from "../shared/studyProfile";
+import { testProtocol } from "../shared/testProtocol";
 import { appRouter } from "./routers";
 import { normalizeStorageKey } from "./storage";
 import { listMissingRequirements, STAGE2_FIELDS } from "./services/irb.validation";
@@ -42,7 +43,7 @@ async function user(label: string, role: "admin" | "user" = "user", method = "pa
 }
 
 async function application(overrides: Partial<schema.InsertApplication> = {}) {
-  const id = await db.createApplication({ applicantId: applicant.id, status: "submitted", declarationHonesty: true, declarationNbceCertification: true, declarationConsentTruth: true, declarationAcceptPolicy: true, declarationCompletedAt: new Date(), researchType: "observational", irbCategory: "full_board", researchTitle: "Synthetic workflow regression", principalInvestigator: "Synthetic Investigator", piEmail: applicant.email!, piInstitution: "Synthetic test institution", piDepartment: "Synthetic department", stage1Passed: true, stage2Passed: true, researchObjectives: "Synthetic objectives", methodology: "Synthetic methodology", sampleSize: "100 synthetic records", targetPopulation: "Synthetic population", inclusionCriteria: "Synthetic inclusion criteria", exclusionCriteria: "Synthetic exclusion criteria", dataCollectionMethods: "Synthetic collection", informedConsentProcess: "Synthetic consent process", riskAssessment: "Synthetic risk assessment", benefitAssessment: "Synthetic benefit assessment", confidentialityMeasures: "Synthetic confidentiality", conflictOfInterest: "No synthetic conflict", ...overrides });
+  const id = await db.createApplication({ applicantId: applicant.id, status: "submitted", declarationHonesty: true, declarationNbceCertification: true, declarationConsentTruth: true, declarationAcceptPolicy: true, declarationCompletedAt: new Date(), irbCategory: "full_board", piEmail: applicant.email!, stage1Passed: true, stage2Passed: true, ...testProtocol, ...overrides });
   appIds.push(id);
   return (await db.getApplicationById(id))!;
 }
@@ -259,7 +260,8 @@ run("transactional workflow authority and privacy (isolated local database)", ()
   });
 
   it.each(["A", "س"])("preserves a complete >64KiB %s protocol in the immutable submission and screening job", async letter => {
-    const protocol = Object.fromEntries(STAGE2_FIELDS.map(field => [field, letter.repeat(8000)]));
+    const protocol = Object.fromEntries(STAGE2_FIELDS.map(field => [field, `${testProtocol[field]} ${letter} `
+      + Array.from({ length: 200 }, (_, i) => letter === "س" ? `الخطوة ${i} تسجل البند ${i * 7} في اليوم ${i * 3} حسب خطة ${field}.` : `Step ${i} records item ${i * 7} on day ${i * 3} under the ${field} plan.`).join(" ")]));
     const app = await application({ ...protocol, status: "stage2_pending", irbCategory: "expedited", stage1Passed: false, stage2Passed: false, stage1AiScore: null, stage2AiScore: null });
     expect(Buffer.byteLength(JSON.stringify(protocol))).toBeGreaterThan(65_535);
     expect(await caller(applicant).application.getSubmissionReadiness({ id: app.id })).toMatchObject({ canSubmit: true, missingFields: [] });

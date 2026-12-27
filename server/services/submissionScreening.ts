@@ -1,7 +1,7 @@
 import { availableWork } from "./workControl";
 import { runInvitations } from "./invitations";
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, lt, lte, ne, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { applicationScreeningJobs, type ApplicationScreeningJob } from "../../drizzle/screeningSchema";
 import { applications, applicationVersions, auditLog, notifications, users, type Application } from "../../drizzle/schema";
@@ -16,6 +16,7 @@ import { notifyScreeningEscalation } from "./reviewSla";
 import { ATTENTION_CHECKS, assessSubmissionQuality, isAttentionCheck, type AttentionCheck } from "../../shared/submissionQuality";
 import { swarmDomains, swarmPasses, type SubmissionSwarm } from "../../shared/submissionSwarm";
 import { assessSubmissionPass, readSubmissionSwarm, screeningBlock, swarmClear, type ScreeningSnapshot } from "./submissionSwarm";
+import { classifyWithModel, readModelClassification, reviewPath, type ReviewPath } from "./reviewClassification";
 import { draftOnly } from "./intake";
 
 const LEASE_MS = 120_000;
@@ -92,7 +93,7 @@ async function activeContext(job: ApplicationScreeningJob) {
 }
 
 /** Commit only while both account and immutable submission are still current. */
-async function checkpoint(job: ApplicationScreeningJob, result: Record<string, unknown>, terminal?: "completed" | "escalated" | "pending", lastErrorCode: string | null = null) {
+async function checkpoint(job: ApplicationScreeningJob, result: Record<string, unknown>, terminal?: "completed" | "escalated" | "pending", lastErrorCode: string | null = null, path?: ReviewPath) {
   const db = await getDb(); if (!db) throw new Error("screening_storage_unavailable");
   return db.transaction(async tx => {
     // Same user→application order as erasure. A late result cannot recreate erased data.
@@ -136,6 +137,10 @@ async function checkpoint(job: ApplicationScreeningJob, result: Record<string, u
         details: `Submission v${job.applicationVersion} · ${result.outcome}. External screening: ${result.screeningReason ?? lastErrorCode ?? "unavailable"}. Advisory only.`,
       });
     }
+    // Same lock, same round: a decided, returned or resubmitted application
+    // never reaches this line.
+    if (path && terminal) await tx.update(applications).set({ aiCategory: path.category, aiCategoryReason: path.reason })
+      .where(eq(applications.id, job.applicationId));
     // Each bounded provider request gets a fresh lease. A lease takeover
     // still invalidates the old token before any further call or result.
     const leaseUntil = new Date(Date.now() + LEASE_MS);
@@ -146,6 +151,34 @@ async function checkpoint(job: ApplicationScreeningJob, result: Record<string, u
     // SELECT FOR UPDATE above owns this exact token. An unchanged receipt
     // (e.g. an immediate retry) can report zero affected rows on MySQL.
     return true;
+  });
+}
+
+/** Submissions whose screening ended without a review path: a crash on the last
+ * attempt, an unreadable snapshot, or a case from before paths were assigned.
+ * Reads the exact submitted text with the rules alone. */
+async function assignPathWithoutModel(applicationId?: number) {
+  const db = await getDb(); if (!db) return;
+  const waiting = await db.select({ id: applications.id, applicantId: applications.applicantId }).from(applications)
+    .innerJoin(applicationScreeningJobs, eq(applicationScreeningJobs.applicationId, applications.id))
+    .where(and(isNull(applications.aiCategory), inArray(applications.status, [...activeStatuses]), isNull(applications.humanDecisionAt),
+      isNotNull(applications.submittedAt), inArray(applicationScreeningJobs.status, ["completed", "escalated"]),
+      applicationId === undefined ? undefined : eq(applications.id, applicationId)))
+    .groupBy(applications.id, applications.applicantId).orderBy(applications.id).limit(200);
+  for (const { id, applicantId } of waiting) await db.transaction(async tx => {
+    // User, then application: the same lock order as erasure and checkpoints.
+    const [account] = await tx.select({ loginMethod: users.loginMethod }).from(users).where(eq(users.id, applicantId)).for("update");
+    const [app] = await tx.select().from(applications).where(eq(applications.id, id)).for("update");
+    if (!account || account.loginMethod === "deleted" || !app?.submittedAt || app.aiCategory || app.humanDecisionAt ||
+        app.applicantId !== applicantId || !activeStatuses.includes(app.status as typeof activeStatuses[number])) return;
+    const [version] = await tx.select({ version: applicationVersions.version }).from(applicationVersions).where(eq(applicationVersions.applicationId, id)).orderBy(desc(applicationVersions.version)).limit(1);
+    if (!version) return;
+    const [job] = await tx.select().from(applicationScreeningJobs).where(and(eq(applicationScreeningJobs.applicationId, id), eq(applicationScreeningJobs.applicationVersion, version.version)));
+    if (!job || !["completed", "escalated"].includes(job.status)) return;
+    let text: Parameters<typeof reviewPath>[0] = {};
+    try { text = parseScreeningSnapshot(job); } catch { /* unreadable: the full board path applies */ }
+    const path = reviewPath(text, null);
+    await tx.update(applications).set({ aiCategory: path.category, aiCategoryReason: path.reason }).where(eq(applications.id, id));
   });
 }
 
@@ -160,7 +193,10 @@ async function queueSubmissionNotices(job: ApplicationScreeningJob) {
 
 export async function runSubmissionScreeningBatch(options: { applicationId?: number } = {}): Promise<{ processed: number; outcome?: string }> {
   const job = await claimJob(options.applicationId); if (!job) return { processed: 0 };
-  if ("recovered" in job) return { processed: 1, outcome: job.recovered };
+  if ("recovered" in job) {
+    if (options.applicationId) await assignPathWithoutModel(options.applicationId).catch(() => undefined);
+    return { processed: 1, outcome: job.recovered };
+  }
   return processClaimedJob(job);
 }
 
@@ -174,7 +210,7 @@ async function processClaimedJob(job: ApplicationScreeningJob) {
     let snapshot: ScreeningSnapshot;
     try { snapshot = parseScreeningSnapshot(job); }
     catch {
-      await checkpoint(job, { outcome: "human_review_required", reason: "The submitted snapshot could not be validated. Human review is required." }, "escalated", "invalid_snapshot");
+      await checkpoint(job, { outcome: "human_review_required", reason: "The submitted snapshot could not be validated. Human review is required." }, "escalated", "invalid_snapshot", reviewPath({}, null));
       return { processed: 1, outcome: "human_review_required" };
     }
     // Progress is written only by this worker; validate completed results again below
@@ -205,6 +241,19 @@ async function processClaimedJob(job: ApplicationScreeningJob) {
     const results: AiReviewResult[] = [];
     const blocked = screeningBlock(snapshot);
     let stopProviderRequests = Boolean(blocked);
+    // The review path comes first, so it survives if the allowance runs out.
+    // Same fence as the other passes: record the attempt before paying for it.
+    let model = readModelClassification(progress.classification);
+    if (!blocked && !Object.hasOwn(progress, "classification")) {
+      progress.classification = "unavailable";
+      if (!await checkpoint(job, progress)) return { processed: 1, outcome: "superseded" };
+      const answer = await classifyWithModel(snapshot);
+      model = answer.result;
+      progress.classification = model ?? "unavailable";
+      if (!answer.reachable) stopProviderRequests = true;
+      if (!await checkpoint(job, progress)) return { processed: 1, outcome: "superseded" };
+    }
+    const path = reviewPath(snapshot, model);
     for (const stage of [1, 2] as const) {
       const feedbackKey = stage === 1 ? "stage1AiFeedback" : "stage2AiFeedback";
       const key = `stage${stage}`;
@@ -264,7 +313,7 @@ async function processClaimedJob(job: ApplicationScreeningJob) {
     const outcome = screeningOutcome(results[0], results[1], completeSwarm, attention);
     progress = { ...progress, outcome, attention, screeningFingerprint: screeningFingerprint(job),
       completedAt: typeof progress.completedAt === "string" && Number.isFinite(Date.parse(progress.completedAt)) ? progress.completedAt : new Date().toISOString() };
-    const written = await checkpoint(job, progress, retryMail ? "pending" : outcome === "ready_for_human_decision" ? "completed" : "escalated", notificationError);
+    const written = await checkpoint(job, progress, retryMail ? "pending" : outcome === "ready_for_human_decision" ? "completed" : "escalated", notificationError, path);
     if (written && outcome === "human_review_required" && (blocked !== "no_ai_permission" || attention.length)) {
       // Escalate to administrators without exposing findings outside the confidential review workspace.
       await notifyScreeningEscalation(job.applicationId, job.applicationVersion).catch(() => undefined);
@@ -275,6 +324,7 @@ async function processClaimedJob(job: ApplicationScreeningJob) {
     const { changes, outcome } = recoverInterruptedJob(job);
     await db.update(applicationScreeningJobs).set(changes)
       .where(and(eq(applicationScreeningJobs.id, job.id), eq(applicationScreeningJobs.leaseToken, job.leaseToken!)));
+    if (changes.status !== "pending") await assignPathWithoutModel(job.applicationId).catch(() => undefined);
     return { processed: 1, outcome };
   }
 }
@@ -360,45 +410,6 @@ function validatedReceipt(saved: Record<string, unknown>, snapshot: ScreeningSna
   const flags = attentionFlags(snapshot);
   return Array.isArray(saved.attention) && JSON.stringify(saved.attention) === JSON.stringify(flags) &&
     saved.outcome === screeningOutcome(stage1, stage2, swarm, flags);
-}
-
-// Early receipts bound both stages but did not yet bind the entire swarm.
-// They can inform a manual assessment only, never a standard screening pass.
-// Limit that compatibility path to submissions and results predating the change.
-const wholeReceiptIntroduced = Date.parse("2026-12-24T02:31:48Z");
-
-export function hasRecordsEvidence(job: ApplicationScreeningJob, app: Application,
-  frozenVersion: string, revision: string) {
-  if (job.applicationId !== app.id || job.applicantId !== app.applicantId ||
-      !["escalated", "completed"].includes(job.status) || job.lastErrorCode) return false;
-  try {
-    const raw = JSON.parse(job.snapshotJson);
-    const frozen = JSON.parse(frozenVersion);
-    const saved = JSON.parse(job.resultJson ?? "null");
-    const snapshot = parseScreeningSnapshot(job);
-    const keys = [...STAGE1_FIELDS, ...STAGE2_FIELDS, "fundingSource", "estimatedDuration",
-      "retrospectiveDataSource", "clinicalTrialDetails", "studyProfileJson"] as const;
-    if (!snapshot.allowAiScreening || raw.id !== app.id || raw.applicantId !== app.applicantId ||
-        raw.submittedContent !== revision || raw.submissionCount !== app.submissionCount ||
-        keys.some(key => (raw[key] ?? null) !== (app[key] ?? null) ||
-          (frozen[key] ?? null) !== (app[key] ?? null))) return false;
-    const legacy = !Object.hasOwn(saved, "screeningFingerprint") &&
-      job.createdAt.getTime() < wholeReceiptIntroduced && Date.parse(saved.completedAt) < wholeReceiptIntroduced;
-    if (!legacy && saved.screeningFingerprint !== screeningFingerprint(job)) return false;
-    const stage1 = sanitizeScreeningStageResult(1, saved.stage1);
-    const stage2 = sanitizeScreeningStageResult(2, saved.stage2);
-    const swarm = readSubmissionSwarm(saved.swarm);
-    if (stage1?.status !== "completed" || stage2?.status !== "completed" ||
-        !Array.isArray(saved.attention) || saved.attention.length ||
-        !validatedReceipt(saved, snapshot, stage1, stage2, swarm, false)) return false;
-    if (job.status === "escalated" && saved.outcome !== "human_review_required") return false;
-    return swarmPasses.every(pass => {
-      const panel = swarm[pass];
-      return panel !== "unavailable" && swarmDomains.every(domain => panel[domain].signal !== "red_flag");
-    });
-  } catch {
-    return false;
-  }
 }
 
 function completedMailRetry(job: ApplicationScreeningJob) {
@@ -503,8 +514,14 @@ export function applicantScreeningView(status: Awaited<ReturnType<typeof getSubm
 
 export function startSubmissionScreeningWorker(): () => Promise<void> {
   if (screeningPoller) return async () => {};
-  const poller = startScreeningQueue(busy => claimJob(undefined, busy), processClaimedJob);
+  const poller = startScreeningQueue(async busy => {
+    const claim = await claimJob(undefined, busy);
+    if (claim && "recovered" in claim) await assignPathWithoutModel().catch(() => undefined);
+    return claim;
+  }, processClaimedJob);
   screeningPoller = poller;
+  // Covers jobs that ended in a crash, and open cases from before this release.
+  void assignPathWithoutModel().catch(() => console.warn("[submission-screening] Review paths will be assigned at the next start"));
   return async () => {
     await poller.stop();
     if (screeningPoller === poller) screeningPoller = null;

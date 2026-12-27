@@ -20,10 +20,10 @@ export function PrivacyNoticeLink() {
 export function DraftProcessingNotice() {
   const { lang } = useT();
   return (
-    <p className="rounded-lg bg-muted/50 p-4 text-sm text-muted-foreground">
+    <p className="text-xs text-muted-foreground">
       {lang === "ar"
-        ? "يمكنك حفظ المسودة ومتابعة تعبئتها دون استخدام الذكاء الاصطناعي. عند طلب المساعدة، قد يعالج مزوّد خارجي نص المسودة خارج السعودية. استبعد أي بيانات شخصية أو سرية. عند التقديم، سنطلب موافقتك على الفحص الآلي للنسخة المقدّمة."
-        : "You can save and continue without AI assistance. If you request it, an external provider may process draft text outside Saudi Arabia. Leave out personal and confidential details. At submission we ask for your consent to automatically screen that version."}{" "}
+        ? "مساعدة الذكاء الاصطناعي اختيارية. قد يعالج مزوّد خارجي نص المسودة خارج السعودية، فلا تكتب بيانات شخصية أو سرية."
+        : "AI help is optional. An external provider may process the draft text outside Saudi Arabia, so leave out personal and confidential details."}{" "}
       <PrivacyNoticeLink />
     </p>
   );

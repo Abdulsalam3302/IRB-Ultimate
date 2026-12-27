@@ -1,7 +1,7 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { z } from "zod";
-import { screeningConsent } from "@shared/submissionConsent";
+import { submissionConsent } from "@shared/submissionConsent";
 import { STAGE2_KEYS } from "@shared/stage2Keys";
 import {
   withStage2Submission,
@@ -200,7 +200,7 @@ export function WebMcpProvider() {
         {
           name: "irb_submit_application",
           description:
-            "Use the submissionRevision from irb_submission_readiness after saving edits. Obtain explicit applicant authorization for formal submission and automatic external AI screening and follow-up of this version’s non-confidential protocol text. Processing may occur outside Saudi Arabia. Exclude participant identifiers and attachments. Share /resources/guideline/privacy-policy. Never infer consent.",
+            "Use the submissionRevision from irb_submission_readiness after saving edits. Obtain explicit applicant authorization for formal submission and automatic external AI screening and follow-up of this version’s non-confidential protocol text. Processing may occur outside Saudi Arabia. Exclude participant identifiers and attachments. Set declarations only after the applicant confirms accuracy, bioethics training, participant consent and the platform policy. Share /resources/guideline/privacy-policy. Never infer consent.",
           inputSchema: {
             type: "object",
             properties: {
@@ -208,13 +208,14 @@ export function WebMcpProvider() {
               confirmSubmission: { type: "boolean", const: true },
               revision: { type: "string", pattern: "^[a-f0-9]{64}$" },
               allowAiScreening: { type: "boolean", const: true },
+              declarations: { type: "boolean", const: true },
             },
             required: ["applicationId", "revision", "confirmSubmission", "allowAiScreening"],
             additionalProperties: false,
           },
           validateInput: input =>
             idSchema
-              .extend({ confirmSubmission: z.literal(true), ...screeningConsent.shape })
+              .extend({ confirmSubmission: z.literal(true), ...submissionConsent.shape })
               .strict()
               .parse(input),
           annotations: { readOnlyHint: false },
@@ -230,6 +231,7 @@ export function WebMcpProvider() {
                     id: applicationId,
                     revision: input.revision as string,
                     allowAiScreening: input.allowAiScreening as true,
+                    ...(input.declarations === true ? { declarations: true as const } : {}),
                   });
                 } finally {
                   // Refresh even after an uncertain response before releasing the editor.

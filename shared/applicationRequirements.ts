@@ -18,7 +18,7 @@ export function getRequiredFieldIssue(value: unknown): RequiredFieldIssue | null
 
 /** Map API check identifiers to the corresponding form controls. */
 export function requirementPath(id: number, key: string, stage: 1 | 2) {
-  if (key.startsWith("declaration_")) return `/apply/${id}/declaration`;
+  if (key.startsWith("declaration_")) return `/apply/${id}/submit#declarations`;
   const control = key === "questionnaire_file" ? "questionnaireFileUrl"
     : key === "retrospective_data_source" ? "retrospectiveDataSource" : key;
   return `/apply/${id}/stage${stage}#${encodeURIComponent(control)}`;

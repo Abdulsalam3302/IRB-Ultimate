@@ -24,6 +24,7 @@ import * as schema from "../drizzle/schema";
 import { applicationScreeningJobs } from "../drizzle/screeningSchema";
 import { appeals } from "../drizzle/governanceSchema";
 import { STAGE2_KEYS, type Stage2Values } from "../shared/stage2Keys";
+import { testProtocol } from "../shared/testProtocol";
 import { swarmDomains } from "../shared/submissionSwarm";
 import type { AppRouter } from "./routers";
 
@@ -61,6 +62,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
     let memberId: number;
     let getSubmissionScreeningStatus: typeof import("./services/submissionScreening").getSubmissionScreeningStatus;
     let publicApi: ReturnType<typeof caller>["verify"];
+    let reviewPath: "expedited" | "full_board" = "expedited";
     let flagPrivacy = false;
     const forbidden = { data: { code: "FORBIDDEN" } };
     const precondition = { data: { code: "PRECONDITION_FAILED" } };
@@ -108,6 +110,9 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       const { STAGE1_REVIEW_FIELDS } = await import("./aiReview");
       model.mockImplementation(async input => {
         const name = input.response_format.json_schema.name;
+        if (name === "review_path")
+          return { choices: [{ message: { content: JSON.stringify({ category: reviewPath, signals: [],
+            reason_en: "Synthetic reading of the study.", reason_ar: "قراءة تجريبية للدراسة." }) } }] };
         const first = name === "stage1_review";
         const body = name.startsWith("swarm_")
           ? Object.fromEntries(
@@ -223,7 +228,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
             .where(inArray(schema.auditLog.userId, userIds));
           // Refund only the calls scoped to this run's synthetic accounts.
           const budget = schema.llmUsageDaily;
-          const scopes = userIds.map(id => "user:" + id);
+          const scopes = userIds.flatMap(id => ["user:" + id, "screening:" + id]);
           const reservations = await db
             .select()
             .from(budget)
@@ -290,10 +295,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
     }
 
     const fields = Object.fromEntries(
-      STAGE2_KEYS.map(key => [
-        key,
-        "Verified synthetic protocol evidence for " + key + ".",
-      ])
+      STAGE2_KEYS.map(key => [key, testProtocol[key]])
     ) as Stage2Values;
 
     async function submit(
@@ -318,7 +320,6 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         id,
         researchType: retrospectiveDataSource ? "retrospective" : "observational",
         retrospectiveDataSource,
-        irbCategory,
         researchTitle: "Synthetic workflow test only",
         principalInvestigator: "Synthetic Investigator",
         piEmail: applicant.email!,
@@ -328,6 +329,9 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         estimatedDuration: "Six months",
       });
 
+      // Applicants cannot choose a path. Give this case the one under test.
+      reviewPath = irbCategory;
+      await db.update(schema.applications).set({ irbCategory }).where(eq(schema.applications.id, id));
       await api.saveStage2.mutate({ id, ...fields, ...protocol });
       const readiness = await api.getSubmissionReadiness.query({ id });
       expect(readiness).toMatchObject({ canSubmit: true });
@@ -429,8 +433,10 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       const usage = await db
         .select()
         .from(schema.llmUsageDaily)
-        .where(eq(schema.llmUsageDaily.scope, "user:" + applicant.id));
+        .where(inArray(schema.llmUsageDaily.scope, ["user:" + applicant.id, "screening:" + applicant.id]));
       expect(usage.reduce((sum, row) => sum + row.count, 0)).toBe(count);
+      // Screening never uses the applicant's own allowance.
+      expect(usage.every(row => row.scope.startsWith("screening:"))).toBe(true);
     }
 
     it("screens once, lets a senior decide in one call, then replaces public approval on withdrawal", async () => {
@@ -456,6 +462,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           ([input]) => input.response_format.json_schema.name
         )
       ).toEqual([
+        "review_path",
         "stage1_review",
         "stage2_review",
         "swarm_integrity",
@@ -505,7 +512,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           restricted.run.mutate({ applicationId: id })
         ).rejects.toMatchObject(forbidden);
       }
-      await assertUsage(applicant, 4);
+      await assertUsage(applicant, 5);
       const input = await proposal(signer, id, "approved");
       const decide = (user: schema.User) => caller(user).decide.act.mutate(input);
       const review = (
@@ -695,7 +702,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         irbNumber: null,
         certificateUrl: null,
       });
-      await assertUsage(applicant, 4);
+      await assertUsage(applicant, 5);
       // A flag alone cannot issue a decision or a public certificate.
       const chair = caller(signer);
       await expect(
@@ -816,19 +823,19 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           .map(row => row.status)
           .sort()
       ).toEqual(["expired", "pending"]);
-      expect(JSON.stringify(model.mock.calls.slice(4))).toContain(
+      expect(JSON.stringify(model.mock.calls.slice(5))).toContain(
         "Revised synthetic privacy controls"
       );
       await expect(
         chair.decide.act.mutate(reject)
       ).rejects.toMatchObject({ data: { code: "CONFLICT" } });
-      await assertUsage(applicant, 8);
+      await assertUsage(applicant, 10);
     }, 60_000);
 
     it("gives one editor the lease, pauses held work, and lets the first person decide", async () => {
       const applicant = await account("shared");
       const id = await submit(applicant, "traditional", true, false, "expedited", {
-        methodology: "Observational cross-sectional survey.",
+        methodology: "Observational cross-sectional survey of adults in the community.",
         riskAssessment: "Minimal risk of disclosure.",
         targetPopulation: "Adult community members",
       });
@@ -979,7 +986,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       expect(notified.map(row => row.userId).sort()).toEqual(
         [owner.id, admin.id].sort()
       );
-      await assertUsage(applicant, 4);
+      await assertUsage(applicant, 5);
     }, 60_000);
 
     it("permits a senior editor to request a revision without overwriting the submission", async () => {
@@ -1018,7 +1025,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       await expect(
         staff.act.mutate({ ...ticket, action: "take" })
       ).rejects.toMatchObject({ data: { code: "CONFLICT" } });
-      await assertUsage(applicant, 4);
+      await assertUsage(applicant, 5);
     }, 60_000);
 
     it("preserves a draft without any job or model charge when screening consent is declined", async () => {

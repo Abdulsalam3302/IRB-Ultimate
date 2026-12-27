@@ -71,7 +71,6 @@ const STRICT_ROUTES = [
   "/api/trpc/access.signOutAccount",
   "/api/trpc/application.runStage1Review",
   "/api/trpc/application.runStage2Review",
-  "/api/trpc/application.aiEnhanceStage1",
   "/api/trpc/application.aiAutoComplete",
   "/api/trpc/application.aiResolveField",
   "/api/trpc/application.fixAllComments",

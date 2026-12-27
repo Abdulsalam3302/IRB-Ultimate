@@ -3,7 +3,7 @@ import { availableWork, eligibleSeat, notifyPool } from "./services/workControl"
 import { workClaims } from "../drizzle/workSchema";
 import { committeeActive, independent, isConflicted, sameCommittee, staffSeat } from "./services/tenant";
 import { draftRevision, formalSubmissionRevision } from "./services/submissionRevision";
-import type { ScreeningConsent } from "../shared/submissionConsent";
+import type { SubmissionConsent } from "../shared/submissionConsent";
 import { retryWriteConflict } from "./services/retryWriteConflict";
 import { draftOnly, issuanceEnabled } from "./services/intake";
 import { blindApplication, blindVersion } from "./services/decisionPrivacy";
@@ -18,6 +18,7 @@ import { cancelAccountEmails } from "./email/outbox";
 import { accountAuthState, emailVerifications, passwordResetTokens } from "../drizzle/authSchema";
 import { institutions } from "../drizzle/institutionSchema";
 import { TRPCError } from "@trpc/server";
+import { submissionBlockers } from "../shared/submissionQuality";
 import { listMissingRequirements, STAGE1_FIELDS, STAGE2_FIELDS } from "./services/irb.validation";
 import { getTableColumns, and, eq, desc, sql, ne, count, avg, inArray, isNull, or, gte, gt, lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
@@ -626,7 +627,7 @@ export async function updateEditableApplication(
 }
 
 /** One durable submission claim, assignments, counters, audit and snapshot. */
-export async function submitApplicationForReview(applicationId: number, applicantId: number, consent: ScreeningConsent) {
+export async function submitApplicationForReview(applicationId: number, applicantId: number, consent: SubmissionConsent) {
   if (draftOnly()) throw new TRPCError({
     code: "PRECONDITION_FAILED", message: "Formal submission is paused. Your draft remains available.",
   });
@@ -635,9 +636,14 @@ export async function submitApplicationForReview(applicationId: number, applican
   return dbi.transaction(async tx => {
     const [account] = await tx.select({ loginMethod: users.loginMethod }).from(users).where(eq(users.id, applicantId)).for("update");
     if (!account || account.loginMethod === "deleted") throw new TRPCError({ code: "UNAUTHORIZED", message: "Sign in with an active account before submitting." });
-    const [app] = await tx.select().from(applications).where(eq(applications.id, applicationId)).for("update");
-    if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-    if (app.applicantId !== applicantId) throw new TRPCError({ code: "FORBIDDEN" });
+    const [stored] = await tx.select().from(applications).where(eq(applications.id, applicationId)).for("update");
+    if (!stored) throw new TRPCError({ code: "NOT_FOUND" });
+    if (stored.applicantId !== applicantId) throw new TRPCError({ code: "FORBIDDEN" });
+    const now = new Date();
+    const declared = consent?.declarations === true ? { declarationHonesty: true, declarationNbceCertification: true,
+      declarationConsentTruth: true, declarationAcceptPolicy: true, declarationCompletedAt: now } : {};
+    // The platform assigns the review path. This column only needs a valid value.
+    const app: Application = { ...stored, ...declared, irbCategory: stored.irbCategory ?? "full_board" };
     if (app.submittedAt && ["under_review", "pending_admin"].includes(app.status)) {
       const existing = await tx.select({ member: committeeMembers }).from(reviewAssignments)
         .innerJoin(committeeMembers, eq(committeeMembers.id, reviewAssignments.committeeMemberId))
@@ -652,17 +658,19 @@ export async function submitApplicationForReview(applicationId: number, applican
     if (consent?.allowAiScreening !== true) throw new TRPCError({
       code: "PRECONDITION_FAILED", message: "Confirm AI screening for this version before submitting.",
     });
-    if (consent.revision !== await formalSubmissionRevision(tx, app)) throw new TRPCError({
+    if (consent.revision !== await formalSubmissionRevision(tx, stored)) throw new TRPCError({
       code: "CONFLICT", message: "The application changed. Review the new version and confirm screening again.",
     });
-    const now = new Date();
+    const blockers = submissionBlockers(app);
+    if (blockers.length) throw new TRPCError({ code: "BAD_REQUEST",
+      message: `Fix these before submitting: ${blockers.map(item => `${item.messageEn} ${item.messageAr}`).join(" ")}` });
     // Open reviewer slots to all independent appointees. Retire the prior
     // round atomically. No staff account receives automatic access to the packet.
     await tx.update(reviewAssignments).set({ status: "expired" }).where(eq(reviewAssignments.applicationId, applicationId));
     await tx.delete(workClaims).where(eq(workClaims.applicationId, applicationId));
     const nextStatus = "pending_admin" as const;
     await notifyPool(tx, applicantId, applicationId);
-    await tx.update(applications).set({ status: nextStatus, submittedAt: now, humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null, aiCategory: null, aiCategoryReason: null, decisionMethod: null, decisionSignerName: null, decisionCommittee: null, ...(app.submittedAt ? { submissionCount: sql`${applications.submissionCount} + 1` } : {}) }).where(eq(applications.id, applicationId));
+    await tx.update(applications).set({ ...declared, irbCategory: app.irbCategory, status: nextStatus, submittedAt: now, humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null, aiCategory: null, aiCategoryReason: null, decisionMethod: null, decisionSignerName: null, decisionCommittee: null, ...(app.submittedAt ? { submissionCount: sql`${applications.submissionCount} + 1` } : {}) }).where(eq(applications.id, applicationId));
     const [version] = await tx.select({ max: sql<number>`COALESCE(MAX(${applicationVersions.version}), 0)` }).from(applicationVersions).where(eq(applicationVersions.applicationId, applicationId));
     const snapshot = Object.fromEntries([...GATEWAY_FIELDS, ...STAGE2_FIELDS, "studyProfileJson", "nbceCertificateUrl",
       "declarationCompletedAt", "declarationHonesty", "declarationNbceCertification",

@@ -246,7 +246,7 @@ async function fixture(lang, level, study = {}, options = {}) {
       case "memberStatistics.directory": return { entries: [], next: null };
       case "governance.profile": return profile;
       case "account.verifyEmailStatus": return { email: user.email, verified: true };
-      case "access.mine": return { staff: level !== "user", devices: 1, enrolled: true, native: true, authenticators: [{ id: 1, name: "Authenticator 1", createdAt: timestamp, lastUsedAt: timestamp }] };
+      case "access.mine": return { staff: level !== "user", devices: 1, enrolled: true, native: true, authenticators: [{ id: 1, name: "Authenticator 1", createdAt: timestamp, lastUsedAt: timestamp, devices: 1 }] };
       case "access.account": return { devices: 1, authenticators: [] };
       case "institution.mine": return { requests: [], seat: null, email: user.email, emailVerified: true };
       case "institution.options": return [];

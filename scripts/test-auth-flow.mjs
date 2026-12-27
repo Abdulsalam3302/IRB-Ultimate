@@ -225,7 +225,7 @@ try {
       check(`${lang} owner Profile contains no account security card`, await f.page.locator("#account-security").count() === 0);
       check(`${lang} owner Profile does not initialize provider MFA`, f.state.factors === 0 && f.state.settings === 0);
       await f.navigate("/admin");
-      check(`${lang} owner bypass follows authoritative server requirement flag`, f.state.procedures.includes("admin.stats") && await f.page.locator("#account-security").count() === 0);
+      check(`${lang} owner bypass follows authoritative server requirement flag`, f.state.procedures.includes("admin.operations") && await f.page.locator("#account-security").count() === 0);
       check(`${lang} overview skips full record lists`, !f.state.procedures.some(name => ["admin.allApplications", "admin.auditPage", "reports.intake"].includes(name)));
       const tab = name => f.page.getByRole("tab", { name, exact: true });
       await tab(lang === "ar" ? "التدقيق والسلامة" : "Audit & safety").click();
@@ -280,7 +280,7 @@ try {
       await form.locator('input[type="password"]').fill("Synthetic-staff-only!");
       await form.evaluate(element => { element.requestSubmit(); element.requestSubmit(); });
       await form.locator('input[autocomplete="one-time-code"]').waitFor();
-      check(`${lang} native staff password recheck cannot unlock administration`, f.state.nativeBegin === 1 && !f.state.procedures.includes("admin.stats"));
+      check(`${lang} native staff password recheck cannot unlock administration`, f.state.nativeBegin === 1 && !f.state.procedures.includes("admin.operations"));
       await form.locator("input").fill(lang === "ar" ? "١٢٣٤٥٦" : "123456");
       await form.locator('button[type="submit"]').click();
       await form.waitFor({ state: "detached" });
@@ -292,7 +292,7 @@ try {
       const f = await fixture(lang, { user: user(), providerSubject: otherSubject });
       await f.navigate("/admin");
       await f.page.locator("#account-security").waitFor();
-      check(`${lang} nonowner staff remains gated without AAL2`, !f.state.procedures.includes("admin.stats"));
+      check(`${lang} nonowner staff remains gated without AAL2`, !f.state.procedures.includes("admin.operations"));
       check(`${lang} different provider identity cannot list or mutate MFA`, f.state.factors === 0 && f.state.challenge === 0 && f.state.verify === 0);
       const link = await f.page.locator('a[href*="method=connected"]').getAttribute("href");
       check(`${lang} staff reauthentication preserves target route`, link.includes("next=%2Fadmin"));
@@ -301,7 +301,7 @@ try {
     {
       const f = await fixture(lang, { user: user(), providerSubject: subject });
       await f.navigate("/admin"); await f.page.locator("#mfa-code").waitFor();
-      check(`${lang} matching staff identity exposes in-place challenge`, f.state.factors > 0 && !f.state.procedures.includes("admin.stats"));
+      check(`${lang} matching staff identity exposes in-place challenge`, f.state.factors > 0 && !f.state.procedures.includes("admin.operations"));
       await f.page.locator("#mfa-code").fill("123456"); await f.page.locator('#account-security form button[type="submit"]').click();
       await f.page.locator("#account-security").waitFor({ state: "detached" });
       check(`${lang} verified challenge bridges once and unlocks staff view`, f.state.challenge === 1 && f.state.verify === 1 && f.state.bridges === 1 && f.state.currentUser.authLevel === "aal2");

@@ -7,10 +7,8 @@ import { clientIpKey } from "./_core/security";
 import { blindApplication, blindVersion } from "./services/decisionPrivacy";
 import { certificateRegisterRouter } from "./services/certificateRegister";
 import { chairRouter } from "./services/chair";
-import { canOfferExpedited } from "./services/expeditedEligibility";
-import { recordsAssessment } from "./services/chairRules";
 import { studyProfileSchema, type StudyProfile } from "../shared/studyProfile";
-import { governanceRouter, revokeAdministrator, revokeAdministratorInput, seniorProcedure, appointmentInput, appoint, permitRevision, qualified, canReviewAppeal, assignedReviews } from "./services/governance";
+import { governanceRouter, revokeAdministrator, revokeAdministratorInput, seniorProcedure, appointmentInput, appoint, permitRevision, canReviewAppeal, assignedReviews, reviewsForViewer } from "./services/governance";
 import { canEditApplication, type ApplicationEditState } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
 import { randomBytes } from "node:crypto";
@@ -38,9 +36,9 @@ import { reassignExpiredReviews } from "./services/reviewSla";
 import { ownerStatistics } from "./services/ownerStatistics";
 import { advisoryEnabled, draftOnly as intakeIsRestricted } from "./services/intake";
 import { advisoryQueue, advisoryStatus, submitAdvisory, respondAdvisory } from "./services/advisory";
-import { announceDecision } from "./services/announceDecision";
+import { approvalRegisterCsv, correctInput, correctRecord, decisionLog, logInput, registerInput, reopenDecision, reopenInput, retractDecision, retractInput } from "./services/decisionRecords";
+import { decisionRouteLabel } from "../shared/decisionRoutes";
 import { decideRouter } from "./services/decisionRouter";
-import { committeeVote } from "../shared/committeeVote";
 import { screeningConsent, submissionConsent } from "../shared/submissionConsent";
 import { formalSubmissionRevision } from "./services/submissionRevision";
 import { preparationStatus, registerPreparation } from "./services/preparation";
@@ -72,16 +70,17 @@ async function submissionRevision(app: import("../drizzle/schema").Application) 
   return formalSubmissionRevision(reader, app);
 }
 
-// One viewer policy for protocols and attached files. A vote or an unexpired
-// assignment cannot carry access into an appeal or a reopened draft.
+// One viewer policy for protocols and attached files. Staff reach only their
+// own committee's applications, and never a study they are listed on. A vote or
+// an unexpired assignment cannot carry access into an appeal or a reopened draft.
 export async function loadApplicationForViewer(ctx: { user: { id: number; role: string; authLevel?: string } }, applicationId: number) {
   const app = await db.getApplicationById(applicationId);
   if (!app) throw new TRPCError({ code: "NOT_FOUND", message: "Application not found" });
   if (app.applicantId === ctx.user.id) return app;
   assertStaffMfa(ctx.user);
   if (ctx.user.role === "admin") return app;
-  const member = await db.getCommitteeMemberByUserId(ctx.user.id);
-  if (member && qualified(member) && app.submittedAt) {
+  const member = app.submittedAt ? await db.seatForApplication(ctx.user.id, app) : null;
+  if (member && await db.isIndependent(ctx.user.id, applicationId)) {
     if (["under_review","pending_admin"].includes(app.status)) {
       if (member.isSenior) return app;
       const reviews = await db.getReviewsByApplication(applicationId, true);
@@ -314,15 +313,8 @@ const applicationRouter = router({
       const authors = await db.getAuthorsByApplication(input.id);
       const job = await currentScreeningJob(input.id);
       const screening = job && decodeSubmissionScreening(job);
-      const signer = app.applicantId !== ctx.user.id && ["under_review", "pending_admin"].includes(app.status)
-        ? await db.getCommitteeMemberByUserId(ctx.user.id) : null;
-      const canRecord = signer && qualified(signer) && (signer.isSenior || ctx.user.role === "admin");
-      const standard = canRecord && canOfferExpedited(app, screening?.route, 0);
-      const assessRecords = canRecord && !standard && isPlatformOwner(ctx.user) && job &&
-        (screening?.route === "attention" || screening?.route === "standard") &&
-        await db.chairRecordsPlan(app, signer, job);
-      const unobstructed = (standard || assessRecords) &&
-        !(await db.getReviewsByApplication(app.id)).some(review => review.status === "rejected");
+      const canRecord = app.applicantId !== ctx.user.id && ["under_review", "pending_admin"].includes(app.status) &&
+        (ctx.user.role === "admin" || !!(await db.seatForApplication(ctx.user.id, app))?.isSenior);
       // Only the owner can see cross-application AI findings. The owner's own
       // application always has the same progress-only view as any applicant.
       return { ...blindApplication(app),
@@ -330,9 +322,7 @@ const applicationRouter = router({
         ...(app.applicantId === ctx.user.id ? { aiCategoryReason: null } : {}),
         decisionVerified: hasDecisionProvenance(app), applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
         submissionRevision: app.applicantId === ctx.user.id ? await submissionRevision(app) : null,
-        ...(canRecord ? { decisionRoute: screening?.route ?? "blocked" as const,
-          approvalPlan: { mayExpedite: !!(standard && unobstructed),
-            ...(assessRecords && unobstructed && { recordsReview: true }) } } : {}),
+        ...(canRecord ? { decisionRoute: screening?.route ?? "blocked" as const } : {}),
         screening: app.applicantId !== ctx.user.id && isPlatformOwner(ctx.user) ? screening : applicantScreeningView(screening) };
     }),
 
@@ -728,7 +718,7 @@ const applicationRouter = router({
       if (app.applicantId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
       const preparation = await preparationStatus(app);
       return { ...getSubmissionReadiness(app), preparation, advisoryEnabled: advisoryEnabled(),
-        ...(canEditApplication(app) && !intakeIsRestricted() ? { signerAvailable: await db.availableSignerFor(app.applicantId) } : {}),
+        ...(canEditApplication(app) && !intakeIsRestricted() ? { signerAvailable: await db.availableSignerFor(app) } : {}),
         submissionRevision: await submissionRevision(app),
         advisory: await advisoryStatus(app, preparation?.revision) };
     }),
@@ -1012,7 +1002,10 @@ const verifyRouter = router({
       if (!app) return { found: false as const };
       if (!hasDecisionProvenance(app)) return { found: false as const };
 
-      const record = { found: true as const, irbNumber: app.irbNumber!, approvedAt: app.approvedAt! };
+      const record = { found: true as const, irbNumber: app.irbNumber!, approvedAt: app.approvedAt!,
+        // Older records have no recorded method or committee. Say nothing rather than guess.
+        committee: app.decisionCommittee, method: app.decisionMethod, category: app.irbCategory,
+        methodLabel: decisionRouteLabel(app.decisionMethod), methodLabelAr: decisionRouteLabel(app.decisionMethod, true) };
       if (app.status === "retracted") {
         return {
           ...record,
@@ -1108,125 +1101,59 @@ const supportRouter = router({
 // ─── Review Router ──────────────────────────────────────────────────────────
 
 const reviewRouter = router({
-  myPendingReviews: staffProcedure.query(async ({ ctx }) => {
-    const member = await db.getCommitteeMemberByUserId(ctx.user.id);
-    if (!member || !qualified(member)) return [];
-    return assignedReviews(member, true);
-  }),
+  myPendingReviews: staffProcedure.query(({ ctx }) => assignedReviews(ctx.user.id, true)),
 
-  myAllReviews: staffProcedure.query(async ({ ctx }) => {
-    const member = await db.getCommitteeMemberByUserId(ctx.user.id);
-    if (!member || !qualified(member)) return [];
-    return assignedReviews(member, false);
-  }),
+  myAllReviews: staffProcedure.query(({ ctx }) => assignedReviews(ctx.user.id, false)),
 
   getByApplication: protectedProcedure
     .input(z.object({ applicationId: z.number().int().positive() }))
     .query(async ({ ctx, input }) => {
       const app = await loadApplicationForViewer(ctx, input.applicationId);
       if (app.applicantId === ctx.user.id) return [];
-      const reviews = await db.getReviewsByApplication(input.applicationId);
-      // Single fetch of committee members + users to avoid the N+1 that
-      // bites the admin dashboard on large review lists.
-      const allMembers = await db.getAllCommitteeMembers();
-      const memberById = new Map(allMembers.map(m => [m.id, m]));
-      const userIds = Array.from(new Set(reviews
-        .map(r => memberById.get(r.committeeMemberId)?.userId)
-        .filter((u): u is number => typeof u === "number")));
-      const userById = new Map<number, { name?: string | null }>();
-      await Promise.all(userIds.map(async (uid) => {
-        const u = await db.getUserById(uid);
-        if (u) userById.set(uid, { name: u.name });
-      }));
-      return reviews.map((r) => {
-        const memberInfo = memberById.get(r.committeeMemberId);
-        const memberName = memberInfo
-          ? (userById.get(memberInfo.userId)?.name || "Committee Member")
-          : "Committee Member";
-        return { ...r, memberName };
-      });
-    }),
-
-  submitReview: staffProcedure
-    .input(z.object({
-      reviewId: z.number().int().positive(),
-      decision: z.enum(["approved", "rejected"]),
-      comments: z.string().trim().min(10).max(4000),
-      independent: z.literal(true),
-    }))
-    .mutation(async ({ ctx, input }) => {
-      const result = await db.recordHumanReview({ ...input, userId: ctx.user.id });
-      try {
-        await emailService.notifyReviewReceived(result.applicantId, result.applicationId);
-      } catch { /* Review is durable; notifications are best effort. */ }
-      return { success: true, approvals: result.approvals, rejections: result.rejections };
-
+      return reviewsForViewer(ctx.user, app);
     }),
 });
 
 // ─── Admin Router ───────────────────────────────────────────────────────────
 
 const adminRouter = router({
-  signingDefaults: seniorProcedure.query(async ({ ctx }) => {
-    const seat = await db.getCommitteeMemberByUserId(ctx.user.id);
-    if (!seat || !qualified(seat) || isPlatformOwner(ctx.user))
-      throw new TRPCError({ code: "FORBIDDEN" });
-    return db.signingDefaults(seat);
-  }),
   allApplications: adminProcedure.query(() => db.getAdminApplicationList()),
 
   stats: adminProcedure.query(async () => {
     return db.getApplicationStats();
   }),
 
-  finalDecision: seniorProcedure.input(z.object({
-    applicationId:z.number().int().positive(), round:z.number().int().positive(),
-    decision:z.enum(["approved","rejected"]), notes:z.string().trim().min(20).max(4000),
-    issuingInstitution:z.string().min(2).max(200),
-    authorityRevision: z.number().int().positive().optional(),
-    ncbeRegistrationReference:z.string().min(1).max(200),
-    signatoryAuthorizationReference:z.string().min(1).max(200),
-    minutesReference:z.string().min(5).max(200),
-    independent:z.literal(true), signatoryVerified:z.literal(true),
-    decisionBasis: z.enum(["delegated","minutes","signed_minutes","expedited_review"]).optional(),
-    signedMinutesVerified: z.literal(true).optional(),
-    expeditedEligibilityVerified: z.literal(true).optional(),
-    recordsReview: recordsAssessment.optional(),
-    committeeVote: committeeVote.optional(), approvalPacketVerified: z.literal(true).optional(),
-    escalationResolution: z.string().trim().min(20).max(2000).optional(),
-    assessedCategory:z.enum(["full_board","expedited","exempt"]), confirm:z.string().max(64)
-  }).strict().refine(record => db.validDecisionReferences(record), {
-    message: "Check the institution and decision references. Use single-line text without control characters.",
-  })).mutation(async({ctx,input})=>{
-    if(input.confirm!==`DECIDE-${input.applicationId}`)throw new TRPCError({code:"BAD_REQUEST",message:"Confirmation does not match the application."});
-    const decided=await db.finalizeApplicationDecision({...input,actorUserId:ctx.user.id});
-    return announceDecision(decided);
+  // Withdraw an approval. An administrator, or a senior member of the same committee.
+  retractApplication: staffProcedure.input(retractInput).mutation(async ({ ctx, input }) => {
+    const app = await retractDecision(ctx.user.id, input);
+    let retractionUrl = "";
+    try {
+      retractionUrl = await saveDecisionCopy(app);
+    } catch (e) {
+      console.error("Retraction certificate generation failed:", safeLogError(e));
+    }
+    try {
+      await emailService.notifyApplicationRetracted(app.applicantId, input.applicationId, input.reason, app.irbNumber || "");
+    } catch (e) { /* best-effort */ }
+    return { success: true, retractionCertificateUrl: retractionUrl };
   }),
 
-  // Retract an approved application (generates red/white retraction PDF)
-  retractApplication: seniorProcedure
-    .input(z.object({
-      applicationId: z.number().int().positive(),
-      reason: z.string().trim().min(10).max(2000),
-      minutesReference: z.string().trim().min(5).max(200),
-      independent: z.literal(true),
-    }))
-    .mutation(async ({ ctx, input }) => {
-      const app = await db.retractApprovedStudy({...input,actorUserId:ctx.user.id});
-      let retractionUrl = "";
-      try {
-        const retracted = await db.getApplicationById(app.id);
-        if (retracted?.status === "retracted") retractionUrl = await saveDecisionCopy(retracted);
-      } catch (e) {
-        console.error("Retraction certificate generation failed:", safeLogError(e));
-      }
+  reopenDecision: adminProcedure.input(reopenInput).mutation(({ ctx, input }) => reopenDecision(ctx.user.id, input)),
 
-      try {
-        await emailService.notifyApplicationRetracted(app.applicantId, input.applicationId, input.reason, app.irbNumber || "");
-      } catch (e) { /* best-effort */ }
+  correctRecord: adminProcedure.input(correctInput).mutation(async ({ ctx, input }) => {
+    const app = await correctRecord(ctx.user.id, input);
+    // The correction is saved. The archive worker retries a copy that fails here.
+    const certificateUrl = await saveDecisionCopy(app).catch(error => {
+      console.error("[Certificate] Corrected copy requires retry", safeLogError(error));
+      return null;
+    });
+    return { success: true as const, irbNumber: app.irbNumber, certificateUrl, certificatePending: !certificateUrl };
+  }),
 
-      return { success: true, retractionCertificateUrl: retractionUrl };
-    }),
+  decisionLog: adminProcedure.input(logInput).query(({ input }) => decisionLog(input)),
+
+  approvalRegisterCsv: adminProcedure.input(registerInput)
+    .mutation(({ ctx, input }) => approvalRegisterCsv(ctx.user.id, input)),
 
   // Hide an application (not verifiable)
   hideApplication: adminProcedure
@@ -1484,6 +1411,8 @@ const adverseEventsRouter = router({
         throw new TRPCError({ code: "FORBIDDEN" });
       }
       if (app.applicantId !== ctx.user.id) assertStaffMfa(ctx.user);
+      if (!app.submittedAt || !["under_review", "pending_admin", "approved", "retracted"].includes(app.status))
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Safety events apply only to a submitted study." });
       if (new Date(input.occurredAt).getTime() > Date.now() + 300_000) throw new TRPCError({ code: "BAD_REQUEST", message: "Adverse-event occurrence time cannot be in the future." });
       const isCritical = ["serious", "life_threatening", "fatal"].includes(input.severity);
       const id = await db.createAdverseEvent({

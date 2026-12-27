@@ -13,12 +13,12 @@ import {
   isNotNull,
   isNull,
   lt,
-  ne,
   or,
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
 import { verificationNumber } from "@shared/verification";
+import { votesToDecide } from "../../shared/decisionRoutes";
 import {
   applications as a,
   applicationVersions,
@@ -39,6 +39,7 @@ import {
 } from "../db";
 import { revisionFields } from "./governance";
 import { buildRevisionPlan } from "./revisionPlan";
+import { coveredBy, independent, isConflicted, sameCommittee, seatIn, staffSeat } from "./tenant";
 import {
   changed,
   currentWork,
@@ -98,33 +99,35 @@ async function database() {
   if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
   return db;
 }
-async function identify(tx: Tx, userId: number, lock = false) {
-  const query = tx
-    .select({ role: u.role, seat: m.id, senior: m.isSenior })
-    .from(u)
-    .leftJoin(m, and(eq(m.userId, u.id), eligibleSeat))
-    .where(and(eq(u.id, userId), humanAccount))
-    .orderBy(desc(m.isSenior), desc(m.id))
-    .limit(1);
+/** Who is asking, for one application or for the whole queue. With an
+ * application, only the seat in that application's own committee counts. */
+async function identify(tx: Tx, userId: number, app?: Pick<Application, "id" | "institutionId">, lock = false) {
+  const query = tx.select({ role: u.role }).from(u)
+    .where(and(eq(u.id, userId), humanAccount));
   const [actor] = await (lock ? query.for("update") : query);
-  if (!actor || (actor.role !== "admin" && !actor.seat)) throw denied();
+  if (!actor || (app && (await isConflicted(tx, userId, app.id)))) throw denied();
+  let seat: { id: number; isSenior: boolean } | undefined;
+  if (app) seat = await staffSeat(tx, userId, app, lock);
+  else
+    [seat] = await tx.select({ id: m.id, isSenior: m.isSenior }).from(m)
+      .where(and(eq(m.userId, userId), eligibleSeat))
+      .orderBy(desc(m.isSenior), desc(m.id)).limit(1);
   const admin = actor.role === "admin";
+  if (!admin && !seat) throw denied();
   const role = admin
     ? ("admin" as const)
-    : actor.senior
+    : seat?.isSenior
       ? ("senior" as const)
       : ("committee" as const);
   return {
     userId,
     admin,
-    editor: admin || !!actor.senior,
+    editor: admin || !!seat?.isSenior,
     senior: role === "senior",
     role,
-    seat: actor.seat,
+    seat: seat?.id,
   };
 }
-const slotsFor = (category: string | null) =>
-  category === "full_board" ? 5 : 1;
 function liveReviews(tx: Tx, ids: number[]) {
   return tx
     .select({
@@ -134,9 +137,9 @@ function liveReviews(tx: Tx, ids: number[]) {
       status: r.status,
     })
     .from(r)
-    .innerJoin(m, and(eq(m.id, r.committeeMemberId), eligibleSeat))
-    .innerJoin(u, and(eq(u.id, m.userId), humanAccount))
-    .innerJoin(a, and(eq(a.id, r.applicationId), ne(a.applicantId, m.userId)))
+    .innerJoin(a, eq(a.id, r.applicationId))
+    .innerJoin(m, and(eq(m.id, r.committeeMemberId), eligibleSeat, sameCommittee))
+    .innerJoin(u, and(eq(u.id, m.userId), humanAccount, independent(u.id)))
     .where(and(inArray(r.applicationId, ids), liveAssignment()));
 }
 const filters = z
@@ -164,7 +167,7 @@ const filters = z
     { message: "Use the submission cursor only for the active queue." }
   );
 async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
-  const { editor, senior, seat } = await identify(tx, userId);
+  const { admin, editor, senior } = await identify(tx, userId);
   const { applicationId, before, after, archived, held, approved } = input;
   const oldestFirst = after !== undefined;
   if (!editor && (archived || held || approved)) throw denied();
@@ -177,7 +180,7 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
       or(isNull(w.expiresAt), lt(w.expiresAt, now), eq(w.userId, userId))
     )
   )!;
-  const live = sql`FROM review_assignments rr JOIN committee_members cm ON cm.id=rr.committeeMemberId
+  const live = sql`FROM review_assignments rr JOIN committee_members cm ON cm.id=rr.committeeMemberId AND COALESCE(cm.institutionId,0)=COALESCE(${a.institutionId},0)
  JOIN users uu ON uu.id=cm.userId WHERE rr.applicationId=${a.id} AND cm.isActive=1 AND cm.appointedAt IS NOT NULL AND CHAR_LENGTH(TRIM(cm.qualificationReference))>=10
  AND uu.id<>${a.applicantId} AND COALESCE(uu.loginMethod,'') NOT IN ('deleted','digital_reviewer') AND uu.openId NOT LIKE 'digital-reviewer:%'
  AND (rr.status IN ('approved','rejected') OR (rr.status='pending' AND rr.expiresAt>CURRENT_TIMESTAMP))`;
@@ -186,7 +189,11 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
       id: a.id,
       round: a.submissionCount,
       title: a.researchTitle,
-      category: a.irbCategory,
+      category: sql<Application["irbCategory"]>`COALESCE(${a.aiCategory}, ${a.irbCategory})`,
+      // This viewer's seat in the application's own committee.
+      seat: sql<number | null>`(SELECT MAX(seat.id) FROM committee_members seat WHERE seat.userId=${userId} AND seat.isActive=1
+        AND seat.appointedAt IS NOT NULL AND CHAR_LENGTH(TRIM(seat.qualificationReference))>=10
+        AND COALESCE(seat.institutionId,0)=COALESCE(${a.institutionId},0))`,
       submittedAt: a.submittedAt,
       irbNumber: approved && editor ? a.irbNumber : sql<null>`NULL`,
       claim: w,
@@ -197,7 +204,9 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
     .leftJoin(u, eq(u.id, w.userId))
     .where(
       and(
-        ne(a.applicantId, userId),
+        independent(userId),
+        // Titles, holds and approvals need a senior seat in that committee.
+        admin ? undefined : coveredBy(userId, editor),
         approved ? and(gt(a.id, 0), gt(a.applicantId, 0), reportedDecisions.approved) : open,
         applicationId ? eq(a.id, applicationId) : undefined,
         before ? lt(a.id, before) : undefined,
@@ -218,7 +227,7 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
           ? undefined
           : and(
               sql`NOT EXISTS (SELECT 1 ${live} AND cm.userId=${userId})`,
-              sql`(SELECT COUNT(DISTINCT cm.userId) ${live}) < CASE WHEN ${a.irbCategory}='full_board' THEN 5 ELSE 1 END`
+              sql`(SELECT COUNT(DISTINCT cm.userId) ${live}) < ${votesToDecide}`
             )
       )
     )
@@ -246,7 +255,7 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
             : c.userId === userId
               ? ("mine" as const)
               : ("taken" as const);
-    const slots = slotsFor(row.category);
+    const slots = votesToDecide;
     return {
       id: row.id,
       round: row.round,
@@ -265,7 +274,7 @@ async function list(tx: Tx, userId: number, input: z.infer<typeof filters>) {
       reviewCount: relevant.filter(x => x.status !== "pending").length,
       canReview:
         !approved &&
-        !!seat &&
+        !!row.seat &&
         !mine &&
         count < slots &&
         claim !== "archived" &&
@@ -304,14 +313,15 @@ async function assign(tx: Tx, app: Application, actor: Access, cmd: Command) {
         eq(m.id, memberId),
         eligibleSeat,
         humanAccount,
-        ne(u.id, app.applicantId)
+        seatIn(app.institutionId)
       )
     )
     .for("update");
-  if (!member || (self && member.userId !== actor.userId)) throw denied();
+  if (!member || (self && member.userId !== actor.userId) ||
+      (await isConflicted(tx, member.userId, app.id))) throw denied();
   const reviews = await liveReviews(tx, [app.id]);
   const occupied = new Set(reviews.map(x => x.userId));
-  const slots = slotsFor(app.irbCategory);
+  const slots = votesToDecide;
   if (occupied.has(member.userId) || (self && occupied.size >= slots))
     throw changed();
   await tx
@@ -389,8 +399,7 @@ async function processAction(
         .where(and(eq(a.id, cmd.applicationId), open))
         .for("update");
       if (!app || app.submissionCount !== cmd.round) throw changed();
-      if (app.applicantId === userId) throw denied();
-      const actor = await identify(tx, userId, true);
+      const actor = await identify(tx, userId, app, true);
       const { action, reason } = cmd;
       if (!actor.editor && action !== "review") throw denied();
       const claim = await currentWork(tx, app);
@@ -509,23 +518,26 @@ async function claimedCase(
   applicationId: number,
   round?: number
 ) {
-  const actor = await identify(tx, userId);
-  if (!actor.editor) throw denied();
   const [app] = await tx
-    .select({ id: a.id, applicantId: a.applicantId, round: a.submissionCount })
+    .select({ id: a.id, applicantId: a.applicantId, institutionId: a.institutionId, round: a.submissionCount })
     .from(a)
-    .innerJoin(
-      w,
+    .where(and(eq(a.id, applicationId), open));
+  // Check the committee first. Outsiders learn nothing about who holds a case.
+  if (!(await identify(tx, userId, app)).editor) throw denied();
+  if (!app || (round && round !== app.round)) throw changed();
+  const [claim] = await tx
+    .select({ id: w.applicationId })
+    .from(w)
+    .where(
       and(
-        eq(w.applicationId, a.id),
-        eq(w.round, a.submissionCount),
+        eq(w.applicationId, app.id),
+        eq(w.round, app.round),
         eq(w.userId, userId),
         eq(w.state, "claimed"),
         gt(w.expiresAt, new Date())
       )
-    )
-    .where(and(eq(a.id, applicationId), open, ne(a.applicantId, userId)));
-  if (!app || (round && round !== app.round)) throw changed();
+    );
+  if (!claim) throw changed();
   return app;
 }
 export const workRouter = router({
@@ -551,7 +563,8 @@ export const workRouter = router({
           .select({ id: m.id, userId: m.userId, name: u.name })
           .from(m)
           .innerJoin(u, eq(u.id, m.userId))
-          .where(and(eligibleSeat, humanAccount, ne(u.id, app.applicantId)))
+          .innerJoin(a, eq(a.id, app.id))
+          .where(and(eligibleSeat, humanAccount, sameCommittee, independent(u.id)))
           .orderBy(u.name, m.id);
         return reviewers
           .filter(row => !occupied.has(row.userId))

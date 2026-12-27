@@ -10,6 +10,8 @@ import { normalizeStorageKey } from "./storage";
 import { listMissingRequirements, STAGE2_FIELDS } from "./services/irb.validation";
 import { applicationScreeningJobs } from "../drizzle/screeningSchema";
 import * as schema from "../drizzle/schema";
+import { decideQuickly } from "./services/quickDecision";
+import { retractDecision } from "./services/decisionRecords";
 import type { TrpcContext } from "./_core/context";
 
 const connection = process.env.DATABASE_URL;
@@ -167,15 +169,15 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     await expect(db.submitApplicationForReview(app.id, applicant.id, await permission(app))).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
-  it("commits one submission, one snapshot, and five assignments under concurrent requests", async () => {
+  it("commits one submission, one snapshot, and two assignments under concurrent requests", async () => {
     const app = await application();
     const confirmation = await permission(app);
     const results = await Promise.allSettled(Array.from({ length: 8 }, () => db.submitApplicationForReview(app.id, applicant.id, confirmation)));
     expect(results.filter(r => r.status === "fulfilled")).toHaveLength(8);
     expect(results.filter(r => r.status === "fulfilled" && r.value.alreadySubmitted)).toHaveLength(7);
     const claimed=await Promise.allSettled(humans.map(member=>caller(member).work.act({applicationId:app.id,round:1,action:"review"})));
-    expect(claimed.filter(r=>r.status==="fulfilled")).toHaveLength(5);
-    expect(await db.getReviewsByApplication(app.id)).toHaveLength(5);
+    expect(claimed.filter(r=>r.status==="fulfilled")).toHaveLength(2);
+    expect(await db.getReviewsByApplication(app.id)).toHaveLength(2);
     expect(await db.getApplicationVersions(app.id)).toHaveLength(1);
     expect((await db.getApplicationById(app.id))?.submissionCount).toBe(1);
     expect(await (await db.getDb())!.select().from(applicationScreeningJobs).where(inArray(applicationScreeningJobs.applicationId, [app.id]))).toHaveLength(1);
@@ -301,149 +303,65 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     await expect(caller(applicant).application.saveDeclaration({ id: app.id, declarationHonesty: true, declarationNbceCertification: true, declarationConsentTruth: true, declarationAcceptPolicy: true, nbceCertificateUrl: "https://attacker.example/private-document" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
-  it("records one vote under concurrent retries and never reopens a terminal application", async () => {
+  /** What the review screen sends for the current version. */
+  async function tap(id: number, decision: "approved" | "rejected", reason?: string) {
+    const card = await caller(humans[0]).decide.card({ applicationId: id });
+    if (!card.open) throw new Error("Not open");
+    return { applicationId: id, round: card.round, revision: card.revision, decision, reason, acknowledged: true };
+  }
+
+  it("never decides or reopens a terminal application", async () => {
+    process.env.IRB_ISSUANCE_ENABLED = "true";
     const app = await application();
     await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
-    for (const member of humans.slice(0,5)) await caller(member).work.act({applicationId:app.id,round:1,action:"review"});
-    const [review] = await db.getReviewsByApplication(app.id);
-    const member = (await db.getAllCommitteeMembers()).find(m => m.id === review.committeeMemberId)!;
-    const input = { reviewId: review.id, userId: member.userId, decision: "approved" as const };
-    const results = await Promise.allSettled([db.recordHumanReview(input), db.recordHumanReview(input)]);
-    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const input = await tap(app.id, "approved");
     await db.transitionApplicationStatus(app.id, ["under_review", "pending_admin"], { status: "retracted" });
-    const next = (await db.getReviewsByApplication(app.id)).find(r => r.status === "pending")!;
-    const nextMember = (await db.getAllCommitteeMembers()).find(m => m.id === next.committeeMemberId)!;
-    await expect(db.recordHumanReview({ reviewId: next.id, userId: nextMember.userId, decision: "approved" })).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(decideQuickly(humans[1].id, input)).rejects.toMatchObject({ code: "CONFLICT" });
     expect((await db.getApplicationById(app.id))?.status).toBe("retracted");
   });
 
-  async function escalate(id: number) {
-    await (await db.getDb())!.update(applicationScreeningJobs).set({ status:"escalated",
-      resultJson: JSON.stringify({ outcome: "human_review_required" }) })
-      .where(inArray(applicationScreeningJobs.applicationId,[id]));
-  }
-
-  const authority = {
-    committeeVote: { roster: 5, attending: 4, supporting: 3, chairOrDelegatePresent: true, castingVoteForDecision: false },
-    escalationResolution: "Committee independently reviewed the missing assessments.",
-    issuingInstitution: "مؤسسة اختبار افتراضية",
-    ncbeRegistrationReference: "Synthetic registration fixture",
-    signatoryAuthorizationReference: "Synthetic delegation fixture",
-    signatoryVerified: true,
-  } as const;
-
-  it("requires a verified quorum to directly record a full-board outcome, even for the administrator",async()=>{
-    process.env.IRB_ISSUANCE_ENABLED="true";
-    for (const decision of ["approved","rejected"] as const) {
-      const app=await application();
-      await db.submitApplicationForReview(app.id,applicant.id,await permission(app));
-      await escalate(app.id);
-      const input={...authority,applicationId:app.id,actorUserId:humans[0].id,decision,notes:"Synthetic signed committee resolution",minutesReference:"Test-Full",round:1,independent:true,assessedCategory:"full_board",approvalPacketVerified:true} as const;
-      await expect(db.finalizeApplicationDecision({...input,decisionBasis:"delegated"})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
-      await expect(db.finalizeApplicationDecision({...input,decisionBasis:"minutes",committeeVote:undefined})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
-      await expect(db.finalizeApplicationDecision({...input,decisionBasis:"minutes",committeeVote:{...authority.committeeVote,attending:2}})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
-      await expect(db.finalizeApplicationDecision({...input,decisionBasis:"minutes"})).resolves.toMatchObject({status:decision});
-      expect((await caller(humans[1]).work.list({applicationId:app.id})).entries).toEqual([]);
-    }
-  });
-
-  it.each(["expedited", "exempt"] as const)("records referred %s approvals only with signed minutes and a valid vote", async assessedCategory => {
-    process.env.IRB_ISSUANCE_ENABLED = "true";
-    const app = await application({ irbCategory: assessedCategory });
-    await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
-    await escalate(app.id);
-    const input = {
-      ...authority, applicationId: app.id, actorUserId: humans[0].id, decision: "approved",
-      decisionBasis: "minutes", notes: "Synthetic committee resolution after referral",
-      minutesReference: "Test-Referral", round: 1, independent: true, assessedCategory,
-      approvalPacketVerified: true,
-    } as const;
-    const fail = { code: "PRECONDITION_FAILED" };
-    await expect(db.finalizeApplicationDecision({ ...input, decisionBasis: "delegated" })).rejects.toMatchObject(fail);
-    await expect(db.finalizeApplicationDecision({ ...input, decisionBasis: undefined })).rejects.toMatchObject(fail);
-    await expect(db.finalizeApplicationDecision({ ...input, escalationResolution: undefined })).rejects.toMatchObject(fail);
-    await expect(db.finalizeApplicationDecision({ ...input, committeeVote: undefined })).rejects.toMatchObject(fail);
-    await expect(db.finalizeApplicationDecision({ ...input, committeeVote: { ...input.committeeVote, roster: 9 } })).rejects.toMatchObject(fail);
-    await expect(db.finalizeApplicationDecision({ ...input, committeeVote: { ...input.committeeVote, supporting: 1 } })).rejects.toMatchObject(fail);
-    await expect(db.finalizeApplicationDecision(input)).resolves.toMatchObject({ status: "approved" });
-    const entries = (await db.getAuditLogByApplication(app.id)).filter(row => row.action === "admin_approved");
-    expect(entries).toHaveLength(1);
-    expect(JSON.parse(entries[0].details!)).toMatchObject({
-      decisionBasis: "minutes", committeeVote: input.committeeVote, assessedCategory,
-      escalationResolution: input.escalationResolution,
-    });
-  });
-
-  it("requires institutional activation and human quorum, then commits approval once", async () => {
+  it("requires institutional activation, then commits approval once", async () => {
     const app = await application();
     await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
-    for (const member of humans.slice(0,5)) await caller(member).work.act({applicationId:app.id,round:1,action:"review"});
-    const decide = () => db.finalizeApplicationDecision({ ...authority, approvalPacketVerified: true, applicationId: app.id, actorUserId: humans[0].id, decision: "approved", notes: "Synthetic human committee decision", minutesReference:"Test-1",round:1,independent:true,assessedCategory:"full_board" });
+    const input = await tap(app.id, "approved");
     delete process.env.IRB_ISSUANCE_ENABLED;
-    await expect(decide()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await expect(decideQuickly(humans[0].id, input)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     process.env.IRB_ISSUANCE_ENABLED = "true";
-    await expect(decide()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
-    const reviews = await db.getReviewsByApplication(app.id);
-    const members = await db.getAllCommitteeMembers();
-    for (const review of reviews.slice(0, 3)) await db.recordHumanReview({ reviewId: review.id, userId: members.find(m => m.id === review.committeeMemberId)!.userId, decision: "approved" });
-    await expect(decide()).rejects.toMatchObject({code:"PRECONDITION_FAILED", message:expect.stringContaining("screening")});
-    await escalate(app.id);
-    const decisions = await Promise.allSettled([decide(), decide()]);
+    const decisions = await Promise.allSettled([humans[0], humans[1]].map(person => decideQuickly(person.id, input)));
     expect(decisions.filter(r => r.status === "fulfilled")).toHaveLength(1);
     expect((await db.getApplicationById(app.id))?.irbNumber).toMatch(/^IRB-SA-\d{4}-[A-F0-9]{20}$/);
     expect((await db.getAuditLogByApplication(app.id)).filter(a => a.action === "admin_approved")).toHaveLength(1);
   });
 
-  it("blocks a shortcut rejection, stale decision and reused votes on a revised protocol", async () => {
+  it("blocks an unexplained rejection, a stale decision and reuse on a revised protocol", async () => {
     process.env.IRB_ISSUANCE_ENABLED = "true";
     const app = await application();
     await db.submitApplicationForReview(app.id, applicant.id, await permission(app));
-    for (const member of humans.slice(0,5)) await caller(member).work.act({applicationId:app.id,round:1,action:"review"});
-    const reviews = await db.getReviewsByApplication(app.id);
-    const members = await db.getAllCommitteeMembers();
-    const vote = (i: number) => db.recordHumanReview({
-      reviewId: reviews[i].id, userId: members.find(m => m.id === reviews[i].committeeMemberId)!.userId,
-      decision: "rejected", comments: "Synthetic committee review",
-    });
-    const input = { ...authority, applicationId: app.id, actorUserId: humans[0].id, decision: "rejected",
-      notes: "Synthetic documented reasons for the decision", minutesReference: "Test-2", round: 1,
-      independent: true, assessedCategory: "full_board" } as const;
-    await escalate(app.id);
-    await vote(0);
-    await expect(db.finalizeApplicationDecision(input)).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
-    await vote(1);
-    await vote(2);
-    for (const invalid of [
-      { issuingInstitution: " " }, { ncbeRegistrationReference: "" },
-      { signatoryAuthorizationReference: "line\nbreak" }, { minutesReference: "a".repeat(201) },
-    ]) {
-      await expect(db.finalizeApplicationDecision({ ...input, ...invalid }))
-        .rejects.toMatchObject({ code: "BAD_REQUEST" });
-    }
-    await expect(db.finalizeApplicationDecision({...input, round: 2})).rejects.toMatchObject({code:"CONFLICT"});
-    await expect(db.finalizeApplicationDecision({...input, assessedCategory:"expedited"})).rejects.toMatchObject({code:"CONFLICT"});
-    await expect(db.finalizeApplicationDecision({...input, escalationResolution:undefined})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
-    await expect(db.finalizeApplicationDecision({...input, committeeVote:{...input.committeeVote,roster:8}})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
-    await expect(db.finalizeApplicationDecision(input)).resolves.toMatchObject({status:"rejected"});
+    const reason = "Synthetic documented reasons for the decision";
+    const input = await tap(app.id, "rejected", reason);
+    const act = caller(humans[0]).decide.act;
+    await expect(act({ ...input, reason: undefined })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(act({ ...input, signerName: "line\nbreak" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(act({ ...input, round: 2 })).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(act(input)).resolves.toMatchObject({ final: true, irbNumber: null });
     const record = (await db.getAuditLogByApplication(app.id)).find(row => row.action === "admin_rejected");
-    expect(JSON.parse(record!.details!)).toMatchObject(authority);
-    expect(JSON.parse(record!.details!)).not.toHaveProperty("approvalPacketVerified");
+    expect(JSON.parse(record!.details!)).toMatchObject({ decisionBasis: "administrator", reason });
     await caller(humans[0]).admin.allowResubmission({applicationId:app.id});
     await db.submitApplicationForReview(app.id,applicant.id, await permission((await db.getApplicationById(app.id))!));
     expect(await db.getApplicationById(app.id)).toMatchObject({submissionCount:2,humanDecisionAt:null,humanDecisionByUserId:null,rejectionReason:null});
-    await expect(db.finalizeApplicationDecision({...input,round:2})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+    await expect(act(input)).rejects.toMatchObject({ code: "CONFLICT" });
   });
 
   it("preserves the original approval and separately attributes a single authorized withdrawal", async () => {
     const irbNumber = `IRB-SA-WITHDRAW-${token}`.toUpperCase();
     const app = await application({status:"approved", irbNumber, approvedAt:new Date(), humanDecisionAt:new Date(), humanDecisionByUserId:humans[0].id});
-    const input = {applicationId:app.id, reason:"Synthetic withdrawal test only", minutesReference:"Test-3"};
-    await expect(db.retractApprovedStudy({...input,actorUserId:outsider.id})).rejects.toMatchObject({code:"FORBIDDEN"});
+    const input = {applicationId:app.id, reason:"Synthetic withdrawal test only"};
+    await expect(retractDecision(outsider.id, input)).rejects.toMatchObject({code:"FORBIDDEN"});
     const verify = (kind:"certificate"|"retraction") => caller(outsider).verify.certificateDownload({irbNumber,kind});
     await expect(caller(humans[0]).admin.hideApplication({applicationId:app.id,reason:"Synthetic case under review"})).rejects.toMatchObject({code:"CONFLICT"});
     await expect(caller(humans[0]).admin.deleteApplication({applicationId:app.id,reason:"Synthetic case under review"})).rejects.toMatchObject({code:"CONFLICT"});
     await expect(verify("certificate")).resolves.toMatchObject({url:`/api/export/public-certificate/${irbNumber}`});
-    const withdraw = () => db.retractApprovedStudy({...input,actorUserId:humans[1].id});
+    const withdraw = () => retractDecision(humans[1].id, input);
     const outcomes=await Promise.allSettled([withdraw(),withdraw()]);
     expect(outcomes.filter(o=>o.status==="fulfilled")).toHaveLength(1);
     expect(await db.getApplicationById(app.id)).toMatchObject({status:"retracted",humanDecisionByUserId:humans[0].id,retractedByUserId:humans[1].id});
@@ -459,7 +377,7 @@ run("transactional workflow authority and privacy (isolated local database)", ()
     memberIds.push(autoId);
     expect((await db.getActiveCommitteeMembers()).some(m => m.id === autoId)).toBe(false);
     await db.createReviewAssignment({ applicationId: app.id, committeeMemberId: autoId, status: "pending", expiresAt: new Date(Date.now() + 60_000) });
-    await expect(db.recordHumanReview({ reviewId: (await db.getReviewsByApplication(app.id))[0].id, userId: autoUser.id, decision: "approved" })).rejects.toThrow();
+    await expect(decideQuickly(autoUser.id, { applicationId: app.id, round: 1, revision: "a".repeat(64), decision: "approved" })).rejects.toMatchObject({ code: "FORBIDDEN" });
     const outsiderMember = await db.addCommitteeMember({ userId: outsider.id, isActive: false, appointedAt: new Date(), qualificationReference: "Synthetic old qualification" });
     memberIds.push(outsiderMember);
     await db.createReviewAssignment({ applicationId: app.id, committeeMemberId: outsiderMember, status: "pending", expiresAt: new Date(Date.now() + 60_000) });

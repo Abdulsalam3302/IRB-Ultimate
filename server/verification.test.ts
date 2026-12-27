@@ -14,7 +14,10 @@ const decision = {
   principalInvestigator: "Private PI", researchTitle: "Private title", piInstitution: "Private institution",
   researchType: "clinical_trial", irbCategory: "full_board",
   humanDecisionAt: new Date("2026-01-01"), approvedAt: new Date("2026-01-01"),
+  decisionCommittee: "Synthetic committee", decisionMethod: "senior", decisionSignerName: "Private signer",
 } as Application;
+const how = { committee: "Synthetic committee", method: "senior", category: "full_board",
+  methodLabel: "Direct decision by one senior committee member", methodLabelAr: "قرار مباشر من عضو لجنة أول واحد" };
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -27,7 +30,7 @@ describe("public certificate lookup and download", () => {
     const input = { irbNumber: `  ${irbNumber.toLowerCase()}  ` };
     expect(verificationNumber(input.irbNumber)).toBe(irbNumber);
     await expect(verify.verifyIrb(input)).resolves.toEqual({
-      found: true, irbNumber, retracted: false, approvedAt: decision.approvedAt, hasCertificate: true,
+      found: true, irbNumber, retracted: false, approvedAt: decision.approvedAt, hasCertificate: true, ...how,
     });
     expect(lookup).toHaveBeenCalledWith(irbNumber);
     const approval = await verify.certificateDownload({ ...input, kind: "certificate" });
@@ -37,12 +40,17 @@ describe("public certificate lookup and download", () => {
     });
     await expect(verify.verifyIrb(input)).resolves.toEqual({
       found: true, irbNumber, retracted: true, approvedAt: decision.approvedAt,
-      retractedAt: new Date("2026-01-02"), hasRetractionCertificate: true,
+      retractedAt: new Date("2026-01-02"), hasRetractionCertificate: true, ...how,
     });
     await expect(verify.certificateDownload({ ...input, kind: "certificate" }))
       .rejects.toMatchObject({ code: "NOT_FOUND" });
     const withdrawal = await verify.certificateDownload({ ...input, kind: "retraction" });
     expect(checkedCertificatePath(irbNumber, withdrawal.url)).toBe(path);
+  });
+
+  it("says nothing about a method that an older record never stored", async () => {
+    vi.spyOn(db, "getApplicationByIrbNumber").mockResolvedValue({ ...decision, decisionCommittee: null, decisionMethod: null });
+    await expect(verify.verifyIrb({ irbNumber })).resolves.toMatchObject({ found: true, committee: null, method: null, methodLabel: null });
   });
 
   it.each(["12345", "A".repeat(65), "IRB-01/2", "IRB-01?2", "IRB-01%2F", "IRB-ſ123"])(

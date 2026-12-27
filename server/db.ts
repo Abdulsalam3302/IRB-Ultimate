@@ -1,17 +1,13 @@
 import { handlingTargetMinutes } from "../shared/decisionTiming";
-import { availableWork, assertActionable, notifyPool, notifyAdministrators } from "./services/workControl";
+import { availableWork, eligibleSeat, notifyPool } from "./services/workControl";
 import { workClaims } from "../drizzle/workSchema";
-import { seatCovers } from "./services/tenant";
-import { committeeVote, type CommitteeVote } from "../shared/committeeVote";
-import { canAssessAnonymousRecords, canOfferExpedited } from "./services/expeditedEligibility";
+import { committeeActive, independent, isConflicted, sameCommittee, staffSeat } from "./services/tenant";
 import { draftRevision, formalSubmissionRevision } from "./services/submissionRevision";
 import type { SubmissionConsent } from "../shared/submissionConsent";
 import { retryWriteConflict } from "./services/retryWriteConflict";
 import { draftOnly, issuanceEnabled } from "./services/intake";
-import { isPlatformOwner } from "./_core/ownerAuthority";
 import { blindApplication, blindVersion } from "./services/decisionPrivacy";
-import { activeChair, checkChair, recordsAssessment, saudiDay, type RecordsAssessment } from "./services/chairRules";
-import { appeals, directory, chairAuthority, chairProfiles } from "../drizzle/governanceSchema";
+import { appeals, directory } from "../drizzle/governanceSchema";
 import { canEditApplication } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
 import { randomBytes } from "node:crypto";
@@ -23,12 +19,12 @@ import { accountAuthState, passwordResetTokens } from "../drizzle/authSchema";
 import { TRPCError } from "@trpc/server";
 import { submissionBlockers } from "../shared/submissionQuality";
 import { listMissingRequirements, STAGE1_FIELDS, STAGE2_FIELDS } from "./services/irb.validation";
-import { getTableColumns, and, eq, desc, sql, ne, count, avg, inArray, isNull, or, lte, gte, gt, lt } from "drizzle-orm";
+import { getTableColumns, and, eq, desc, sql, ne, count, avg, inArray, isNull, or, gte, gt, lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   InsertUser, users,
   applications, InsertApplication, Application,
-  committeeMembers, InsertCommitteeMember, CommitteeMember,
+  committeeMembers, InsertCommitteeMember,
   reviewAssignments, InsertReviewAssignment, ReviewAssignment,
   auditLog, InsertAuditLogEntry,
   researchAuthors, InsertResearchAuthor,
@@ -339,7 +335,7 @@ export async function exportUserData(userId: number) {
     // Preserve the signer's event history without exporting committee records
     // to a personal download, even after a change in the signer's role.
     auditTrail: myAudit.map(event =>
-      ["admin_approved","admin_rejected","admin_retracted","chair_authority_recorded","chair_authority_removed"].includes(event.action)
+      ["admin_approved","admin_rejected","admin_retracted","decision_reopened","record_corrected","chair_authority_recorded","chair_authority_removed"].includes(event.action)
         ? { ...event, details: null }
         : event
     ),
@@ -677,237 +673,6 @@ export async function submitApplicationForReview(applicationId: number, applican
   });
 }
 
-/** Preserve the original decision and append the withdrawal attribution atomically.
- * Keep withdrawal available to appointed decision makers while new issuance is paused. */
-export async function retractApprovedStudy(input: {
-  actorUserId: number; applicationId: number; reason: string; minutesReference: string;
-}) {
-  const database = await getDb();
-  if (!database) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
-  return database.transaction(async tx => {
-    const [app] = await tx.select().from(applications)
-      .where(eq(applications.id, input.applicationId)).for("update");
-    if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-    const [actor] = await tx.select({user: users, seat: committeeMembers}).from(users)
-      .innerJoin(committeeMembers, eq(committeeMembers.userId,users.id))
-      .where(and(eq(users.id,input.actorUserId),eq(committeeMembers.isActive,true))).limit(1).for("update");
-    if (!actor || (actor.user.role !== "admin" && (!actor.seat.isSenior || !seatCovers(actor.seat, app))) || actor.user.id === app.applicantId ||
-        !actor.seat.appointedAt || (actor.seat.qualificationReference?.trim().length ?? 0) < 10 ||
-        ["digital_reviewer","deleted"].includes(actor.user.loginMethod ?? "") || actor.user.openId.startsWith("digital-reviewer:")) {
-      throw new TRPCError({ code:"FORBIDDEN", message:"Independent appointed decision maker required." });
-    }
-    const authority = await latestSigningAuthority(tx, actor.user.id);
-    checkChair(authority, actor.seat, isPlatformOwner(actor.user));
-    if (app.status !== "approved" || !app.approvedAt || !app.irbNumber || !/^[A-Za-z0-9-]{6,64}$/.test(app.irbNumber) ||
-        app.retractedAt != null || app.retractedByUserId != null || !app.humanDecisionAt ||
-        !app.humanDecisionByUserId || app.humanDecisionByUserId < 1 || app.humanDecisionByUserId === app.applicantId ||
-        input.reason.trim().length < 10 || input.minutesReference.trim().length < 5) {
-      throw new TRPCError({ code:"CONFLICT", message:"Check the original approval and withdrawal record." });
-    }
-    await tx.update(applications).set({
-      status:"retracted", retractedByUserId: actor.user.id, retractedAt: new Date(),
-      retractionReason:input.reason, retractionCertificateUrl:null,
-    }).where(eq(applications.id,app.id));
-    await tx.insert(auditLog).values({
-      applicationId:app.id, userId:actor.user.id, actorRole:actor.user.role==="admin"?"admin":"senior", action:"admin_retracted",
-      details:`Withdrawal record ${input.minutesReference}`,
-    });
-    if (actor.user.role !== "admin") await notifyAdministrators(tx, actor.user.id, "admin_retracted", app.id);
-    return app;
-  });
-}
-
-type DecisionReferences = {
-  authorityRevision?: number;
-  issuingInstitution: string;
-  ncbeRegistrationReference: string;
-  signatoryAuthorizationReference: string;
-  minutesReference: string;
-};
-
-/** Check original input before trimming. Control and direction overrides can obscure a reference. */
-export function validDecisionReferences(record: DecisionReferences) {
-  const valid = (value: string, min: number) =>
-    typeof value === "string" && value.length <= 200 && value.trim().length >= min &&
-    /[\p{L}\p{N}]/u.test(value) && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
-  return valid(record.issuingInstitution, 2) &&
-    valid(record.ncbeRegistrationReference, 1) &&
-    valid(record.signatoryAuthorizationReference, 1) &&
-    valid(record.minutesReference, 5);
-}
-
-// Only the current signer's own, still-current appointment may supply defaults.
-// A new appointment never inherits a predecessor's or a chair's credentials.
-export async function signingDefaults(seat: CommitteeMember) {
-  const empty = { issuingInstitution: seat.institution ?? "", ncbeRegistrationReference: "", signatoryAuthorizationReference: "" };
-  const db = await getDb();
-  if (!db || !seat.appointedAt || !seat.isActive) return empty;
-  const [last] = await db.select({ details: auditLog.details }).from(auditLog)
-    .where(and(eq(auditLog.userId, seat.userId), inArray(auditLog.action, ["admin_approved", "admin_rejected"])))
-    .orderBy(desc(auditLog.id)).limit(1);
-  if (!last?.details) return empty;
-  try {
-    const data = JSON.parse(last.details);
-    if (data.authorityRevision || data.appointmentId !== seat.id ||
-        data.appointedAt !== seat.appointedAt.toISOString() || !validDecisionReferences(data)) return empty;
-    const { issuingInstitution, ncbeRegistrationReference, signatoryAuthorizationReference } = data as DecisionReferences;
-    return { issuingInstitution, ncbeRegistrationReference, signatoryAuthorizationReference };
-  } catch { return empty; }
-}
-
-/** Final decisions require an explicitly appointed independent human signer. */
-export async function finalizeApplicationDecision(input: DecisionReferences & {
-  decisionBasis?: "delegated" | "minutes" | "signed_minutes" | "expedited_review";
-  signedMinutesVerified?: true;
-  expeditedEligibilityVerified?: true;
-  recordsReview?: RecordsAssessment;
-  escalationResolution?: string; committeeVote?: CommitteeVote; approvalPacketVerified?: true;
-  applicationId: number; actorUserId: number; decision: "approved" | "rejected"; notes: string; round:number; assessedCategory:NonNullable<Application["irbCategory"]>; independent:true; signatoryVerified: true;
-}) {
-  const dbi = await getDb();
-  if (!dbi) throw new Error("Database not available");
-  return dbi.transaction(async tx => {
-    const [app] = await tx.select().from(applications).where(eq(applications.id, input.applicationId)).for("update");
-    if (!app) throw new TRPCError({ code: "NOT_FOUND" });
-    const [actor] = await tx.select({ user: users, member: committeeMembers }).from(users)
-      .innerJoin(committeeMembers, eq(committeeMembers.userId, users.id))
-      .where(and(eq(users.id, input.actorUserId), eq(committeeMembers.isActive, true), sql`${committeeMembers.appointedAt} IS NOT NULL`, sql`CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10`)).limit(1).for("update");
-    if (!actor || (actor.user.role !== "admin" && !actor.member.isSenior) || actor.user.loginMethod === "deleted" || actor.user.loginMethod === "digital_reviewer" || actor.user.openId.startsWith("digital-reviewer:") || actor.user.id === app.applicantId || (actor.user.role !== "admin" && !seatCovers(actor.member, app))) {
-      throw new TRPCError({ code: "FORBIDDEN", message: "An independent, appointed senior committee member must record the decision." });
-    }
-    if (!["under_review", "pending_admin"].includes(app.status) || !app.submittedAt) throw new TRPCError({ code: "CONFLICT", message: "A decision can only be made on a submitted application awaiting human review." });
-    await assertActionable(tx, app, input.actorUserId);
-    const authority = await latestSigningAuthority(tx, actor.user.id);
-    checkChair(authority, actor.member, isPlatformOwner(actor.user), input);
-    if (input.signatoryVerified !== true || !validDecisionReferences(input))
-      throw new TRPCError({code:"BAD_REQUEST",message:"Check the issuing institution, registration, signatory authorization and minutes references."});
-    if (input.round!==app.submissionCount || input.assessedCategory!==app.irbCategory || input.independent !== true || input.notes.trim().length<20)
-      throw new TRPCError({code:"CONFLICT",message:"Check the review round, category and signed decision record."});
-    if (!issuanceEnabled()) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Certificate issuance is disabled pending institutional authority and qualified committee activation." });
-    if (input.decision === "approved") {
-      const missing = listMissingRequirements(app);
-      if (missing.length) throw new TRPCError({ code: "BAD_REQUEST", message: `Application requirements remain incomplete: ${missing.join(", ")}` });
-    }
-    const votes = await tx.select({ userId: users.id, status: reviewAssignments.status }).from(reviewAssignments)
-        .innerJoin(committeeMembers, eq(committeeMembers.id, reviewAssignments.committeeMemberId))
-        .innerJoin(users, eq(users.id, committeeMembers.userId))
-        .where(and(eq(reviewAssignments.applicationId, app.id), eq(committeeMembers.isActive, true), sql`${committeeMembers.appointedAt} IS NOT NULL`, sql`CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10`, ne(users.id, app.applicantId), sql`COALESCE(${users.loginMethod}, '') NOT IN ('digital_reviewer', 'deleted')`, sql`${users.openId} NOT LIKE 'digital-reviewer:%'`));
-    const recommendations = (decision: "approved" | "rejected") =>
-      new Set(votes.filter(v => v.status === decision).map(v => v.userId)).size;
-    // These are minimum workflow controls. The chair/delegate still verifies
-    // the applicable committee quorum and minutes for this study and round.
-    const required = app.irbCategory === "full_board" ? 3 : 1;
-    const approvals = recommendations("approved");
-    const rejections = recommendations("rejected");
-    if (input.decisionBasis !== undefined && !["delegated","minutes","signed_minutes","expedited_review"].includes(input.decisionBasis))
-      throw new TRPCError({ code:"BAD_REQUEST", message:"Unsupported decision process." });
-    if (!input.decisionBasis && input.decision === "rejected" && (rejections < required || rejections <= approvals)) {
-      throw new TRPCError({ code: "PRECONDITION_FAILED", message: `At least ${required} independent rejection recommendation(s) and a majority are required.` });
-    }
-    if (!input.decisionBasis && input.decision === "approved" && (approvals < required || rejections > 0)) {
-      throw new TRPCError({ code: "PRECONDITION_FAILED", message: `At least ${required} independent human approval(s) and resolution of committee rejections are required.` });
-    }
-    // Lock the current version and its job in the same transaction as the
-    // decision. A successful earlier round cannot qualify a resubmission.
-    const [version] = await tx.select({ number: applicationVersions.version, snapshot: applicationVersions.snapshot }).from(applicationVersions)
-      .where(eq(applicationVersions.applicationId, app.id)).orderBy(desc(applicationVersions.version)).limit(1).for("update");
-    const [job] = version ? await tx.select().from(applicationScreeningJobs)
-      .where(and(eq(applicationScreeningJobs.applicationId, app.id), eq(applicationScreeningJobs.applicantId, app.applicantId),
-        eq(applicationScreeningJobs.applicationVersion, version.number))).limit(1).for("update") : [];
-    const { decodeSubmissionScreening, hasRecordsEvidence } = await import("./services/submissionScreening");
-    const route = job && decodeSubmissionScreening(job).route;
-    if (!job || !route || route === "blocked" || route === "pending")
-      throw new TRPCError({code:"PRECONDITION_FAILED", message:"The current submission needs a completed screening or a recorded escalation before a decision."});
-    const snapshot = JSON.parse(job.snapshotJson);
-    const revision = await draftRevision(tx, app);
-    if (snapshot.submissionCount !== app.submissionCount || snapshot.irbCategory !== app.irbCategory ||
-        snapshot.submittedContent !== revision)
-      throw new TRPCError({code:"CONFLICT", message:"The screened submission has changed. Review a new submission before signing."});
-    const resolution = input.escalationResolution?.trim();
-    const assessingRecords = input.recordsReview !== undefined;
-    if ((route === "attention" || assessingRecords) && (!resolution || resolution.length < 20 || resolution.length > 2000))
-      throw new TRPCError({code:"PRECONDITION_FAILED", message:"Document how the committee addressed the escalated case before signing."});
-    if (input.decision === "approved" && input.approvalPacketVerified !== true)
-      throw new TRPCError({code:"PRECONDITION_FAILED", message:"Verify the complete study packet and signed resolution before recording approval."});
-    // For external minutes the voter record remains in the signed original.
-    // Never synthesize counts or let a signer mix the two evidence formats.
-    const signed = input.decisionBasis === "signed_minutes";
-    const expedited = input.decisionBasis === "expedited_review";
-    if (signed !== !!input.signedMinutesVerified || expedited !== !!input.expeditedEligibilityVerified ||
-        ((signed || expedited) && (input.decision !== "approved" || input.committeeVote !== undefined)))
-      throw new TRPCError({code:"PRECONDITION_FAILED", message:"Verify the applicable approval record for this submission."});
-    if (assessingRecords && (!expedited || !authority || !isPlatformOwner(actor.user) ||
-        !recordsAssessment.safeParse(input.recordsReview).success ||
-        input.minutesReference !== `ED-${app.id}-R${app.submissionCount}` ||
-        !canAssessAnonymousRecords(app) || !hasRecordsEvidence(job, app, version.snapshot, revision))) {
-      throw new TRPCError({code:"PRECONDITION_FAILED", message:"The current submission requires a documented chair assessment of records access, risk and the consent waiver."});
-    }
-    if (expedited || input.decisionBasis === "delegated") {
-      // A recorded objection remains material even if its author has left the committee.
-      const [objection] = await tx.select({ id: reviewAssignments.id }).from(reviewAssignments)
-        .where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "rejected"))).limit(1).for("update");
-      if (input.decision !== "approved" || (!expedited && app.irbCategory !== "expedited") ||
-          objection || rejections || (!assessingRecords && !canOfferExpedited(app, route, rejections)))
-        throw new TRPCError({code:"PRECONDITION_FAILED",message:"Delegated review requires an eligible expedited approval with no unresolved concerns."});
-    }
-    const requireVote = !signed && !expedited &&
-      (app.irbCategory === "full_board" || input.decision === "rejected" || input.decisionBasis === "minutes");
-    if (requireVote && !committeeVote.safeParse(input.committeeVote).success)
-      throw new TRPCError({code:"PRECONDITION_FAILED", message:"Record the full committee's quorum and majority from the signed minutes."});
-    const status = input.decision === "approved" ? "approved" : app.submissionCount >= 2 ? "permanently_rejected" : "rejected";
-    const irbNumber = input.decision === "approved" ? `IRB-SA-${new Date().getUTCFullYear()}-${randomBytes(10).toString("hex").toUpperCase()}` : null;
-    // Frozen submission and screening keep the original request. The certificate
-    // and register must show the actual review route selected by the signer.
-    const boardApproval = signed || (input.decisionBasis === "minutes" && input.decision === "approved");
-    const finalCategory = expedited ? "expedited" : boardApproval ? "full_board" : app.irbCategory;
-    await tx.update(applications).set({ status, irbNumber, irbCategory: finalCategory, humanDecisionAt: new Date(), humanDecisionByUserId: input.actorUserId, decisionMethod: expedited ? "expedited_review" : actor.user.role === "admin" && !signed && input.decisionBasis !== "minutes" ? "administrator" : signed || input.decisionBasis === "minutes" ? "committee_minutes" : "senior", decisionSignerName: actor.user.name?.slice(0, 160) || null, decisionCommittee: input.issuingInstitution.trim(), adminNotes: input.notes || null, approvedAt: input.decision === "approved" ? new Date() : null, rejectionReason: input.decision === "rejected" ? input.notes || "Application rejected by the human committee" : null, certificateUrl: null }).where(eq(applications.id, app.id));
-    await tx.update(reviewAssignments).set({ status: "expired" }).where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "pending")));
-    await tx.delete(workClaims).where(eq(workClaims.applicationId, app.id));
-    // Inform appointed members of expedited approvals in the same commit as
-    // the decision, so a repeated signing attempt cannot send a second notice.
-    if (finalCategory === "expedited" && input.decision === "approved")
-      await notifyPool(tx, app.applicantId, app.id, "expedited_approved");
-    if (actor.user.role !== "admin") await notifyAdministrators(tx, actor.user.id, input.decision === "approved" ? "admin_approved" : "admin_rejected", app.id);
-    // These references belong only to the private decision audit, never to the
-    // application fields used in certificates, public verification or email.
-    await tx.insert(auditLog).values({
-      applicationId: app.id,
-      userId: input.actorUserId,
-      actorRole: auditActorRole(input.actorUserId),
-      action: input.decision === "approved" ? "admin_approved" : "admin_rejected",
-      details: JSON.stringify({
-        authorityRevision: authority?.revision,
-        appointmentId: actor.member.id,
-        appointedAt: actor.member.appointedAt,
-        requestedCategory: app.irbCategory,
-        finalCategory,
-        signedMinutesVerified: input.signedMinutesVerified,
-        expeditedEligibilityVerified: input.expeditedEligibilityVerified,
-        recordsReview: input.recordsReview,
-        issuingInstitution: input.issuingInstitution.trim(),
-        ncbeRegistrationReference: input.ncbeRegistrationReference.trim(),
-        signatoryAuthorizationReference: input.signatoryAuthorizationReference.trim(),
-        minutesReference: input.minutesReference.trim(),
-        decisionBasis: input.decisionBasis ?? "recommendations",
-        signatoryVerified: input.signatoryVerified,
-        approvalPacketVerified: input.decision === "approved" ? true : undefined,
-        screeningVersion: job.applicationVersion,
-        screeningRoute: route,
-        escalationResolution: route === "attention" || assessingRecords ? resolution : undefined,
-        committeeVote: requireVote ? input.committeeVote : undefined,
-        recommendations: { approvals, rejections },
-        independent: input.independent,
-        round: input.round,
-        assessedCategory: input.assessedCategory,
-        notes: input.notes,
-        irbNumber,
-      }),
-    });
-    const [updated] = await tx.select().from(applications).where(eq(applications.id, app.id));
-    return updated;
-  });
-}
-
 /**
  * SA-08: atomic resubmit. Updates application status + submittedAt and
  * (when isResubmission) increments submissionCount in a single SQL
@@ -1074,75 +839,27 @@ export async function addCommitteeMember(data: InsertCommitteeMember) {
   return result[0].insertId;
 }
 
-export async function getCommitteeMemberByUserId(userId: number) {
+/** This person's live seat in the application's own committee. */
+export async function seatForApplication(userId: number, app: Application) {
   const db = await getDb();
-  if (!db) return undefined;
-  const result = await db.select().from(committeeMembers).where(eq(committeeMembers.userId, userId)).orderBy(desc(committeeMembers.isActive),desc(committeeMembers.id)).limit(1);
-  return result.length > 0 ? result[0] : undefined;
+  return db && staffSeat(db, userId, app);
 }
 
-const profileForRevision = and(
-  eq(chairProfiles.userId, chairAuthority.userId),
-  eq(chairProfiles.revision, chairAuthority.revision)
-);
-
-/** Read-only preview. The decision rechecks the active appointment, objections,
- * exact version and evidence under lock, including after another tab changes. */
-export async function chairRecordsPlan(app: Application, seat: CommitteeMember,
-  job: typeof applicationScreeningJobs.$inferSelect) {
+/** False for the applicant and for anyone listed on the study. */
+export async function isIndependent(userId: number, applicationId: number) {
   const db = await getDb();
-  if (!db || !issuanceEnabled() || !canAssessAnonymousRecords(app)) return false;
-  const [row] = await db.select({authority:chairAuthority,removedAt:chairProfiles.removedAt})
-    .from(chairAuthority).leftJoin(chairProfiles,profileForRevision)
-    .where(eq(chairAuthority.userId, seat.userId)).orderBy(desc(chairAuthority.revision)).limit(1);
-  if (!row || row.removedAt || !activeChair(row.authority, seat)) return false;
-  const [version] = await db.select({snapshot:applicationVersions.snapshot,number:applicationVersions.version})
-    .from(applicationVersions).where(eq(applicationVersions.applicationId, app.id))
-    .orderBy(desc(applicationVersions.version)).limit(1);
-  if (!version || version.number !== job.applicationVersion) return false;
-  const { hasRecordsEvidence } = await import("./services/submissionScreening");
-  return hasRecordsEvidence(job, app, version.snapshot, await draftRevision(db, app));
+  return !!db && !(await isConflicted(db, userId, applicationId));
 }
 
-async function latestSigningAuthority(
-  tx: Parameters<Parameters<NonNullable<Awaited<ReturnType<typeof getDb>>>["transaction"]>[0]>[0],
-  userId:number
-) {
-  const [row] = await tx.select({authority:chairAuthority,removedAt:chairProfiles.removedAt})
-    .from(chairAuthority).leftJoin(chairProfiles,profileForRevision)
-    .where(eq(chairAuthority.userId,userId)).orderBy(desc(chairAuthority.revision)).limit(1).for("update");
-  if (row?.removedAt) throw new TRPCError({code:"CONFLICT",message:"Signing authority was removed. Refresh your appointments."});
-  return row?.authority;
-}
-
-/** Disclose availability to the applicant without exposing staff identities. */
-export async function availableSignerFor(applicantId: number) {
+/** Tell the applicant that someone can sign, without exposing who. */
+export async function availableSignerFor(app: Pick<Application, "id" | "institutionId">) {
   const db = await getDb();
-  if (!db || !issuanceEnabled()) return false;
-  const today = saudiDay();
-  const latest = db.select({
-    userId: chairAuthority.userId,
-    revision: sql<number>`MAX(${chairAuthority.revision})`.as("currentRevision"),
-  }).from(chairAuthority).groupBy(chairAuthority.userId).as("latestChair");
-  const [signer] = await db.select({ id: committeeMembers.id }).from(committeeMembers)
-    .innerJoin(users, eq(committeeMembers.userId, users.id))
-    .leftJoin(latest, eq(latest.userId, users.id))
-    .leftJoin(chairAuthority, and(eq(chairAuthority.userId, users.id), eq(chairAuthority.revision, latest.revision)))
-    .leftJoin(chairProfiles,profileForRevision)
-    .where(and(ne(users.id, applicantId), isNull(chairProfiles.removedAt),
-      or(isNull(latest.userId), and(
-        eq(users.openId, BOOT_OWNER_OPEN_ID || ""), eq(users.role, "admin"),
-        eq(committeeMembers.isSenior, true), eq(chairAuthority.seatId, committeeMembers.id),
-        eq(chairAuthority.qualificationReference, committeeMembers.qualificationReference),
-        lte(chairAuthority.validFrom, today),
-        or(isNull(chairAuthority.validUntil), gte(chairAuthority.validUntil, today)),
-      )), eq(committeeMembers.isActive, true),
-      sql`${committeeMembers.appointedAt} IS NOT NULL`,
-      sql`CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10`,
-      or(eq(committeeMembers.isSenior, true), eq(users.role, "admin")),
-      sql`COALESCE(${users.loginMethod}, '') NOT IN ('digital_reviewer', 'deleted')`,
-      sql`${users.openId} NOT LIKE 'digital-reviewer:%'`)).limit(1);
-  return Boolean(signer);
+  if (!db || !issuanceEnabled() || !(await committeeActive(db, app))) return false;
+  const [signer] = await db.select({ id: users.id }).from(users)
+    .innerJoin(applications, eq(applications.id, app.id))
+    .leftJoin(committeeMembers, and(eq(committeeMembers.userId, users.id), eligibleSeat, sameCommittee, eq(committeeMembers.isSenior, true)))
+    .where(and(activeAccount, independent(users.id), or(eq(users.role, "admin"), sql`${committeeMembers.id} IS NOT NULL`))).limit(1);
+  return !!signer;
 }
 
 export async function getAllCommitteeMembers() {
@@ -1224,43 +941,6 @@ export async function createReviewAssignment(data: InsertReviewAssignment) {
   if (!db) throw new Error("Database not available");
   const result = await db.insert(reviewAssignments).values(data);
   return result[0].insertId;
-}
-
-/** A single vote and its counters are committed together, exactly once. */
-export async function recordHumanReview(input: { reviewId: number; userId: number; decision: "approved" | "rejected"; comments?: string }) {
-  const dbi = await getDb();
-  if (!dbi) throw new Error("Database not available");
-  const [lookup] = await dbi.select().from(reviewAssignments).where(eq(reviewAssignments.id, input.reviewId));
-  if (!lookup) throw new TRPCError({ code: "NOT_FOUND" });
-  return dbi.transaction(async tx => {
-    const [app] = await tx.select().from(applications).where(eq(applications.id, lookup.applicationId)).for("update");
-    if (!app || !["under_review", "pending_admin"].includes(app.status)) throw new TRPCError({ code: "CONFLICT", message: "Application is no longer accepting committee votes." });
-    await assertActionable(tx, app);
-    const [review] = await tx.select().from(reviewAssignments).where(eq(reviewAssignments.id, input.reviewId)).for("update");
-    const [record] = await tx.select({ member: committeeMembers, user: users }).from(committeeMembers).innerJoin(users, eq(users.id, committeeMembers.userId)).where(eq(committeeMembers.id, review.committeeMemberId)).for("update");
-    if (!record || record.user.id !== input.userId || !record.member.isActive || !record.member.appointedAt || (record.member.qualificationReference?.trim().length ?? 0) < 10 || ["digital_reviewer","deleted"].includes(record.user.loginMethod ?? "") || record.user.openId.startsWith("digital-reviewer:") || record.user.id === app.applicantId) throw new TRPCError({ code: "FORBIDDEN", message: "Only the independent appointed human reviewer may vote." });
-    const now = new Date();
-    if (review.status !== "pending" || review.expiresAt.getTime() <= now.getTime()) throw new TRPCError({ code: "CONFLICT", message: "Review is already completed or expired." });
-    await tx.update(reviewAssignments).set({ status: input.decision, comments: input.comments || null, respondedAt: now }).where(eq(reviewAssignments.id, input.reviewId));
-    const responseMs = Math.max(0, Math.min(2_147_483_647, now.getTime() - review.assignedAt.getTime()));
-    await tx.update(committeeMembers).set({
-      averageResponseTimeMs: sql`ROUND((COALESCE(${committeeMembers.averageResponseTimeMs}, 0) * ${committeeMembers.totalResponses} + ${responseMs}) / (${committeeMembers.totalResponses} + 1))`,
-      totalResponses: sql`${committeeMembers.totalResponses} + 1`,
-      ...(input.decision === "approved" ? { totalApprovals: sql`${committeeMembers.totalApprovals} + 1` } : { totalRejections: sql`${committeeMembers.totalRejections} + 1` }),
-    }).where(eq(committeeMembers.id, record.member.id));
-    const votes = await tx.select({ status: reviewAssignments.status, userId: users.id }).from(reviewAssignments)
-      .innerJoin(committeeMembers, eq(committeeMembers.id, reviewAssignments.committeeMemberId)).innerJoin(users, eq(users.id, committeeMembers.userId))
-      .where(and(eq(reviewAssignments.applicationId, app.id), eq(committeeMembers.isActive, true), sql`${committeeMembers.appointedAt} IS NOT NULL`, ne(users.id, app.applicantId), sql`COALESCE(${users.loginMethod}, '') NOT IN ('digital_reviewer', 'deleted')`, sql`${users.openId} NOT LIKE 'digital-reviewer:%'`));
-    const approvals = new Set(votes.filter(v => v.status === "approved").map(v => v.userId)).size;
-    const rejections = new Set(votes.filter(v => v.status === "rejected").map(v => v.userId)).size;
-    // Escalate consensus either way to the human decision authority. A vote
-    // recorded after another transaction's final decision cannot reopen it.
-    const threshold = app.irbCategory === "full_board" ? 3 : 1;
-    if (approvals >= threshold || rejections >= threshold) await tx.update(applications).set({ status: "pending_admin" }).where(eq(applications.id, app.id));
-    await tx.insert(auditLog).values({ applicationId: app.id, userId: input.userId, actorRole: auditActorRole(input.userId), action: `review_${input.decision}`, details: input.comments || `Human committee reviewer ${input.decision} the application.` });
-    if (record.member.isSenior && record.user.role !== "admin") await notifyAdministrators(tx, input.userId, `review_${input.decision}`, app.id);
-    return { success: true, approvals, rejections, applicationId: app.id, applicantId: app.applicantId };
-  });
 }
 
 export async function getReviewsByApplication(applicationId: number, activeOnly=false) {

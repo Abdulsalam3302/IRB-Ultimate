@@ -93,6 +93,29 @@ describe("certificate security", () => {
     expect(isCertificateEligibleStatus("under_review")).toBe(false);
   });
 
+  it("states how the decision was made and never claims a meeting, signature or accreditation", () => {
+    const render = (over: Partial<Application>, redactForPublic = false) =>
+      renderCertificateHtml({ app: fakeApp(over), applicantName: null, applicantEmail: null, redactForPublic });
+    const direct = { decisionMethod: "administrator", decisionSignerName: "Dr <b>Signer</b>", decisionCommittee: "Synthetic Committee" };
+    const html = render(direct);
+    for (const text of ["Direct decision by one authorized administrator", "قرار مباشر من مسؤول مخوّل واحد", "Synthetic Committee", "Dr &lt;b&gt;Signer&lt;/b&gt;",
+      "Full board level. No committee meeting is recorded.", "may audit this decision", "no handwritten signature", "Not an NCBE accreditation", "(Riyadh\u00a0time)"])
+      expect(html).toContain(text);
+    expect(html).not.toMatch(/signed (?:minutes|resolution)|quorum|accredited by/i);
+    expect(render({ ...direct, decisionMethod: "two_members", irbCategory: "exempt" })).toContain("Agreement of two committee members");
+    expect(render({ ...direct, decisionMethod: "committee_minutes" })).not.toContain("No committee meeting");
+    const shared = render(direct, true);
+    expect(shared).toContain("Synthetic Committee");
+    expect(shared).toContain("Direct decision by one authorized administrator");
+    expect(shared).not.toMatch(/Signer|Full board|Dr\. Real PI/);
+  });
+
+  it("leaves out committee, method and signer when an older record has none", () => {
+    const html = renderCertificateHtml({ app: fakeApp(), applicantName: null, applicantEmail: null });
+    expect(html).not.toMatch(/Issuing committee|How it was decided|Decided by|No committee meeting|null|undefined/);
+    expect(html).toContain("Approval date");
+  });
+
   it("HTML fallback still renders QR and stamps without Playwright", () => {
     const html = renderCertificateHtml({
       app: fakeApp({ status: "approved" }),

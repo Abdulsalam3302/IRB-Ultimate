@@ -5,47 +5,58 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{DOCUMENT_TITLE}} · {{IRB_NUMBER}}</title>
 <style>
-@page { size: A4; margin: 13mm; }
+@page { size: A4; margin: 10mm; }
 * { box-sizing: border-box; }
-body { margin: 0; background: #fff; color: #18382d; font: 12px/1.45 Arial, Tahoma, "DejaVu Sans", sans-serif; }
-.document { max-width: 780px; margin: 0 auto; padding: 16px; border: 2px solid #174d39; }
-header { display: flex; justify-content: space-between; gap: 20px; padding-bottom: 12px; border-bottom: 2px solid #174d39; }
-h1 { font-size: 25px; line-height: 1.2; margin: 6px 0; }
-h2 { font-size: 15px; margin: 12px 0 6px; }
-p { margin: 5px 0; overflow-wrap: anywhere; }
-.muted { color: #57655f; }
-.eyebrow { text-transform: uppercase; font-size: 10px; letter-spacing: 1px; }
-.status { margin: 12px 0; border: 2px solid {{STATUS_COLOR}}; color: {{STATUS_COLOR}}; font-weight: bold; padding: 9px; font-size: 20px; }
-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-th, td { border-bottom: 1px solid #dbe4df; padding: 4px; vertical-align: top; text-align: start; overflow-wrap: anywhere; }
-th { width: 31%; color: #57655f; font-weight: normal; }
-.notice { border: 1px solid #dbe4df; border-left: 4px solid {{STATUS_COLOR}}; padding: 8px 12px; margin: 12px 0; }
-.reason { white-space: pre-wrap; }
-.verification { display: flex; align-items: center; gap: 14px; border-top: 1px solid #dbe4df; margin-top: 12px; padding-top: 10px; }
-.qr { width: 110px; height: 110px; flex-shrink: 0; }
-.qr svg { width: 100%; height: 100%; }
-a { color: #174d39; overflow-wrap: anywhere; }
-footer { break-inside: avoid; margin-top: 12px; font-size: 10px; color: #57655f; }
+body { margin: 0; background: #fff; color: #18382d; font: 11.5px/1.45 "Noto Sans", "Noto Sans Arabic", Arial, Tahoma, "DejaVu Sans", sans-serif; }
+.frame { max-width: 780px; margin: 0 auto; padding: 5px; border: 3px solid #064e3b; }
+.document { padding: 16px 24px 12px; border: 1px solid #b08d3c; }
+p { margin: 0; overflow-wrap: anywhere; }
 .ar { direction: rtl; text-align: right; }
-.verification, tr, .closing { break-inside: avoid; }
-h2, header { break-after: avoid; }
-@media screen { body { padding: 24px; background: #f4f6f4; } .document { background: white; } }
+.muted { color: #57655f; }
+header { text-align: center; }
+.platform { display: flex; align-items: center; justify-content: space-between; gap: 20px; font-weight: bold; color: #064e3b; }
+.platform span { flex: 1; text-align: left; }
+.platform .ar { text-align: right; }
+.mark { width: 52px; height: 52px; }
+.mark:empty { display: none; }
+.mark svg { width: 100%; height: 100%; }
+h1 { font-size: 25px; line-height: 1.3; margin: 12px 0 0; color: #064e3b; }
+h1.ar { font-size: 24px; margin: 2px 0 0; text-align: center; }
+.status { display: inline-block; margin: 10px 0 6px; padding: 3px 22px; border: 2px solid {{STATUS_COLOR}}; border-radius: 4px; color: {{STATUS_COLOR}}; font-size: 16px; font-weight: bold; }
+.number { font: bold 17px/1.4 "DejaVu Sans Mono", "Liberation Mono", monospace; letter-spacing: .5px; overflow-wrap: anywhere; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 10px; border-top: 2px solid #b08d3c; }
+th, td { border-bottom: 1px solid #dbe4df; padding: 5px 2px; vertical-align: top; text-align: left; overflow-wrap: anywhere; }
+th { width: 16.5%; color: #57655f; font-weight: normal; font-size: 11px; }
+th.ar { text-align: right; }
+td { font-weight: 600; padding-inline: 8px; }
+.pair { display: flex; justify-content: space-between; gap: 14px; }
+.pair > * { flex: 1; }
+.notices { margin-top: 12px; border-inline-start: 4px solid {{STATUS_COLOR}}; padding-inline-start: 12px; }
+.notices .pair { margin: 5px 0; }
+.reason { white-space: pre-wrap; margin: 10px 0; padding: 8px 12px; border: 1px solid #dbe4df; }
+.verification { display: flex; align-items: center; gap: 16px; margin-top: 12px; padding-top: 12px; border-top: 2px solid #b08d3c; }
+.verification > div:last-child { flex: 1; min-width: 0; }
+.qr { width: 112px; height: 112px; flex-shrink: 0; }
+.qr svg { width: 100%; height: 100%; }
+a { display: block; margin-top: 4px; color: #064e3b; font-size: 11px; overflow-wrap: anywhere; }
+footer { margin-top: 10px; font-size: 9.5px; color: #57655f; }
+.notices, .verification, tr, footer { break-inside: avoid; }
+header { break-after: avoid; }
+@media print { .document { min-height: 270mm; display: flex; flex-direction: column; } .verification { margin-top: auto; } }
+@media screen { body { padding: 16px; background: #f4f6f4; } .frame { background: #fff; } }
+@media screen and (max-width: 560px) { .document { padding: 14px 10px; } .pair { flex-direction: column; gap: 2px; } h1, h1.ar { font-size: 20px; } }
 </style>
 </head>
-<body><article class="document">
-<header><div><div class="eyebrow">{{PLATFORM_NAME}}</div><h1>{{DOCUMENT_TITLE}}</h1><p class="muted">Extract from the committee decision record</p></div><div class="ar" lang="ar"><strong>مستخرج من سجل قرار أخلاقيات البحث</strong><p>قرار اللجنة المختصة</p></div></header>
+<body><div class="frame"><article class="document">
+<header>
+<div class="platform"><span>{{PLATFORM_NAME}}</span><div class="mark">{{MARK}}</div><span class="ar" lang="ar">{{PLATFORM_NAME_AR}}</span></div>
+<h1>{{DOCUMENT_TITLE}}</h1><h1 class="ar" lang="ar">{{DOCUMENT_TITLE_AR}}</h1>
 <div class="status">{{STATUS_LABEL}}</div>
-<section><h2>Decision details · بيانات القرار</h2>
-<table>
-<tr><th>IRB number / record</th><td>{{IRB_NUMBER}}</td></tr>
-{{INTERNAL_ROWS}}
-<tr><th>Recorded approval date</th><td>{{APPROVAL_DATE}}</td></tr>
-<tr><th>{{DECISION_LABEL}}</th><td>{{DECISION_DATE}}</td></tr>
-<tr><th>Recorded status</th><td>{{STANDING}}</td></tr>
-</table></section>
-<div class="notice"><p>{{DECISION_NOTICE}}</p><p class="ar" lang="ar">{{DECISION_NOTICE_AR}}</p>{{REASON}}<p class="muted">{{VALIDITY_NOTICE}}</p><p>{{PACKET_NOTICE}}</p><p class="ar" lang="ar">{{PACKET_NOTICE_AR}}</p></div>
-<div class="closing">
-<div class="verification"><div class="qr">{{QR_SVG}}</div><div><strong>{{VERIFY_LABEL}}</strong><p><a href="{{VERIFY_URL}}">{{VERIFY_URL}}</a></p><p class="muted">{{VERIFY_NOTE}}</p></div></div>
-<footer><p>Generated at {{GENERATED_AT}} UTC. This platform extract carries no handwritten or cryptographic signature.</p><p>AI analyses support preparation and triage. They do not establish consent, legal compliance, regulatory endorsement, or a human committee quorum.</p></footer>
-<p class="ar muted" lang="ar">هذه نسخة من القرار المسجل في المنصة. لا تمثل اعتماداً حكومياً أو ترخيصاً عاماً.</p></div>
-</article></body></html>
+<p class="number">{{IRB_NUMBER}}</p>
+</header>
+<table>{{ROWS}}</table>
+{{REASON}}
+<div class="notices">{{NOTICES}}</div>
+<div class="verification"><div class="qr">{{QR_SVG}}</div><div><div class="pair"><strong>{{VERIFY_LABEL}}</strong><strong class="ar" lang="ar">{{VERIFY_LABEL_AR}}</strong></div><a href="{{VERIFY_URL}}">{{VERIFY_URL}}</a></div></div>
+<footer><div class="pair"><p>{{FOOTER}}</p><p class="ar" lang="ar">{{FOOTER_AR}}</p></div><p>Copy made {{PRINTED_AT}}</p></footer>
+</article></div></body></html>

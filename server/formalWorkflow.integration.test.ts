@@ -63,7 +63,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
     let getSubmissionScreeningStatus: typeof import("./services/submissionScreening").getSubmissionScreeningStatus;
     let publicApi: ReturnType<typeof caller>["verify"];
     let reviewPath: "expedited" | "full_board" = "expedited";
-    let flagPrivacy: boolean | "clarify" = false;
+    let flagPrivacy = false;
     const forbidden = { data: { code: "FORBIDDEN" } };
     const precondition = { data: { code: "PRECONDITION_FAILED" } };
 
@@ -122,8 +122,8 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
                 name === "swarm_standards" &&
                 domain === "privacy"
                   ? {
-                      signal: flagPrivacy === "clarify" ? "clarify" : "red_flag",
-                      finding: flagPrivacy === "clarify" ? "Verify source anonymity." : "Missing oversight.",
+                      signal: "red_flag",
+                      finding: "Missing oversight.",
                       action: "Ask the committee for safeguards.",
                     }
                   : {
@@ -137,11 +137,11 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
               ...(first ? { score: 90 } : {}),
               feedback: "Synthetic assessment.",
               recommendations: [],
-              hasRedFlags: !first && flagPrivacy === "clarify",
+              hasRedFlags: false,
               fieldScores: (first ? STAGE1_REVIEW_FIELDS : STAGE2_KEYS).map(
                 field => ({
                   field,
-                  score: !first && flagPrivacy === "clarify" ? 61 : 90,
+                  score: 90,
                   feedback: "Evidence reviewed.",
                   suggestion: "",
                 })
@@ -380,7 +380,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         "https://synthetic.example.invalid/verify/" + irbNumber
       );
       expect(text).not.toMatch(
-        /@example\.invalid|confidential withdrawal|private minutes|private authority|PRIVATE-SITE-17/i
+        /@example\.invalid|confidential withdrawal|private minutes|private authority|private rationale/i
       );
     }
 
@@ -408,37 +408,24 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       assertPdf(Buffer.from(await response.arrayBuffer()), irbNumber, status);
     }
 
+    // Private references recorded on the chair profile. They must never leave it.
     const authority = {
       issuingInstitution: "Private authority synthetic institution",
       ncbeRegistrationReference: "Private authority synthetic registration",
       signatoryAuthorizationReference: "Private authority synthetic delegation",
-      signatoryVerified: true,
     } as const;
 
-    function proposal(id: number, decision: "approved" | "rejected") {
+    /** What the fast review screen sends for the version on screen. */
+    async function proposal(user: schema.User, id: number, decision: "approved" | "rejected") {
+      const card = await caller(user).decide.card.query({ applicationId: id });
+      if (!card.open) throw new Error("Not open");
       return {
         applicationId: id,
-        round: 1,
+        round: card.round,
+        revision: card.revision,
         decision,
-        notes: "Synthetic committee rationale verified.",
-        ...authority,
-        ...(decision === "approved" && {
-          approvalPacketVerified: true as const,
-        }),
-        minutesReference: "Synthetic private minutes",
-        independent: true,
-        assessedCategory: "expedited",
-        confirm: "DECIDE-" + id,
-      } as const;
-    }
-
-    function vote(reviewId: number, decision: "approved" | "rejected") {
-      return {
-        reviewId,
-        decision,
-        comments: "Synthetic independent recommendation.",
-        independent: true,
-      } as const;
+        reason: "Synthetic private rationale for this decision.",
+      };
     }
 
     async function assertUsage(applicant: schema.User, count: number) {
@@ -452,7 +439,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       expect(usage.every(row => row.scope.startsWith("screening:"))).toBe(true);
     }
 
-    it("screens once, requires an independent vote and signer, then replaces public approval on withdrawal", async () => {
+    it("screens once, lets a senior decide in one call, then replaces public approval on withdrawal", async () => {
       const applicant = await account("traditional");
       const id = await submit(applicant, "traditional", true);
       await expect(
@@ -526,9 +513,8 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         ).rejects.toMatchObject(forbidden);
       }
       await assertUsage(applicant, 5);
-      const decide = (user: schema.User) =>
-        caller(user).admin.finalDecision.mutate(proposal(id, "approved"));
-      await expect(decide(signer)).rejects.toMatchObject(precondition);
+      const input = await proposal(signer, id, "approved");
+      const decide = (user: schema.User) => caller(user).decide.act.mutate(input);
       const review = (
         await caller(reviewer).review.myPendingReviews.query()
       ).find(row => row.applicationId === id)!;
@@ -537,15 +523,8 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         committeeMemberId: memberId,
         status: "pending",
       });
-      const approvalVote = vote(review.id, "approved");
-      await expect(
-        caller(applicant).review.submitReview.mutate(approvalVote)
-      ).rejects.toMatchObject(forbidden);
-      expect(
-        await caller(reviewer).review.submitReview.mutate(approvalVote)
-      ).toMatchObject({ success: true, approvals: 1, rejections: 0 });
-      for (const user of [applicant, reviewer, admin])
-        await expect(decide(user)).rejects.toMatchObject(forbidden);
+      expect(await decide(reviewer)).toEqual({ final: false, votes: 1, needed: 2 });
+      await expect(decide(applicant)).rejects.toMatchObject(forbidden);
       vi.stubEnv("IRB_ISSUANCE_ENABLED", "false");
       await expect(decide(signer)).rejects.toMatchObject(precondition);
       expect(await database.getApplicationById(id)).toMatchObject({
@@ -556,45 +535,19 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         certificateUrl: null,
       });
       vi.stubEnv("IRB_ISSUANCE_ENABLED", "true");
-      const proposed = proposal(id, "approved");
-      const api = caller(signer).admin.finalDecision;
-      for (const field of [
-        "issuingInstitution",
-        "ncbeRegistrationReference",
-        "signatoryAuthorizationReference",
-        "minutesReference",
-        "signatoryVerified",
-      ] as const) {
-        const incomplete = { ...proposed };
-        Reflect.deleteProperty(incomplete, field);
-        await expect(api.mutate(incomplete)).rejects.toMatchObject({
-          data: { code: "BAD_REQUEST" },
-        });
-      }
-      for (const invalid of [
-        "    ",
-        "a".repeat(201),
-        "test\nentry",
-        "test\u202Eentry",
-      ]) {
-        await expect(
-          api.mutate({ ...proposed, ncbeRegistrationReference: invalid })
-        ).rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
-      }
       expect(
         (await database.getAuditLogByApplication(id)).some(
           row => row.action === "admin_approved"
         )
       ).toBe(false);
-      await expect(
-        api.mutate({ ...proposed, approvalPacketVerified: undefined })
-      ).rejects.toMatchObject(precondition);
-      expect(await database.availableSignerFor(applicant.id)).toBe(true);
+      expect(await database.availableSignerFor((await database.getApplicationById(id))!)).toBe(true);
       const result = await decide(signer);
       expect(result).toMatchObject({
+        final: true,
         success: true,
         certificatePending: false,
       });
+      if (!result.final) throw new Error("Not final");
       const irbNumber = result.irbNumber!;
       const register = () => caller(owner).certificateRegister.list.query({ number: irbNumber });
       const { copySaved, ...original } = (await register()).entries[0];
@@ -616,7 +569,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         id,
       });
       expect(JSON.stringify([result, applicantView, verification])).not.toMatch(
-        /private minutes|private authority/i
+        /private rationale|private authority/i
       );
       const approval = await publicApi.certificateDownload.mutate({
         irbNumber,
@@ -633,7 +586,6 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         applicationId: id,
         reason: "Synthetic confidential withdrawal",
         minutesReference: "Synthetic private minutes",
-        independent: true,
       } as const;
       await expect(
         caller(reviewer).admin.retractApplication.mutate(withdrawal)
@@ -687,9 +639,9 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       const audit = await database.getAuditLogByApplication(id);
       const record = audit.find(row => row.action === "admin_approved");
       expect(JSON.parse(record!.details!)).toMatchObject({
-        ...authority,
-        minutesReference: proposed.minutesReference,
-        independent: true,
+        decisionBasis: "senior",
+        signer: signer.name,
+        reason: input.reason,
       });
       const signerExport = await database.exportUserData(signer.id);
       expect(
@@ -698,7 +650,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         action: "admin_approved",
         details: null,
       });
-      expect(JSON.stringify(signerExport)).not.toMatch(/private authority/i);
+      expect(JSON.stringify(signerExport)).not.toMatch(/private rationale/i);
       const self = caller(applicant);
       const exportData = await database.exportUserData(applicant.id);
       const detail = await self.application.getById.query({ id });
@@ -712,7 +664,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       });
       for (const view of [detail, list, exportData]) {
         expect(JSON.stringify(view)).not.toMatch(
-          /humanDecisionByUserId|retractedByUserId|adminNotes|private authority|private minutes|\/uploads\/certificates/i
+          /humanDecisionByUserId|retractedByUserId|adminNotes|private rationale|private minutes|\/uploads\/certificates/i
         );
       }
       const withdrawerExport = await database.exportUserData(owner.id);
@@ -745,72 +697,37 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         { timeout: 10_000 }
       );
       expect(await database.getApplicationById(flagged)).toMatchObject({
-        status: "under_review",
+        status: "pending_admin",
         humanDecisionAt: null,
         irbNumber: null,
         certificateUrl: null,
       });
       await assertUsage(applicant, 5);
       // A flag alone cannot issue a decision or a public certificate.
-      const second = (
-        await caller(reviewer).review.myPendingReviews.query()
-      ).find(row => row.applicationId === flagged)!;
-      const reject = {
-        ...proposal(flagged, "rejected"),
-        signatoryAuthorizationReference: "Private authority synthetic updated delegation",
-      };
       const chair = caller(signer);
       await expect(
-        chair.admin.finalDecision.mutate(reject)
+        chair.decide.act.mutate(await proposal(signer, flagged, "approved"))
       ).rejects.toMatchObject(precondition);
-      await caller(reviewer).review.submitReview.mutate(
-        vote(second.id, "rejected")
-      );
+      expect(
+        await caller(reviewer).decide.act.mutate(await proposal(reviewer, flagged, "rejected"))
+      ).toMatchObject({ final: false });
       expect(
         (await caller(owner).aiSwarm.formalQueue.query({})).entries
       ).toContainEqual({ id: flagged, version: 1, route: "attention" });
       expect(
         (await chair.application.getById.query({ id: flagged })).decisionRoute
       ).toEqual("attention");
-      await expect(
-        chair.admin.finalDecision.mutate(reject)
-      ).rejects.toMatchObject(precondition);
-      const escalationResolution =
-        "Private escalation reviewed against the committee record.";
-      await expect(
-        chair.admin.finalDecision.mutate({ ...reject, escalationResolution })
-      ).rejects.toMatchObject(precondition);
-      const committeeVote = {
-        roster: 7,
-        attending: 5,
-        supporting: 4,
-        chairOrDelegatePresent: true,
-        castingVoteForDecision: false,
-      } as const;
-      const negative = await chair.admin.finalDecision.mutate({
-        ...reject,
-        escalationResolution,
-        committeeVote,
-      });
+      const reject = await proposal(signer, flagged, "rejected");
+      const negative = await chair.decide.act.mutate(reject);
+      if (!negative.final) throw new Error("Not final");
       const noticeLog = (await database.getAuditLogByApplication(flagged)).find(
         row => row.action === "admin_rejected"
       );
-      expect(await chair.admin.signingDefaults.query()).toEqual({
-        issuingInstitution: reject.issuingInstitution,
-        ncbeRegistrationReference: reject.ncbeRegistrationReference,
-        signatoryAuthorizationReference: reject.signatoryAuthorizationReference,
-      });
       expect(JSON.parse(noticeLog!.details!)).toMatchObject({
+        decisionBasis: "senior",
         screeningVersion: 1,
         screeningRoute: "attention",
-        escalationResolution,
-        committeeVote,
       });
-      expect(
-        JSON.stringify(
-          await caller(applicant).application.getById.query({ id: flagged })
-        )
-      ).not.toContain(escalationResolution);
       expect(negative).toMatchObject({
         success: true,
         irbNumber: null,
@@ -828,7 +745,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       });
       expect(denialText).toContain("REJECTED");
       expect(denialText).not.toMatch(
-        /private minutes|private authority|@example\.invalid|APPROVED/
+        /private rationale|private authority|@example\.invalid|APPROVED/
       );
       expect(
         await publicApi.verifyIrb.query({ irbNumber: "APPLICATION-" + flagged })
@@ -910,12 +827,12 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         "Revised synthetic privacy controls"
       );
       await expect(
-        chair.admin.finalDecision.mutate(reject)
+        chair.decide.act.mutate(reject)
       ).rejects.toMatchObject({ data: { code: "CONFLICT" } });
       await assertUsage(applicant, 10);
     }, 60_000);
 
-    it("gives one editor the lease, one reviewer the slot, and one signer the delegated decision", async () => {
+    it("gives one editor the lease, pauses held work, and lets the first person decide", async () => {
       const applicant = await account("shared");
       const id = await submit(applicant, "traditional", true, false, "expedited", {
         methodology: "Observational cross-sectional survey of adults in the community.",
@@ -981,11 +898,12 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           api.work.act.mutate({ ...ticket, action: "review" })
         )
       );
-      expect(reviews.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      expect(reviews.filter(r => r.status === "fulfilled")).toHaveLength(2);
       expect(await entries(reviewer)).toEqual([]);
-      const [review] = await database.getReviewsByApplication(id);
-      const assigned =
-        review.committeeMemberId === memberId ? reader : management;
+      const review = (await database.getReviewsByApplication(id)).find(
+        row => row.committeeMemberId === memberId
+      )!;
+      const assigned = reader;
       await vi.waitFor(
         async () =>
           expect(await getSubmissionScreeningStatus(id)).toMatchObject({
@@ -993,19 +911,7 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           }),
         { timeout: 10000 }
       );
-      const direct = {
-        ...proposal(id, "approved"),
-        decisionBasis: "delegated" as const,
-      };
-      await expect(
-        management.admin.finalDecision.mutate(direct)
-      ).rejects.toMatchObject(conflict);
-      await expect(
-        editor.admin.finalDecision.mutate({
-          ...proposal(id, "rejected"),
-          decisionBasis: "delegated",
-        })
-      ).rejects.toMatchObject(precondition);
+      const direct = await proposal(owner, id, "approved");
       const reason = "Waiting for a signed supporting record.";
       for (const [pause, resume] of [
         ["hold", "resume"],
@@ -1025,18 +931,14 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
             x => x.id === review.id
           )
         ).toBe(false);
-        await expect(
-          assigned.review.submitReview.mutate(vote(review.id, "approved"))
-        ).rejects.toMatchObject(conflict);
-        await expect(
-          editor.admin.finalDecision.mutate(direct)
-        ).rejects.toMatchObject(conflict);
+        for (const api of [assigned, editor, management])
+          await expect(api.decide.act.mutate(direct)).rejects.toMatchObject(conflict);
         await editor.work.act.mutate({ ...ticket, action: resume });
         await editor.work.act.mutate(take);
       }
       const decisions = await Promise.allSettled([
-        editor.admin.finalDecision.mutate(direct),
-        editor.admin.finalDecision.mutate(direct),
+        editor.decide.act.mutate(direct),
+        editor.decide.act.mutate(direct),
       ]);
       expect(decisions.filter(r => r.status === "fulfilled")).toHaveLength(1);
       const signed = await database.getApplicationById(id);
@@ -1060,8 +962,6 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       await editor.admin.retractApplication.mutate({
         applicationId: id,
         reason: "Synthetic documented withdrawal",
-        minutesReference: "Synthetic meeting record",
-        independent: true,
       });
       expect(await database.getApplicationById(id)).toMatchObject({
         status: "retracted",
@@ -1080,13 +980,6 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         .select()
         .from(schema.notifications)
         .where(eq(schema.notifications.applicationId, id));
-      const approved = notices.filter(item =>
-        item.title.startsWith("Expedited approval")
-      );
-      expect(approved.map(row => row.userId).sort()).toEqual(
-        [owner.id, reviewer.id, signer.id].sort()
-      );
-      expect(approved.every(row => row.message.includes("#" + id))).toBe(true);
       const notified = notices.filter(item =>
         item.message.includes("admin_approved")
       );
@@ -1157,66 +1050,12 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         certificateUrl: null,
       });
     }, 60_000);
-    it("lets one authorized senior confirm a screened, provisional request without fabricated minutes or votes", async () => {
-      const applicant = await account("provisional");
-      const editor = caller(signer);
-      const id = await submit(applicant, "traditional", true, false, "full_board", {
-        methodology: "Cross-sectional, non-interventional survey of adults in the community.",
-        targetPopulation: "Adult community members",
-        inclusionCriteria: "Residents aged 18 and older.",
-        riskAssessment: "Minimal risk of disclosure.",
-      });
-      await vi.waitFor(async () => expect(await getSubmissionScreeningStatus(id))
-        .toMatchObject({ route: "standard" }), { timeout: 10000 });
-      expect((await editor.application.getById.query({ id })).approvalPlan)
-        .toEqual({ mayExpedite: true });
-      expect((await caller(applicant).application.getById.query({ id })).approvalPlan)
-        .toBeUndefined();
-      for (const user of [reviewer, owner, applicant, admin])
-        await expect(caller(user).admin.signingDefaults.query()).rejects.toMatchObject(forbidden);
-      const direct = {
-        ...proposal(id, "approved"),
-        assessedCategory: "full_board" as const,
-        decisionBasis: "expedited_review" as const,
-        minutesReference: "ED-" + id + "-R1",
-      };
-      const staffSeat = (await database.getCommitteeMemberByUserId(signer.id))!;
-      expect((await editor.governance.profile.query()).appointmentKey)
-        .toBe([signer.id, staffSeat.id, staffSeat.appointedAt!.getTime()].join("-"));
-      expect((await caller(reviewer).governance.profile.query()).appointmentKey).toBeNull();
-      await expect(editor.admin.finalDecision.mutate(direct)).rejects.toMatchObject(precondition);
-      const approved = { ...direct, expeditedEligibilityVerified: true as const };
-      await expect(editor.admin.finalDecision.mutate({ ...approved, decision: "rejected" }))
-        .rejects.toMatchObject(precondition);
-      expect((await database.getApplicationById(id))?.humanDecisionAt).toBeNull();
-      const results = await Promise.allSettled([
-        editor.admin.finalDecision.mutate(approved),
-        editor.admin.finalDecision.mutate(approved),
-      ]);
-      expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
-      const final = await database.getApplicationById(id);
-      expect(final).toMatchObject({ status: "approved", humanDecisionByUserId: signer.id,
-        irbCategory: "expedited", certificateUrl: expect.any(String) });
-      expect(await editor.admin.signingDefaults.query()).toEqual({
-        issuingInstitution: authority.issuingInstitution,
-        signatoryAuthorizationReference: authority.signatoryAuthorizationReference,
-        ncbeRegistrationReference: authority.ncbeRegistrationReference,
-      });
-      const audit = (await database.getAuditLogByApplication(id)).filter(e => e.action === "admin_approved");
-      expect(audit).toHaveLength(1);
-      const details = JSON.parse(audit[0].details!);
-      expect(details).toMatchObject({ requestedCategory: "full_board", finalCategory: "expedited", expeditedEligibilityVerified: true });
-      expect(details.committeeVote).toBeUndefined();
-      expect(JSON.stringify(await caller(applicant).application.getById.query({ id })))
-        .not.toContain(authority.signatoryAuthorizationReference);
-    }, 60_000);
-
-    it("records a chair's direct full-board decision once, against the current private authority and signed minutes", async () => {
+    it("names the chair's committee on a direct decision and keeps the chair's private references out of it", async () => {
       const chair = caller(owner);
       const conflict = { data: { code: "CONFLICT" } };
       const fixture = {
         issuingInstitution: authority.issuingInstitution,
-        committeeName: "Private authority synthetic board",
+        committeeName: "Synthetic board",
         ncbeRegistrationReference: authority.ncbeRegistrationReference,
         signatoryAuthorizationReference:
           authority.signatoryAuthorizationReference,
@@ -1259,9 +1098,6 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           .from(schema.committeeMembers)
           .where(eq(schema.committeeMembers.userId, owner.id))
       ).toHaveLength(1);
-      // Exclude the separate legacy signer. An expired chair must not
-      // appear available even if the committee seat is still active.
-      expect(await database.availableSignerFor(signer.id)).toBe(true);
       const newest = and(
         eq(chairAuthority.userId, owner.id),
         eq(chairAuthority.revision, 2)
@@ -1270,7 +1106,6 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         .update(chairAuthority)
         .set({ validUntil: "2022-12-31" })
         .where(newest);
-      expect(await database.availableSignerFor(signer.id)).toBe(false);
       expect(await chair.chair.profile.query()).toMatchObject({
         active: false,
         revision: 2,
@@ -1300,73 +1135,37 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
           }),
         { timeout: 10000 }
       );
-      const sign = {
-        ...proposal(id, "approved"),
-        assessedCategory: "full_board" as const,
-        decisionBasis: "minutes" as const,
-        authorityRevision: 2,
-        escalationResolution:
-          "The committee addressed the concerns in signed minutes.",
-        committeeVote: {
-          roster: 7,
-          attending: 5,
-          supporting: 4,
-          chairOrDelegatePresent: true as const,
-          castingVoteForDecision: false,
-        },
-      };
-      const act = chair.admin.finalDecision;
-      for (const partial of [
-        { authorityRevision: 1 },
-        { authorityRevision: undefined },
-        { ncbeRegistrationReference: "other" },
-      ])
-        await expect(act.mutate({ ...sign, ...partial })).rejects.toMatchObject(
-          conflict
-        );
-      await expect(
-        act.mutate({ ...sign, committeeVote: undefined })
-      ).rejects.toMatchObject(precondition);
-      await expect(
-        act.mutate({ ...sign, escalationResolution: undefined })
-      ).rejects.toMatchObject(precondition);
-      await expect(
-        act.mutate({ ...sign, decisionBasis: "delegated" })
-      ).rejects.toMatchObject(precondition);
-      expect((await chair.application.getById.query({ id })).approvalPlan).toEqual({mayExpedite: false});
-      const signed = { ...sign, decisionBasis: "signed_minutes" as const,
-        signedMinutesVerified: true as const, committeeVote: undefined };
-      for (const partial of [
-        { signedMinutesVerified: undefined },
-        { escalationResolution: undefined },
-        { committeeVote: sign.committeeVote },
-        { decision: "rejected" as const },
-        { decisionBasis: "expedited_review" as const, expeditedEligibilityVerified: true as const, signedMinutesVerified: undefined },
-      ]) await expect(act.mutate({ ...signed, ...partial })).rejects.toMatchObject(precondition);
-      const decision = await act.mutate(signed);
+      const sign = await proposal(owner, id, "approved");
+      const act = chair.decide.act;
+      await expect(act.mutate(sign)).rejects.toMatchObject(precondition);
+      const decision = await act.mutate({ ...sign, acknowledged: true });
       expect(decision).toMatchObject({
+        final: true,
         success: true,
         certificatePending: false,
       });
-      await expect(act.mutate(sign)).rejects.toMatchObject(conflict);
+      if (!decision.final) throw new Error("Not final");
+      await expect(act.mutate({ ...sign, acknowledged: true })).rejects.toMatchObject(conflict);
       expect(await database.getApplicationById(id)).toMatchObject({
         status: "approved",
         humanDecisionByUserId: owner.id,
+        decisionMethod: "administrator",
+        decisionCommittee: fixture.committeeName,
       });
       const entries = (await database.getAuditLogByApplication(id)).filter(
         x => x.action === "admin_approved"
       );
       expect(entries).toHaveLength(1);
       expect(JSON.parse(entries[0].details!)).toMatchObject({
-        authorityRevision: 2,
-        decisionBasis: "signed_minutes",
-        signedMinutesVerified: true,
+        decisionBasis: "administrator",
+        acknowledged: true,
       });
+      expect(entries[0].details).not.toMatch(/synthetic registration|synthetic delegation/i);
       expect(
         JSON.stringify(
           await caller(applicant).application.getById.query({ id })
         )
-      ).not.toMatch(/private authority|private minutes/i);
+      ).not.toMatch(/synthetic registration|synthetic delegation|private rationale/i);
 
       const number = decision.irbNumber!;
       const lookup = () =>
@@ -1448,13 +1247,11 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         profileId: null,
         profiles: [{ id: 1, revision: 2 }],
       });
-      expect(await database.availableSignerFor(signer.id)).toBe(false);
       await chair.chair.record.mutate({
         ...fixture,
         revision: 3,
         profileId: 1,
       });
-      expect(await database.availableSignerFor(signer.id)).toBe(true);
       await chair.chair.record.mutate({
         ...fixture,
         revision: 4,
@@ -1494,136 +1291,5 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
         1
       );
     }, 60000);
-
-    it("keeps escalated records on the board route until a chair verifies the source and resolves the clarification", async () => {
-      const chair = caller(owner);
-      const { revision } = await chair.chair.profile.query();
-      const { revision: authorityRevision } = await chair.chair.record.mutate({
-        revision, newProfile: true, confirmed: true,
-        issuingInstitution: authority.issuingInstitution,
-        committeeName: "Private authority synthetic records committee",
-        ncbeRegistrationReference: authority.ncbeRegistrationReference,
-        signatoryAuthorizationReference: authority.signatoryAuthorizationReference,
-        qualificationReference: "Private authority synthetic appointment",
-        validFrom: "2023-01-01", validUntil: null,
-      });
-      expect(await chair.chair.profile.query()).toMatchObject({ active: true, revision: authorityRevision });
-      const applicant = await account("records");
-      flagPrivacy = "clarify";
-      const id = await submit(applicant, "traditional", true, false, "full_board", {
-        retrospectiveDataSource: "Pre-existing anonymous routine safety reports from a synthetic hospital archive.",
-        researchObjectives: "The primary objective is to compare annual reporting rates across two historical periods.",
-        methodology: "Retrospective review of existing routine monitoring reports from 2021 (pre-intervention) and 2022 (post-intervention). The planned analysis compares aggregate counts.",
-        sampleSize: "Census of all 120 eligible reports.",
-        targetPopulation: "Anonymous safety reports.",
-        inclusionCriteria: "All routine reports filed in the two calendar years.",
-        exclusionCriteria: "Exclude duplicates and incomplete reports.",
-        dataCollectionMethods: "The custodian will release anonymous records from the archive. No patient contact.",
-        informedConsentProcess: "No patient contact. A waiver is requested because consent is impracticable for anonymous reports with minimal risk.",
-        riskAssessment: "Minimal risk of disclosure, reduced by suppressing small cells.",
-        confidentialityMeasures: "Anonymized at source, no linking key. Encrypted access is restricted. Delete after one year.",
-      });
-      await vi.waitFor(async () => expect(await getSubmissionScreeningStatus(id)).toMatchObject({
-        status: "escalated", route: "attention",
-        stage1: { status: "completed" }, stage2: { status: "completed", hasRedFlags: true, passed: false },
-        swarm: { standards: { privacy: { signal: "clarify" } } },
-      }), { timeout: 10_000 });
-      const read = () => chair.application.getById.query({ id });
-      const plan = { mayExpedite: false, recordsReview: true };
-      expect(await read()).toMatchObject({ irbCategory: "full_board", approvalPlan: plan });
-      expect((await caller(applicant).application.getById.query({ id })).approvalPlan).toBeUndefined();
-      const recordsReview = {
-        sourceReference: "PRIVATE-SITE-17", scopeVerified: true,
-        privacyVerified: true, consentWaiverGranted: true,
-      } as const;
-      const sign = {
-        ...proposal(id, "approved"),
-        assessedCategory: "full_board", decisionBasis: "expedited_review",
-        expeditedEligibilityVerified: true, authorityRevision, recordsReview,
-        minutesReference: `ED-${id}-R1`,
-        escalationResolution: "The custodian confirmed anonymous historical reports only, with no linkage. Contact is impossible. A waiver is granted for future aggregate analysis only.",
-      } as const;
-      const act = chair.admin.finalDecision;
-      for (const omitted of ["scopeVerified", "privacyVerified", "consentWaiverGranted", "sourceReference"]) {
-        await expect(act.mutate({ ...sign, recordsReview: { ...recordsReview, [omitted]: undefined } }))
-          .rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
-      }
-      await expect(act.mutate({ ...sign, recordsReview: { ...recordsReview, sourceReference: "PRIVATE\nSITE" } }))
-        .rejects.toMatchObject({ data: { code: "BAD_REQUEST" } });
-      for (const change of [
-        { recordsReview: undefined }, { expeditedEligibilityVerified: undefined },
-        { escalationResolution: undefined }, { signedMinutesVerified: true as const },
-      ]) await expect(act.mutate({ ...sign, ...change })).rejects.toMatchObject(precondition);
-
-      // A stale job must lose eligibility even if the chair already opened the form.
-      const [job] = await db.select().from(applicationScreeningJobs).where(eq(applicationScreeningJobs.applicationId, id));
-      const receipt = JSON.parse(job.resultJson!);
-      expect(receipt).toMatchObject({ attention: [], screeningReason: "completed" });
-      const { hasRecordsEvidence } = await import("./services/submissionScreening");
-      const record = (await database.getApplicationById(id))!;
-      const frozen = (await database.getApplicationVersions(id))[0].snapshot;
-      const revisionHash = JSON.parse(job.snapshotJson).submittedContent;
-      const evidence = (changes: object, version = frozen) =>
-        hasRecordsEvidence({ ...job, ...changes }, record, version, revisionHash);
-      const updated = (changes: object) => JSON.stringify({ ...receipt, ...changes });
-      expect(evidence({})).toBe(true);
-      expect(evidence({}, "{}")).toBe(false);
-      expect(evidence({ status: "pending" })).toBe(false);
-      expect(evidence({ resultJson: updated({ swarm: {} }) })).toBe(false);
-      const red = structuredClone(receipt.swarm);
-      red.standards.privacy.signal = "red_flag";
-      expect(evidence({ resultJson: updated({ swarm: red }) })).toBe(false);
-      expect(evidence({ resultJson: updated({ screeningFingerprint: undefined }),
-        createdAt: new Date("2027-01-02") })).toBe(false);
-      // Legacy records require the original inputs of both stages, the same
-      // frozen protocol and a completion date before whole-job receipts.
-      const legacy = {
-        screeningFingerprint: undefined,
-        completedAt: "2025-12-18T12:00:00Z",
-        stage1: { ...receipt.stage1, reviewedAt: "2025-12-18T11:55:00Z" },
-        stage2: { ...receipt.stage2, reviewedAt: "2025-12-18T11:58:00Z" },
-      };
-      const legacyJob = { createdAt: new Date("2025-12-18T11:54:00Z"), resultJson: updated(legacy) };
-      expect(evidence(legacyJob)).toBe(true);
-      expect(evidence({ ...legacyJob, resultJson: updated({ ...legacy,
-        stage1: { ...legacy.stage1, inputFingerprint: "" } }) })).toBe(false);
-      const replace = (resultJson: string) => db.update(applicationScreeningJobs)
-        .set({ resultJson }).where(eq(applicationScreeningJobs.id, job.id));
-      await replace(JSON.stringify({ ...receipt, screeningFingerprint: "0".repeat(64) }));
-      try {
-        expect((await read()).approvalPlan).not.toMatchObject({ recordsReview: true });
-        await expect(act.mutate(sign)).rejects.toMatchObject(precondition);
-      } finally {
-        await replace(job.resultJson!);
-      }
-      expect(await database.getApplicationById(id)).toMatchObject({
-        irbCategory: "full_board", humanDecisionAt: null, certificateUrl: null, irbNumber: null,
-      });
-      expect((await read()).approvalPlan).toEqual(plan);
-      const decision = await act.mutate(sign);
-      expect(decision).toMatchObject({ success: true, certificatePending: false });
-      const irbNumber = decision.irbNumber!;
-      expect(await database.getApplicationById(id)).toMatchObject({
-        status: "approved", irbCategory: "expedited", humanDecisionByUserId: owner.id,
-        irbNumber, certificateUrl: decision.certificateUrl,
-      });
-      const audit = (await database.getAuditLogByApplication(id)).filter(e => e.action === "admin_approved");
-      expect(audit).toHaveLength(1);
-      const details = JSON.parse(audit[0].details!);
-      expect(details).toMatchObject({
-        requestedCategory: "full_board", finalCategory: "expedited", authorityRevision,
-        screeningRoute: "attention", expeditedEligibilityVerified: true, recordsReview,
-        decisionBasis: "expedited_review", minutesReference: sign.minutesReference,
-        escalationResolution: sign.escalationResolution,
-      });
-      expect(details.committeeVote).toBeUndefined();
-      expect(details.signedMinutesVerified).toBeUndefined();
-      const verification = await publicApi.verifyIrb.query({ irbNumber });
-      expect(verification).toMatchObject({ found: true, retracted: false, hasCertificate: true });
-      const view = await caller(applicant).application.getById.query({ id });
-      expect(JSON.stringify([verification, view])).not.toMatch(/private authority|PRIVATE-SITE-17|custodian confirmed/i);
-      const approval = await publicApi.certificateDownload.mutate({ irbNumber, kind: "certificate" });
-      await checkPdf(approval.url, decision.certificateUrl!, irbNumber, "APPROVED");
-    }, 60_000);
   }
 );

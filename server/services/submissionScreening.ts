@@ -438,45 +438,6 @@ function validatedReceipt(saved: Record<string, unknown>, snapshot: ScreeningSna
     saved.outcome === screeningOutcome(stage1, stage2, swarm, flags);
 }
 
-// Early receipts bound both stages but did not yet bind the entire swarm.
-// They can inform a manual assessment only, never a standard screening pass.
-// Limit that compatibility path to submissions and results predating the change.
-const wholeReceiptIntroduced = Date.parse("2026-12-24T02:31:48Z");
-
-export function hasRecordsEvidence(job: ApplicationScreeningJob, app: Application,
-  frozenVersion: string, revision: string) {
-  if (job.applicationId !== app.id || job.applicantId !== app.applicantId ||
-      !["escalated", "completed"].includes(job.status) || job.lastErrorCode) return false;
-  try {
-    const raw = JSON.parse(job.snapshotJson);
-    const frozen = JSON.parse(frozenVersion);
-    const saved = JSON.parse(job.resultJson ?? "null");
-    const snapshot = parseScreeningSnapshot(job);
-    const keys = [...STAGE1_FIELDS, ...STAGE2_FIELDS, "fundingSource", "estimatedDuration",
-      "retrospectiveDataSource", "clinicalTrialDetails", "studyProfileJson"] as const;
-    if (!snapshot.allowAiScreening || raw.id !== app.id || raw.applicantId !== app.applicantId ||
-        raw.submittedContent !== revision || raw.submissionCount !== app.submissionCount ||
-        keys.some(key => (raw[key] ?? null) !== (app[key] ?? null) ||
-          (frozen[key] ?? null) !== (app[key] ?? null))) return false;
-    const legacy = !Object.hasOwn(saved, "screeningFingerprint") &&
-      job.createdAt.getTime() < wholeReceiptIntroduced && Date.parse(saved.completedAt) < wholeReceiptIntroduced;
-    if (!legacy && saved.screeningFingerprint !== screeningFingerprint(job)) return false;
-    const stage1 = sanitizeScreeningStageResult(1, saved.stage1);
-    const stage2 = sanitizeScreeningStageResult(2, saved.stage2);
-    const swarm = readSubmissionSwarm(saved.swarm);
-    if (stage1?.status !== "completed" || stage2?.status !== "completed" ||
-        !Array.isArray(saved.attention) || saved.attention.length ||
-        !validatedReceipt(saved, snapshot, stage1, stage2, swarm, false)) return false;
-    if (job.status === "escalated" && saved.outcome !== "human_review_required") return false;
-    return swarmPasses.every(pass => {
-      const panel = swarm[pass];
-      return panel !== "unavailable" && swarmDomains.every(domain => panel[domain].signal !== "red_flag");
-    });
-  } catch {
-    return false;
-  }
-}
-
 function completedMailRetry(job: ApplicationScreeningJob) {
   if (job.lastErrorCode !== "notification_enqueue_unavailable" || (job.status !== "running" && job.status !== "pending")) return;
   const { route, status, outcome } = decodeSubmissionScreening(job);

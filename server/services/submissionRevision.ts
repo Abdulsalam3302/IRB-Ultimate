@@ -49,14 +49,22 @@ export async function draftRevision(reader: Reader, app: Application) {
       )
     )
     .orderBy(fileUploads.id);
-  const revision = createHash("sha256")
+  return contentRevision(app, authorIds, files);
+}
+
+/** The same hash from rows already in memory, so a queue page needs no query per row. */
+export function contentRevision(
+  app: Application,
+  authorIds: { id: number }[],
+  files: { id: number }[]
+) {
+  return createHash("sha256")
     .update(
       // Preserve the exact prior hash for submissions created before site capture.
       JSON.stringify(["draft-v1", FIELDS.map(k => app[k]), authorIds, files,
         ...(app.studyProfileJson != null ? [app.studyProfileJson] : [])])
     )
     .digest("hex");
-  return revision;
 }
 
 // Include the round and declarations so an earlier consent cannot be

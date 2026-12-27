@@ -27,5 +27,11 @@ Fast human decisions, institutions with their own committee, and stricter submis
 - Several named authenticators per account. Administrators can reset a member's authenticator.
 - Separate request limits for anonymous visitors, applicants and staff.
 
-## Database
-Migrations 0034 to 0036 only add tables, columns and indexes. Version 2.8 runs on the same schema, so a rollback needs the previous image only. Authenticators added after the upgrade are unknown to 2.8.
+## Database and rollback
+Migrations 0034 to 0036 only add tables, columns and indexes. Version 2.8 runs on the same schema, but it knows nothing about institutions. Before rolling back to 2.8:
+
+1. Set `isActive` to 0 on every `committee_members` row with an `institutionId`.
+2. Hold open applications with an `institutionId`.
+3. Tell staff who enrolled an authenticator after the upgrade to enrol again.
+
+Otherwise institution members would see the main committee's list. A rollback before the first institution is activated needs only the previous image.

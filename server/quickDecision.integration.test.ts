@@ -62,6 +62,21 @@ describe.skipIf(!isolated)("fast decisions on real submissions", () => {
     await (await import("./db")).closeDatabase();
   });
 
+  it("counts a vote that was committed after this transaction took its snapshot", async () => {
+    // TiDB takes the snapshot at BEGIN, before the wait for the application lock.
+    const { liveVotes } = await import("./services/quickDecision");
+    const { retryWriteConflict } = await import("./services/retryWriteConflict");
+    const id = await f.submitted(applicant);
+    let voted = false;
+    const seen = await retryWriteConflict(async () => (await f.db()).transaction(async tx => {
+      await liveVotes(tx, [id]);
+      if (!voted) expect(await act(first, id)).toMatchObject({ final: false, votes: 1 });
+      voted = true;
+      return liveVotes(tx, [id], true);
+    }));
+    expect(seen.map(vote => vote.userId)).toEqual([first.id]);
+  });
+
   it("lets an administrator without a committee seat approve in one call", async () => {
     const id = await f.submitted(applicant);
     expect(await inQueue(admin, id)).toMatchObject({ oneTap: true, route: "standard", category: "exempt", classified: true });

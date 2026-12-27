@@ -18,11 +18,11 @@ function PrivateRegister() {
   const { lang } = useT();
   const ar = lang === "ar";
   const label = (en: string, arabic: string) => (ar ? arabic : en);
-  // Match the Gregorian UTC dates printed on the certificate.
+  // Match the Riyadh dates printed on the certificate.
   const dates = new Intl.DateTimeFormat(ar ? "ar-SA" : "en-GB", {
     dateStyle: "medium",
     calendar: "gregory",
-    timeZone: "UTC",
+    timeZone: "Asia/Riyadh",
   });
   const [draft, setDraft] = useState("");
   const [number, setNumber] = useState<string>();

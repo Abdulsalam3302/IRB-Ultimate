@@ -16,13 +16,32 @@ import {
 import { checkedCertificatePath, verificationNumber } from "@shared/verification";
 import { SiteFooter } from "@/components/design/SiteFooter";
 
+/** Who issued the decision and how. Older records have neither, so nothing is shown. */
+export function IssuedBy({ record, ar }: { record: { committee: string | null; methodLabel: string | null; methodLabelAr: string | null }; ar: boolean }) {
+  const rows = [
+    [ar ? "اللجنة المصدرة" : "Issuing committee", record.committee],
+    [ar ? "طريقة اتخاذ القرار" : "How it was decided", ar ? record.methodLabelAr : record.methodLabel],
+  ].filter(([, value]) => value);
+  if (!rows.length) return null;
+  return (
+    <dl className="grid gap-4 text-center sm:grid-cols-2">
+      {rows.map(([label, value]) => (
+        <div key={label}>
+          <dt className="text-sm text-muted-foreground">{label}</dt>
+          <dd className="font-medium [overflow-wrap:anywhere]"><bdi>{value}</bdi></dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export default function VerifyIRB() {
   const { t, lang } = useT();
   const [location] = useLocation();
   const isAr = lang === "ar";
-  // Printed extracts use UTC. Show the same Gregorian dates in both languages.
+  // Certificates print Riyadh time. Show the same Gregorian day here.
   const formatDate = (date: Date) => new Date(date).toLocaleDateString(isAr ? "ar-SA" : "en-US", {
-    calendar: "gregory", timeZone: "UTC", year: "numeric", month: "long", day: "numeric",
+    calendar: "gregory", timeZone: "Asia/Riyadh", year: "numeric", month: "long", day: "numeric",
   });
   const [searchValue, setSearchValue] = useState("");
   const [submittedValue, setSubmittedValue] = useState<string | null>(null);
@@ -155,6 +174,7 @@ export default function VerifyIRB() {
                       <dd className="font-medium text-red-700">{formatDate(result.retractedAt)}</dd>
                     </div>
                   </dl>
+                  <IssuedBy record={result} ar={isAr} />
 
                   {result.hasRetractionCertificate && (
                     <>
@@ -210,6 +230,7 @@ export default function VerifyIRB() {
                     </dt>
                     <dd className="font-medium">{formatDate(result.approvedAt)}</dd>
                   </dl>
+                  <IssuedBy record={result} ar={isAr} />
 
                   {result.hasCertificate && (
                     <>

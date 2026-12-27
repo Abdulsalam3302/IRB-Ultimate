@@ -277,7 +277,8 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
         level: "user",
         appointed: false,
       });
-      expect(await staff.review.myPendingReviews.query()).toEqual([]);
+      // Losing the seat ends staff access on this device at once.
+      await expect(staff.review.myPendingReviews.query()).rejects.toMatchObject(forbidden);
       await expect(
         staff.decide.act.mutate(next)
       ).rejects.toMatchObject(forbidden);

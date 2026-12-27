@@ -15,6 +15,7 @@ import { workClaims } from "../drizzle/workSchema";
 import { institutionMessages } from "../shared/institutions";
 import type { TrpcContext } from "./_core/context";
 import { STAGE2_KEYS } from "../shared/stage2Keys";
+import { testProtocol } from "../shared/testProtocol";
 
 vi.mock("./_core/notification", () => ({ notifyOwner: vi.fn(async () => false) }));
 // Quotas have their own test. Shared counters would make these tests depend on the hour.
@@ -82,7 +83,7 @@ describe.skipIf(!isolated)("institutions, their members and the applicant's choi
     await api.saveStage1({ id, researchType: "observational", irbCategory: "expedited", researchTitle: `Synthetic study ${tag}`,
       principalInvestigator: "Synthetic Investigator", piEmail: applicant.email!, piInstitution: "Synthetic institution", piDepartment: "Research",
       fundingSource: "No external funding", estimatedDuration: "Six months" });
-    await api.saveStage2({ id, ...Object.fromEntries(STAGE2_KEYS.map(key => [key, `Verified synthetic protocol evidence for ${key}.`])) } as never);
+    await api.saveStage2({ id, ...Object.fromEntries(STAGE2_KEYS.map(key => [key, testProtocol[key]])) } as never);
     return id;
   }
   async function submit(applicant: User, id: number) {

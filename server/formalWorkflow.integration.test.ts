@@ -850,9 +850,8 @@ describe.skipIf(!isolated || process.env.IRB_VERIFY_FORMAL_WORKFLOW !== "1")(
       await expect(caller(applicant).work.list.query({})).rejects.toMatchObject(
         forbidden
       );
-      await expect(
-        reader.application.getById.query({ id })
-      ).rejects.toMatchObject(forbidden);
+      // Any member of the committee can read a study that is open to them.
+      expect(await reader.application.getById.query({ id })).toMatchObject({ id, status: "pending_admin" });
       expect(await entries(reviewer)).toMatchObject([
         { title: null, claim: "open", canReview: true },
       ]);

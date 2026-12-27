@@ -133,7 +133,7 @@ describe("privileged member statistics", () => {
           const conflicts = results
             .filter(r => r.status === "rejected")
             .map(r => r.reason.code);
-          expect(conflicts).toEqual(Array(204).fill("CONFLICT"));
+          expect(conflicts).toEqual(Array(207).fill("CONFLICT"));
           const events = await db
             .select({ action: auditLog.action })
             .from(auditLog)
@@ -143,7 +143,7 @@ describe("privileged member statistics", () => {
           );
           expect(
             events.filter(e => e.action === "reviewer_claimed")
-          ).toHaveLength(5);
+          ).toHaveLength(2);
         } finally {
           await db
             .delete(auditLog)

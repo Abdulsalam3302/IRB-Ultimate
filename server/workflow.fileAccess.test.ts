@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const mocks = vi.hoisted(() => ({
   privateRead: vi.fn(),
-  binding: vi.fn(), createContext: vi.fn(), file: vi.fn(), application: vi.fn(), committee: vi.fn(), reviews: vi.fn(), storageGet: vi.fn(),
+  binding: vi.fn(), createContext: vi.fn(), file: vi.fn(), application: vi.fn(), committee: vi.fn(), independent: vi.fn(async () => true), reviews: vi.fn(), storageGet: vi.fn(),
 }));
 vi.mock("./_core/env", async importOriginal => {
   const original = await importOriginal<typeof import("./_core/env")>();
@@ -14,7 +14,7 @@ vi.mock("./_core/context", () => ({ createContext: mocks.createContext }));
 vi.mock("./storage", () => ({ assertDownloadBinding: mocks.binding, readPrivateVpsUpload: mocks.privateRead, storageGet: mocks.storageGet, storagePut: vi.fn() }));
 vi.mock("./db", () => ({
   getFileUploadById: mocks.file, getApplicationById: mocks.application,
-  getCommitteeMemberByUserId: mocks.committee, getReviewsByApplication: mocks.reviews,
+  seatForApplication: mocks.committee, isIndependent: mocks.independent, getReviewsByApplication: mocks.reviews,
   getUserById: vi.fn(async () => ({ name: "Synthetic researcher" })), getAuthorsByApplication: vi.fn(async () => []),
   getDb: vi.fn(async () => null),
 }));
@@ -116,6 +116,14 @@ describe("private downloads follow application ownership and staff authority", (
     login(10, "reviewer", "aal2");
     mocks.committee.mockResolvedValue({ id: 50, isActive: true, appointedAt: new Date(), qualificationReference: "Synthetic appointment evidence" });
     mocks.reviews.mockResolvedValue(condition === "unassigned" ? [] : [{ committeeMemberId: 50, status: "expired", expiresAt: new Date(Date.now() - 60_000) }]);
+    expect((await download()).status).toBe(403);
+    expect(mocks.storageGet).not.toHaveBeenCalled();
+  });
+  it("denies an assigned aal2 reviewer who is listed on the study", async () => {
+    login(10, "reviewer", "aal2");
+    mocks.committee.mockResolvedValue({ id: 50, isActive: true, appointedAt: new Date(), qualificationReference: "Synthetic appointment evidence" });
+    mocks.reviews.mockResolvedValue([{ committeeMemberId: 50, status: "pending", expiresAt: new Date(Date.now() + 60_000) }]);
+    mocks.independent.mockResolvedValueOnce(false);
     expect((await download()).status).toBe(403);
     expect(mocks.storageGet).not.toHaveBeenCalled();
   });

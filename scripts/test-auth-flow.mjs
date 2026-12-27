@@ -125,7 +125,7 @@ async function fixture(lang, options = {}) {
             : { visits: 0, views: 0, starts: 0, submitted: 0, conversion: null, channels: [] };
           return { result: { data: { json: intake } } };
         }
-        const data = name === "auth.me" ? state.currentUser : name === "aiSwarm.amOwner" ? { isOwner: state.currentUser?.isOwner === true } : name === "admin.stats" ? { total: 0, approved: 0, pending: 0, rejected: 0 } : [];
+        const data = name === "auth.me" ? state.currentUser : name === "aiSwarm.amOwner" ? { isOwner: state.currentUser?.isOwner === true } : name === "admin.stats" ? { total: 0, approved: 0, pending: 0, rejected: 0 } : name === "decide.queue" ? { level: "admin", entries: [] } : [];
         return { result: { data: { json: data } } };
       });
       return json(url.searchParams.get("batch") === "1" ? responses : responses[0]);
@@ -134,14 +134,19 @@ async function fixture(lang, options = {}) {
     return route.continue();
   });
   const page = await context.newPage(); page.on("pageerror", error => state.errors.push(error.message));
+  // A crashed screen also shows no private data, so it must not pass as an absent panel.
+  page.on("console", message => { if (message.text().startsWith("[ErrorBoundary]")) state.errors.push(message.text()); });
   page.setDefaultTimeout(15_000);
   const navigate = async pathname => { await page.goto(base + pathname, { waitUntil: "networkidle" }); };
+  // Everyday admin sections are tabs; the rest open from the "More" menu.
+  const openMore = async () => { await page.locator("[data-admin-more]").click(); await page.getByRole("menu").waitFor(); };
+  const section = async name => { await openMore(); await page.locator(`[data-section="${name}"]`).click(); await page.locator(`[role=tab][id$="-trigger-${name}"][aria-selected=true]`).waitFor(); };
   const finish = async name => {
     check(`${lang} ${name}: no uncaught browser exception`, state.errors.length === 0);
     check(`${lang} ${name}: no unexpected external/API request`, state.unexpected.length === 0);
     await context.close();
   };
-  return { state, context, page, navigate, finish };
+  return { state, context, page, navigate, openMore, section, finish };
 }
 
 try {
@@ -228,7 +233,8 @@ try {
       check(`${lang} owner bypass follows authoritative server requirement flag`, f.state.procedures.includes("admin.operations") && await f.page.locator("#account-security").count() === 0);
       check(`${lang} overview skips full record lists`, !f.state.procedures.some(name => ["admin.allApplications", "admin.auditPage", "reports.intake"].includes(name)));
       const tab = name => f.page.getByRole("tab", { name, exact: true });
-      await tab(lang === "ar" ? "التدقيق والسلامة" : "Audit & safety").click();
+      check(`${lang} rarely used sections stay out of the main tabs`, await f.page.locator('[id$="-trigger-oversight"], [id$="-trigger-aiswarm"], [id$="-trigger-statistics"]').count() === 0);
+      await f.section("oversight");
       await f.page.getByText("fixture all").waitFor();
       const conversion = f.page.getByText(lang === "ar" ? "نسبة التحويل إلى تقديم" : "Submission conversion", { exact: true }).locator("..").locator("dd");
       await conversion.waitFor();
@@ -250,10 +256,13 @@ try {
       await tab(lang === "ar" ? "التقارير" : "Reports").click();
       await f.page.getByRole("button", { name: /CSV/ }).first().waitFor();
       check(`${lang} reports defer data exports`, !f.state.procedures.includes("reports.download"));
-      const stats = tab(lang === "ar" ? "إحصائيات" : "Statistics");
       check(`${lang} statistics are loaded only on request`, !f.state.procedures.includes("reports.statistics"));
-      check(`${lang} statistics are adjacent to AI Swarm`, await stats.evaluate(node=>node.previousElementSibling?.id.endsWith("-trigger-aiswarm")));
-      await stats.click();
+      await f.openMore();
+      check(`${lang} statistics are adjacent to AI Swarm`, await f.page.locator('[data-section="statistics"]').evaluate(node=>node.previousElementSibling?.dataset.section==="aiswarm"));
+      check(`${lang} the open section menu fits a mobile viewport`, await f.page.getByRole("menu").evaluate(node=>{const box=node.getBoundingClientRect();return box.left>=0&&box.right<=innerWidth;}));
+      await f.page.keyboard.press("Escape");
+      await f.page.getByRole("menu").waitFor({ state: "detached" });
+      await f.section("statistics");
       await f.page.locator("#owner-statistics").waitFor();
       const ratio=new Intl.NumberFormat(lang==="ar"?"ar-SA":"en",{style:"percent"}).format(.75);
       check(`${lang} only decided cases count in approval rate`, await f.page.locator("#owner-statistics").getByText(ratio,{exact:true}).count()===1);
@@ -305,8 +314,13 @@ try {
       await f.page.locator("#mfa-code").fill("123456"); await f.page.locator('#account-security form button[type="submit"]').click();
       await f.page.locator("#account-security").waitFor({ state: "detached" });
       check(`${lang} verified challenge bridges once and unlocks staff view`, f.state.challenge === 1 && f.state.verify === 1 && f.state.bridges === 1 && f.state.currentUser.authLevel === "aal2");
-      check(`${lang} nonowner has no statistics panel or query`, !f.state.procedures.includes("reports.statistics") && await f.page.locator('[id$="-trigger-statistics"]').count()===0);
-      check(`${lang} verified nonowner has no oversight tab`, await f.page.getByRole("tab", { name: lang === "ar" ? "التدقيق والسلامة" : "Audit & safety", exact: true }).count() === 0);
+      await f.openMore();
+      const sections = await f.page.locator("[data-section]").evaluateAll(items => items.map(item => item.dataset.section));
+      const reachable = name => sections.includes(name) || f.page.locator(`[id$="-trigger-${name}"]`).count();
+      check(`${lang} nonowner has no statistics panel or query`, sections.includes("users") && !f.state.procedures.includes("reports.statistics") && !await reachable("statistics"));
+      check(`${lang} verified nonowner has no oversight or AI console`, !await reachable("oversight") && !await reachable("aiswarm") && !f.state.procedures.includes("admin.auditPage"));
+      await f.page.keyboard.press("Escape");
+      await f.page.getByRole("menu").waitFor({ state: "detached" });
       await f.page.locator('[id$="-trigger-committee"]').click();
       const directory = f.page.locator("#privileged-members");
       await directory.getByRole("button", { name: /Synthetic Editor/ }).click();

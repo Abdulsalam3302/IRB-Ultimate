@@ -119,7 +119,6 @@ const appealNumber = 41;
 const round = 2;
 const grounds =
   "The revised consent procedure was attached in this submission.";
-const reference = "Synthetic appointment record 123";
 const title = "Synthetic protocol";
 const clearPanel = Object.fromEntries(
   ["methodology", "ethics", "regulatory", "advocacy", "privacy", "scientific"]
@@ -336,6 +335,12 @@ async function fixture(lang, level, scenario, options = {}) {
         };
       case "governance.profile":
         return profile;
+      case "account.verifyEmailStatus":
+        return { email: user.email, verified: true };
+      case "institution.mine":
+        return { requests: [], seat: null, email: user.email, emailVerified: true };
+      case "institution.options":
+        return [];
       case "governance.setPhone":
         profile.phone = input.phone || null;
         break;
@@ -974,68 +979,36 @@ async function delegatedDecision(f) {
 
 async function appointment(f) {
   const { page, expect, inputs, snapshot, admin } = f;
-  const search = page.locator('form:has(input[type="search"][required])');
-  const field = search.locator("input");
+  const form = page.locator("form:has(input[autocomplete=off][maxlength='320'])");
+  const field = form.locator("input").first();
+  const send = form.locator("button");
   await field.fill("Sy");
-  expect(
-    "short directory query blocked",
-    await search.locator("button").isDisabled()
-  );
-  const candidateRow = page
-    .locator("button[aria-pressed]")
-    .filter({ hasText: candidate.email });
-  const queries = [candidate.name, candidate.email, contact];
-  for (const query of queries) {
-    await field.fill(query);
-    expect("no stale directory result on edit", !(await candidateRow.count()));
-    await search.locator("button").click();
-    await candidateRow.waitFor();
-  }
-  assert.deepEqual(
-    inputs("governance.search"),
-    queries.map(query => ({ query }))
-  );
-  await candidateRow.click();
-  const form = page.locator('form:has(input[name="specialization"])');
-  const level = form.locator('select[name="level"]');
+  expect("short entry blocked", await send.isDisabled());
   if (admin) {
-    assert.deepEqual(
-      await level
-        .locator("option")
-        .evaluateAll(items => items.map(i => i.value)),
-      ["", "committee", "senior"]
-    );
-    await level.selectOption("senior");
-  } else expect("senior cannot grant senior or admin", !(await level.count()));
-  await form.locator("button").click();
-  expect(
-    "appointment reference required",
-    !inputs("admin.addCommitteeMember").length &&
-      !!(await form.locator("input:invalid").count())
-  );
-  await form.locator('input[name="reference"]').fill(reference);
-  await form.locator('input[name="specialization"]').fill("Bioethics");
-  await form.locator('input[name="institution"]').fill("Example University");
+    const candidateRow = page.locator("button").filter({ hasText: candidate.email });
+    for (const query of [candidate.name, contact]) {
+      await field.fill(query);
+      expect("no stale directory result on edit", !(await candidateRow.count()));
+      await send.click();
+      await candidateRow.waitFor();
+    }
+    assert.deepEqual(inputs("governance.search"), [candidate.name, contact].map(query => ({ query })));
+    await candidateRow.click();
+    assert.equal(await field.inputValue(), candidate.email);
+    await form.locator("input[type=radio]").nth(1).check();
+  } else {
+    expect("senior cannot grant senior or search the directory", !(await form.locator("input[type=radio]").count()));
+    await field.fill(candidate.name);
+    expect("senior needs a full address", await send.isDisabled());
+    await field.fill(candidate.email);
+  }
   await snapshot(admin ? "admin-appointment" : "senior-appointment");
-  await form.locator("button").click();
-  await form.waitFor({ state: "detached" });
-  assert.deepEqual(inputs("admin.addCommitteeMember"), [
-    {
-      userId: candidate.id,
-      expectedSeat: null,
-      isSenior: admin,
-      qualificationReference: reference,
-      specialization: "Bioethics",
-      institution: "Example University",
-    },
-  ]);
-  expect(
-    "appointment clears directory results",
-    !(await candidateRow.count()) && (await field.inputValue()) === ""
-  );
+  await send.click();
+  await page.waitForFunction(() => !document.querySelector("form input[autocomplete=off][maxlength='320']")?.value);
+  assert.deepEqual(inputs("admin.addCommitteeMember"), [{ email: candidate.email, isSenior: admin }]);
 }
-const appointmentCalls = [
-  ...Array(3).fill("governance.search"),
+const appointmentCalls = admin => [
+  ...(admin ? Array(2).fill("governance.search") : []),
   "admin.addCommitteeMember",
 ];
 async function senior(f) {
@@ -1138,7 +1111,7 @@ async function senior(f) {
     },
   ]);
   await f.finish([
-    ...appointmentCalls,
+    ...appointmentCalls(false),
     "governance.resolve",
     "admin.finalDecision",
   ]);
@@ -1180,7 +1153,7 @@ async function admin(f) {
     "institutional authority gate suppresses decision controls",
     !(await page.locator('[name="decision"]').count())
   );
-  await f.finish(appointmentCalls);
+  await f.finish(appointmentCalls(true));
 }
 async function owner(f) {
   const { page, visit, expect, ar, inputs } = f;
@@ -1221,8 +1194,6 @@ async function owner(f) {
         !inputs("admin.removeCommitteeMember").length
       );
       await confirmation.check();
-    } else {
-      await dialog.locator("input[name=reference]").fill(reference);
     }
     await dialog.locator("form button").click();
     await dialog.waitFor({ state: "detached" });

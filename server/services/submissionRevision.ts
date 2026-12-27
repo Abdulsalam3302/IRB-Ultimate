@@ -86,6 +86,9 @@ export async function formalSubmissionRevision(
         app.declarationConsentTruth,
         app.declarationAcceptPolicy,
         app.declarationCompletedAt,
+        // The applicant consents to one committee. Keep the exact earlier hash
+        // for the main committee.
+        ...(app.institutionId != null ? [{ institutionId: app.institutionId }] : []),
       ])
     )
     .digest("hex");

@@ -24,7 +24,7 @@ export const PUBLIC_PAGES: PublicPageMetadata[] = [
   })),
   { path: "/policy", titleEn: "Platform use and research review policy", titleAr: "سياسة استخدام المنصة ومراجعة البحوث", descriptionEn: "Understand the platform's scope, researcher responsibilities, AI assistance, human decision authority, and data protection requirements.", descriptionAr: "تعرّف على نطاق المنصة ومسؤوليات الباحث ودور الذكاء الاصطناعي وصلاحية القرار البشري ومتطلبات حماية البيانات." },
   { path: "/disclaimer", titleEn: "About IRB Saudi Arabia and service scope", titleAr: "عن منصة IRB السعودية ونطاق الخدمة", descriptionEn: "Learn how IRB Saudi Arabia supports researchers, who makes ethics decisions and what to verify before starting a study.", descriptionAr: "تعرّف على خدمات منصة IRB السعودية للباحثين، والجهة المسؤولة عن قرارات الأخلاقيات، وما يجب التحقّق منه قبل بدء الدراسة." },
-  { path: "/institutions", titleEn: "Digital IRB for Institutions", titleAr: "مبادرة Digital IRB للمؤسسات", descriptionEn: "Institutions in Saudi Arabia and abroad can inquire about a digital research ethics pilot, training or collaboration. Participation requires a separate agreement.", descriptionAr: "نرحّب باستفسارات الجهات داخل السعودية وخارجها حول تجربة رقمنة إجراءات أخلاقيات البحث أو التدريب أو التعاون. تتطلب المشاركة اتفاقًا منفصلًا." },
+  { path: "/institutions", titleEn: "Digital IRB for Institutions", titleAr: "مبادرة Digital IRB للمؤسسات", descriptionEn: "Universities, hospitals and research centers can register their ethics committee, receive applications from their researchers and record decisions with their own members.", descriptionAr: "يمكن للجامعات والمستشفيات ومراكز الأبحاث تسجيل لجنة أخلاقيات البحث لديها واستقبال طلبات باحثيها وتسجيل القرارات بأعضائها." },
   { path: "/support", titleEn: "Researcher support", titleAr: "دعم الباحثين", descriptionEn: "Get help with research ethics applications, account access, document preparation, and platform issues.", descriptionAr: "احصل على المساعدة في طلبات أخلاقيات البحث والدخول إلى الحساب وإعداد المستندات ومشكلات المنصة." },
   { path: "/verify", titleEn: "Verify a platform IRB record", titleAr: "التحقق من سجل IRB في المنصة", descriptionEn: "Look up an IRB record by its reference number and check its current status. Online verification does not establish acceptance in another institution or country.", descriptionAr: "ابحث عن سجل IRB برقمه المرجعي وتحقق من حالته الحالية. التحقق الإلكتروني لا يثبت قبول السجل لدى مؤسسة أخرى أو في دولة أخرى." },
   ...GUIDELINE_METADATA.map(doc => ({ path: `/resources/guideline/${doc.slug}`, titleEn: doc.titleEn, titleAr: doc.titleAr, descriptionEn: doc.descEn, descriptionAr: doc.descAr })),
@@ -49,7 +49,7 @@ export const ABOUT_ALTERNATES = { ...ABOUT_PATHS, "x-default": ABOUT_PATHS.en };
 
 export const SITE_NAME = "IRB Saudi Arabia";
 /** Update when public page or guide content changes (drives sitemap lastmod and schema dateModified). */
-export const PUBLIC_CONTENT_UPDATED = "2026-12-16";
+export const PUBLIC_CONTENT_UPDATED = "2026-12-27";
 export const SITE_NAME_AR = "منصة IRB السعودية";
 
 export function siteSchema(origin: string | null) {

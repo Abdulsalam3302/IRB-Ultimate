@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -10,6 +10,7 @@ import {
   users,
   type User,
 } from "../drizzle/schema";
+import { emailVerifications } from "../drizzle/authSchema";
 import { appeals, directory } from "../drizzle/governanceSchema";
 import type { TrpcContext } from "./_core/context";
 
@@ -54,8 +55,21 @@ async function account(label: string, role: User["role"] = "user") {
     .select()
     .from(users)
     .where(eq(users.id, created.insertId));
+  // Appointments need a proven address. institutions.integration.test.ts covers the proof itself.
+  await db.insert(emailVerifications).values({
+    userId: row.id,
+    verifiedAt: new Date(),
+    verifiedEmailHash: createHash("sha256")
+      .update(`verified-email:${row.email}`)
+      .digest("hex"),
+  });
   return row;
 }
+// A senior names the person by exact address.
+const invite = (member: User, isSenior = false) => ({
+  email: member.email!,
+  isSenior,
+});
 
 async function rejected(round = 1) {
   const [result] = await db.insert(applications).values({
@@ -154,24 +168,22 @@ describe.skipIf(!process.env.DATABASE_URL)(
     it("limits directory lookup, normalizes Arabic digits, and never echoes phone or credentials", async () => {
       const target = await account("directory");
       await caller(target).governance.setPhone({ phone: "٠٥٥ ١٢٣ ٤٥٦٧" });
-      await expect(
-        caller(outsider).governance.search({ query: target.email! })
-      ).rejects.toMatchObject(forbidden);
+      for (const actor of [outsider, senior])
+        await expect(
+          caller(actor).governance.search({ query: target.email! })
+        ).rejects.toMatchObject(forbidden);
       for (const query of [
         target.name!.toUpperCase(),
         target.email!,
         "+966551234567",
         "055-123-4567",
       ]) {
-        const rows = await caller(senior).governance.search({ query });
+        const rows = await caller(owner).governance.search({ query });
         const match = rows.find(row => row.id === target.id)!;
         expect(match).toMatchObject({ email: target.email, name: target.name });
         for (const key of ["phone", "passwordHash", "openId"])
           expect(match).not.toHaveProperty(key);
       }
-      expect(
-        await caller(senior).governance.search({ query: owner.email! })
-      ).toEqual([]);
       await caller(target).governance.setPhone({ phone: "" });
       expect(
         await caller(owner).governance.search({ query: "+966551234567" })
@@ -184,13 +196,17 @@ describe.skipIf(!process.env.DATABASE_URL)(
       );
       const staff = caller(senior).admin;
       await expect(
-        caller(outsider).admin.addCommitteeMember(seat(candidate, false))
+        caller(outsider).admin.addCommitteeMember(invite(candidate))
       ).rejects.toMatchObject(forbidden);
       await expect(
-        staff.addCommitteeMember(seat(candidate))
+        staff.addCommitteeMember(invite(candidate, true))
       ).rejects.toMatchObject(forbidden);
       await expect(
-        staff.addCommitteeMember(seat(senior, false))
+        staff.addCommitteeMember(invite(senior))
+      ).rejects.toMatchObject(forbidden);
+      // Account numbers would let a senior reach any account without knowing it.
+      await expect(
+        staff.addCommitteeMember(seat(candidate, false))
       ).rejects.toMatchObject(forbidden);
       await expect(
         caller(owner).admin.addCommitteeMember({
@@ -198,15 +214,15 @@ describe.skipIf(!process.env.DATABASE_URL)(
           role: "admin",
         } as never)
       ).rejects.toMatchObject({ code: "BAD_REQUEST" });
-      const member = await staff.addCommitteeMember(seat(candidate, false));
+      const member = await staff.addCommitteeMember(invite(candidate));
       expect(await caller(candidate).governance.profile()).toMatchObject({
         level: "committee",
       });
       await expect(
-        caller(candidate).admin.addCommitteeMember(seat(outsider, false))
+        caller(candidate).admin.addCommitteeMember(invite(outsider))
       ).rejects.toMatchObject(forbidden);
       await expect(
-        staff.addCommitteeMember(seat(candidate))
+        staff.addCommitteeMember(invite(candidate, true))
       ).rejects.toMatchObject(forbidden);
       expect(
         await caller(owner).admin.addCommitteeMember(seat(candidate))

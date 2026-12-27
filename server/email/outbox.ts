@@ -226,7 +226,7 @@ async function claim() {
       )
     )
     .orderBy(
-      sql`CASE WHEN ${emailOutbox.category} = 'bulk' THEN 2 WHEN ${emailOutbox.kind} = 'password_reset' THEN 0 ELSE 1 END`,
+      sql`CASE WHEN ${emailOutbox.category} = 'bulk' THEN 2 WHEN ${emailOutbox.kind} IN ('password_reset','email_verification') THEN 0 ELSE 1 END`,
       emailOutbox.createdAt,
       emailOutbox.id
     )

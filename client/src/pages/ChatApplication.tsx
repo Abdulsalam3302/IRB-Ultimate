@@ -1,6 +1,7 @@
 import { PrivacyNoticeLink } from "@/components/PrivacyNoticeLink";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { AIChatBox, type Message } from "@/components/AIChatBox";
+import { CommitteeChoice } from "@/components/CommitteeChoice";
 import { StudyProfileEditor } from "@/components/StudyProfileSummary";
 import { canEditApplication } from "@shared/applicationWorkflow";
 import { Navbar } from "@/components/Navbar";
@@ -327,6 +328,7 @@ export default function ChatApplication() {
         {editable && !history.isError && !study.isError && study.isFetchedAfterMount &&
           study.data && study.data.applicantId === user?.id && (
           <div className="mb-4">
+            <CommitteeChoice applicationId={appId} value={study.data.institutionId} disabled={busy} />
             <StudyProfileEditor
               key={appId}
               appId={appId}

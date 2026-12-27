@@ -11,3 +11,13 @@ export const passwordResetTokens = mysqlTable("password_reset_tokens", {
   consumedAt: timestamp("consumedAt"),
   createdAt: timestamp("createdAt").notNull().defaultNow(),
 });
+/** One row per account. The hashes bind both the proof and the code to one address. */
+export const emailVerifications = mysqlTable("email_verifications", {
+  userId: int("userId").primaryKey(),
+  verifiedEmailHash: varchar("verifiedEmailHash", { length: 64 }),
+  verifiedAt: timestamp("verifiedAt"),
+  codeHash: varchar("codeHash", { length: 64 }),
+  codeEmailHash: varchar("codeEmailHash", { length: 64 }),
+  codeExpiresAt: timestamp("codeExpiresAt"),
+  attempts: int("attempts").notNull().default(0),
+});

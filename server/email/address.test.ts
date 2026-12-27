@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { institutionApplication } from "../services/institution";
+import { registrationInput } from "../services/institutions";
 import { mailboxSchema } from "./address";
 import { normalizedEmail } from "./config";
 import { mailPayloadSchema } from "./templates";
 
 describe("international email addresses", () => {
-  const contact = institutionApplication.shape.email;
+  const contact = registrationInput.shape.contactEmail;
   const recipient = mailPayloadSchema.shape.to;
 
   it.each([

@@ -1,4 +1,5 @@
 import { DraftProcessingNotice } from "@/components/PrivacyNoticeLink";
+import { CommitteeChoice } from "@/components/CommitteeChoice";
 import { StudyProfileFields } from "@/components/StudyProfileFields";
 import {
   parseStudyProfile, studyLabel, studyOptions, studyProfileIssue, studyProfileSchema,
@@ -627,6 +628,8 @@ function Stage1Editor({ appId }: { appId: number }) {
           </div>
           <Progress value={50} className="h-2" />
         </div>
+
+        <CommitteeChoice applicationId={appId} value={app.institutionId} disabled={continuing || aiBusy} />
 
         <Card className="mb-6">
           <CardHeader>

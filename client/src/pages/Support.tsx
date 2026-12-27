@@ -126,7 +126,7 @@ export default function Support() {
           </h1>
           <p className="text-muted-foreground">{t("support.desc")}</p>
           <Link href="/institutions" className="mt-4 inline-block underline text-primary">
-            {lang === "ar" ? "طلب المشاركة المؤسسية في Digital IRB" : "Apply for Digital IRB institutional participation"}
+            {lang === "ar" ? "تسجيل جهة ولجنتها" : "Register an institution and its committee"}
           </Link>
         </div>
 

@@ -1,5 +1,7 @@
 import { availableWork, eligibleSeat, humanAccount, notifyAdministrators } from "./workControl";
 import { committeeActive, committeeOpen, coveredBy, independent, isConflicted, sameCommittee, staffSeat } from "./tenant";
+import { accountByEmail, emailVerified, refuse, typedEmail } from "./emailVerification";
+import { appointingSeat, appointmentReference, assertCommitteeOpen, retireSeats } from "./institutions";
 import { issuanceEnabled } from "./intake";
 import { TRPCError } from "@trpc/server";
 import {
@@ -36,6 +38,7 @@ import {
 import { accountAuthState } from "../../drizzle/authSchema";
 import { auditActorRole, getDb } from "../db";
 import {
+  adminProcedure,
   isPlatformOwner,
   protectedProcedure,
   router,
@@ -164,19 +167,26 @@ export function normalizePhone(value: string) {
 
 export const appointmentInput = z
   .object({
-    userId: id,
+    // The exact address of a registered account is enough. A row in the
+    // administrator's account list can use its number instead.
+    email: typedEmail.optional(),
+    userId: id.optional(),
     isSenior: z.boolean().default(false),
     expectedSeat: z
       .object({ id, isSenior: z.boolean() })
       .strict()
       .nullable()
       .optional(),
-    qualificationReference: z.string().trim().min(10).max(2000),
+    qualificationReference: z.string().trim().min(10).max(2000).optional(),
     title: z.string().trim().max(128).optional(),
     specialization: z.string().trim().max(255).optional(),
     institution: z.string().trim().max(255).optional(),
   })
-  .strict();
+  .strict()
+  .refine(input => !input.email !== !input.userId, {
+    message: "Choose one account by email.",
+    path: ["email"],
+  });
 
 export async function appoint(
   actorId: number,
@@ -185,10 +195,17 @@ export async function appoint(
   const db = await dbOrFail();
   return db.transaction(async tx => {
     const actor = await actorInTransaction(tx, actorId);
+    // A senior reaches only the committee of their own seat, by exact address.
+    const own = actor.admin ? null : await appointingSeat(tx, actorId);
+    if (!actor.admin && (!own || !input.email)) throw forbidden();
+    await assertCommitteeOpen(tx, own?.seat.institutionId);
+    const found = input.email ? await accountByEmail(tx, input.email) : null;
+    if (input.email && !found) throw refuse("notFound", "NOT_FOUND");
+    const targetId = found?.user.id ?? input.userId!;
     const [target] = await tx
       .select()
       .from(users)
-      .where(eq(users.id, input.userId))
+      .where(eq(users.id, targetId))
       .for("update");
     if (
       !target ||
@@ -199,31 +216,63 @@ export async function appoint(
     if (input.isSenior && !actor.admin) throw forbidden();
     if (target.role === "admin" && !actor.owner) throw forbidden();
     if (actorId === target.id && !actor.owner) throw forbidden();
-    const [seat] = await tx
+    let [seat]: (CommitteeMember | undefined)[] = await tx
       .select()
       .from(committeeMembers)
       .where(
         and(
-          eq(committeeMembers.userId, input.userId),
+          eq(committeeMembers.userId, targetId),
           eq(committeeMembers.isActive, true)
         )
       )
       .limit(1)
       .for("update");
-    if (!actor.admin && seat) throw forbidden();
+    if (!actor.admin && seat && qualified(seat))
+      throw refuse(
+        seat.institutionId === own!.seat.institutionId
+          ? "seatedHere"
+          : "seatedElsewhere"
+      );
     if (seat && target.role === "admin" && seat.isSenior && !input.isSenior)
       throw forbidden();
-    const { expectedSeat, ...appointment } = input;
+    const { expectedSeat, email: _email, userId: _userId, ...appointment } = input;
     if (
       expectedSeat !== undefined &&
       (expectedSeat?.id !== seat?.id ||
         expectedSeat?.isSenior !== seat?.isSenior)
     )
       throw conflict();
+    // A level change from the account list keeps the person's committee. A new
+    // appointment by email never moves someone out of another committee.
+    const institutionId = own
+      ? own.seat.institutionId
+      : expectedSeat && seat
+        ? seat.institutionId
+        : null;
+    if (seat && qualified(seat) && seat.institutionId !== institutionId)
+      throw refuse("seatedElsewhere");
     if (seat && qualified(seat) && seat.isSenior === input.isSenior)
-      throw conflict();
+      throw input.email ? refuse("seatedHere") : conflict();
+    // Reducing someone's authority never waits for them to prove an address.
+    const demotion = seat && qualified(seat) && seat.isSenior && !input.isSenior;
+    if (!demotion && !(await emailVerified(tx, target.id)))
+      throw refuse("unverified", "PRECONDITION_FAILED");
+    // An old seat that never gave access does not carry its work across committees.
+    if (seat && !qualified(seat) && seat.institutionId !== institutionId) {
+      await retireSeats(tx, [seat.id]);
+      seat = undefined;
+    }
     const values = {
       ...appointment,
+      userId: target.id,
+      institutionId,
+      ...(own?.institution ? { institution: own.institution.name } : {}),
+      qualificationReference:
+        input.qualificationReference ??
+        appointmentReference(
+          actor.admin ? "platform administrator" : "senior committee member",
+          actorId
+        ),
       isActive: true,
       appointedAt: new Date(),
       appointedByUserId: actorId,
@@ -245,7 +294,7 @@ export async function appoint(
         : seat?.isSenior && qualified(seat)
           ? "senior_changed_to_committee"
           : "committee_member_added",
-      details: `Account #${input.userId}, appointment #${seatId}`,
+      details: `Account #${target.id}, appointment #${seatId}${institutionId ? `, institution #${institutionId}` : ""}`,
     });
     if (!actor.admin) await notifyAdministrators(tx, actorId, "committee_member_added");
     return { id: seatId };
@@ -589,7 +638,8 @@ export const governanceRouter = router({
       return { success: true };
     }),
   // POST keeps contact searches out of request URLs and browser history.
-  search: seniorProcedure
+  // The directory covers every account, so only administrators can search it.
+  search: adminProcedure
     .input(z.object({ query: z.string().trim().min(3).max(320) }))
     .mutation(async ({ ctx, input }) => {
       const db = await dbOrFail();
@@ -622,14 +672,12 @@ export const governanceRouter = router({
           and(
             sql`COALESCE(${users.loginMethod}, '') NOT IN ('deleted','digital_reviewer')`,
             sql`${users.openId} NOT LIKE 'digital-reviewer:%'`,
-            ctx.user.role !== "admin"
-              ? and(eq(users.role, "user"), isNull(committeeMembers.id))
-              : or(
-                  eq(users.role, "user"),
-                  isPlatformOwner(ctx.user)
-                    ? eq(users.id, ctx.user.id)
-                    : undefined
-                ),
+            or(
+              eq(users.role, "user"),
+              isPlatformOwner(ctx.user)
+                ? eq(users.id, ctx.user.id)
+                : undefined
+            ),
             or(
               sql`LOCATE(${q},LOWER(${users.name}))>0`,
               sql`LOCATE(${q},LOWER(${users.email}))>0`,

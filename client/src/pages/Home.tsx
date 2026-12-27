@@ -264,7 +264,7 @@ export default function Home() {
                 {isRtl ? "افتح قائمة التحقق الكاملة" : "Open the full checklist"} <ArrowIcon aria-hidden className="h-4 w-4" />
               </Link>
               <Link href="/institutions" className="inline-flex items-center gap-2 font-medium text-primary hover:underline">
-                {isRtl ? "للجهات · طلب المشاركة في مبادرة Digital IRB" : "For institutions · Apply to Digital IRB"}
+                {isRtl ? "للجهات · شغّل لجنتك على المنصة" : "For institutions · Run your own committee"}
                 <ArrowIcon aria-hidden className="h-4 w-4" />
               </Link>
             </div>

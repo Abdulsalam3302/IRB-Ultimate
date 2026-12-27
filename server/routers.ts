@@ -1,7 +1,8 @@
 import { workRouter, actOnWork } from "./services/committeeWork";
 import { memberStatisticsRouter } from "./services/memberStatistics";
 import { institutionPrefix } from "../shared/institutions";
-import { institutionApplication, prepareInstitutionTicket } from "./services/institution";
+import { assertCommitteeOpen, institutionRouter } from "./services/institutions";
+import { accountRouter } from "./services/emailVerification";
 import { mailboxSchema } from "./email/address";
 import { clientIpKey } from "./_core/security";
 import { blindApplication, blindVersion } from "./services/decisionPrivacy";
@@ -249,6 +250,19 @@ function studyProfileChange(current: string | null, previous: string | null | un
 }
 
 const applicationRouter = router({
+  // The committee is part of the draft. Submission rechecks it and then locks it.
+  setCommittee: protectedProcedure
+    .input(z.object({ id: z.number().int().positive(), institutionId: z.number().int().positive().nullable() }).strict())
+    .mutation(async ({ ctx, input }) => {
+      const app = await db.getApplicationById(input.id);
+      if (!app || app.applicantId !== ctx.user.id) throw new TRPCError({ code: "NOT_FOUND" });
+      const reader = await db.getDb();
+      if (!reader) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+      await assertCommitteeOpen(reader, input.institutionId);
+      const saved = await db.updateEditableApplication(input.id, ctx.user.id, { institutionId: input.institutionId });
+      return { success: true, institutionId: saved.institutionId };
+    }),
+
   saveStudyProfile: protectedProcedure
     .input(z.object({
       id: z.number().int().positive(), studyProfile: studyProfileSchema.nullable(), previous: previousStudyProfile,
@@ -265,8 +279,14 @@ const applicationRouter = router({
   create: protectedProcedure
     .input(z.object({
       intakeChannel: z.enum(["traditional", "chatbot"]).optional(),
+      institutionId: z.number().int().positive().optional(),
     }).optional())
     .mutation(async ({ ctx, input }) => {
+    if (input?.institutionId) {
+      const reader = await db.getDb();
+      if (!reader) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+      await assertCommitteeOpen(reader, input.institutionId);
+    }
     // Cap open drafts per user so a script can't insert unbounded
     // applications + audit rows (the general limiter alone allows ~200/min).
     const MAX_OPEN_DRAFTS = parseInt(process.env.MAX_OPEN_DRAFTS_PER_USER ?? "25", 10);
@@ -285,6 +305,7 @@ const applicationRouter = router({
       applicantId: ctx.user.id,
       status: "draft",
       intakeChannel,
+      institutionId: input?.institutionId ?? null,
     });
     await db.addAuditLog({
       applicationId: id,
@@ -1186,17 +1207,14 @@ const verifyRouter = router({
 
 const supportRouter = router({
   create: publicProcedure
-    .input(z.union([institutionApplication, z.object({
+    .input(z.object({
       name: z.string().trim().min(1).max(200),
       email: mailboxSchema,
       subject: z.string().trim().min(1).max(200).refine(value => !value.toLowerCase().startsWith(institutionPrefix.toLowerCase())),
       category: z.enum(["issue", "suggestion", "question", "other"]),
       message: z.string().trim().min(1).max(5000),
-    })]))
-    .mutation(async ({ ctx, input: request }) => {
-      const input = request.category === "institution"
-        ? await prepareInstitutionTicket(request, clientIpKey(ctx.req))
-        : request;
+    }))
+    .mutation(async ({ ctx, input }) => {
       const id = await db.createSupportTicket({
         name: input.name,
         email: input.email,
@@ -1207,19 +1225,14 @@ const supportRouter = router({
       });
 
       try {
-        // Contact details and the application stay in the staff queue.
-        if (request.category === "institution") {
-          await notifyOwner({ title: "Digital IRB participation request", content: "Open the admin support queue to review the request." });
-        } else {
-          // SA-29: the full message stays in the DB ticket; the notification
-          // carries only a short preview so a hostile payload can't abuse the
-          // notification channel. Control chars are stripped downstream too.
-          const preview = input.message.replace(/\s+/g, " ").slice(0, 300);
-          await notifyOwner({
-            title: `New Support Ticket: ${input.subject.slice(0, 120)}`,
-            content: `From: ${input.name} (${input.email})\nCategory: ${input.category}\n\nPreview: ${preview}${input.message.length > 300 ? "…" : ""}\n\nOpen the admin panel → Support to read and respond.`,
-          });
-        }
+        // SA-29: the full message stays in the DB ticket; the notification
+        // carries only a short preview so a hostile payload can't abuse the
+        // notification channel. Control chars are stripped downstream too.
+        const preview = input.message.replace(/\s+/g, " ").slice(0, 300);
+        await notifyOwner({
+          title: `New Support Ticket: ${input.subject.slice(0, 120)}`,
+          content: `From: ${input.name} (${input.email})\nCategory: ${input.category}\n\nPreview: ${preview}${input.message.length > 300 ? "…" : ""}\n\nOpen the admin panel → Support to read and respond.`,
+        });
       } catch (e) { /* best-effort */ }
 
       return { id, success: true };
@@ -1848,6 +1861,8 @@ export const appRouter = router({
   chair: chairRouter,
   certificateRegister: certificateRegisterRouter,
   governance: governanceRouter,
+  institution: institutionRouter,
+  account: accountRouter,
   auth: router({
     me: publicProcedure.query(opts => {
       const u = opts.ctx.user;

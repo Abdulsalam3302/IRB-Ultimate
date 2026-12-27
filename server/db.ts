@@ -15,7 +15,8 @@ import { advisorySubmissions } from "../drizzle/advisorySchema";
 import { applicationScreeningJobs } from "../drizzle/screeningSchema";
 import { nativeStaffTotp } from "../drizzle/staffTotpSchema";
 import { cancelAccountEmails } from "./email/outbox";
-import { accountAuthState, passwordResetTokens } from "../drizzle/authSchema";
+import { accountAuthState, emailVerifications, passwordResetTokens } from "../drizzle/authSchema";
+import { institutions } from "../drizzle/institutionSchema";
 import { TRPCError } from "@trpc/server";
 import { listMissingRequirements, STAGE1_FIELDS, STAGE2_FIELDS } from "./services/irb.validation";
 import { getTableColumns, and, eq, desc, sql, ne, count, avg, inArray, isNull, or, gte, gt, lt } from "drizzle-orm";
@@ -340,6 +341,9 @@ export async function exportUserData(userId: number) {
     ),
     supportTickets: myTickets,
     chatApplicationMessages: chatTurns,
+    institutionRequests: await db.select({ id: institutions.id, name: institutions.name, nameAr: institutions.nameAr, contactRole: institutions.contactRole,
+      contactEmail: institutions.contactEmail, contactPhone: institutions.contactPhone, status: institutions.status, createdAt: institutions.createdAt })
+      .from(institutions).where(eq(institutions.requestedByUserId, userId)),
   };
 }
 
@@ -424,6 +428,11 @@ export async function eraseUserAccount(userId: number): Promise<{
   await cancelAccountEmails(tx, userId);
   await db.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, userId));
   await db.delete(accountAuthState).where(eq(accountAuthState.userId, userId));
+  await db.delete(emailVerifications).where(eq(emailVerifications.userId, userId));
+  // Keep the institution's own record. Remove the person's contact details and any open request.
+  await db.update(institutions).set({ contactRole: "", contactEmail: "", contactPhone: null,
+    status: sql`CASE WHEN ${institutions.status} = 'pending' THEN 'rejected' ELSE ${institutions.status} END` })
+    .where(eq(institutions.requestedByUserId, userId));
 
   await tx.update(directory).set({phone:null}).where(eq(directory.userId,userId));
   const tombstone = `deleted:${userId}:${Date.now().toString(36)}`.slice(0, 64);
@@ -637,6 +646,8 @@ export async function submitApplicationForReview(applicationId: number, applican
     if (!canEditApplication(app)) throw new TRPCError({ code: "CONFLICT", message: "This application cannot be submitted in its current state." });
     const missing = listMissingRequirements(app);
     if (missing.length) throw new TRPCError({ code: "BAD_REQUEST", message: `Complete the application before submission: ${missing.join(", ")}` });
+    const { assertCommitteeOpen } = await import("./services/institutions");
+    await assertCommitteeOpen(tx, app.institutionId);
     if (consent?.allowAiScreening !== true) throw new TRPCError({
       code: "PRECONDITION_FAILED", message: "Confirm AI screening for this version before submitting.",
     });
@@ -654,7 +665,7 @@ export async function submitApplicationForReview(applicationId: number, applican
     const [version] = await tx.select({ max: sql<number>`COALESCE(MAX(${applicationVersions.version}), 0)` }).from(applicationVersions).where(eq(applicationVersions.applicationId, applicationId));
     const snapshot = Object.fromEntries([...GATEWAY_FIELDS, ...STAGE2_FIELDS, "studyProfileJson", "nbceCertificateUrl",
       "declarationCompletedAt", "declarationHonesty", "declarationNbceCertification",
-      "declarationConsentTruth", "declarationAcceptPolicy"].map(k => [k, app[k as keyof Application]]));
+      "declarationConsentTruth", "declarationAcceptPolicy", ...(app.institutionId ? ["institutionId"] : [])].map(k => [k, app[k as keyof Application]]));
     const submittedContent = await draftRevision(tx, app);
     await tx.insert(applicationVersions).values({ applicationId, version: Number(version.max) + 1, snapshot: JSON.stringify(snapshot), status: nextStatus, stage1AiScore: app.stage1AiScore, stage2AiScore: app.stage2AiScore });
     await tx.insert(applicationScreeningJobs).values({ applicationId, applicantId, applicationVersion: Number(version.max) + 1,

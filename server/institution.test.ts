@@ -2,9 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { appRouter } from "./routers";
 import type { TrpcContext } from "./_core/context";
 import { createSupportTicket } from "./db";
-import { consumeRateLimit } from "./_core/requestLimits";
-import { notifyOwner } from "./_core/notification";
-import { isInstitutionTicket } from "../shared/institutions";
+import { institutionMessages, institutionProblem, isInstitutionProblem, isInstitutionTicket, normalizedInstitutionName } from "../shared/institutions";
 import { getPageMetadata } from "../shared/seo";
 
 vi.mock("./db", async importOriginal => ({
@@ -12,50 +10,51 @@ vi.mock("./db", async importOriginal => ({
   createSupportTicket: vi.fn(async () => 72),
 }));
 vi.mock("./_core/notification", () => ({ notifyOwner: vi.fn(async () => true) }));
-vi.mock("./_core/requestLimits", () => ({ consumeRateLimit: vi.fn(async () => ({ allowed: true, retryAfter: 0 })) }));
 
 const caller = appRouter.createCaller({ user: null, req: { ip: "192.0.2.2" }, res: {} } as TrpcContext);
-const request = {
-  category: "institution", name: "سلمى الحسن", role: "منسقة البحوث",
-  email: "contact@example.test", institution: "جامعة تجريبية",
-  kind: "university", interest: "pilot", language: "ar", consent: true, website: "",
-} as const;
 
-describe("Digital IRB institutional applications", () => {
+describe("institution pages and names", () => {
   beforeEach(() => { vi.clearAllMocks(); });
-  it("records only an unverified participation ticket with a matching reference", async () => {
-    await expect(caller.support.create(request)).resolves.toEqual({ success: true, id: 72 });
-    expect(createSupportTicket).toHaveBeenCalledOnce();
-    const ticket = vi.mocked(createSupportTicket).mock.calls[0][0];
-    expect(ticket).toMatchObject({ category: "other", email: request.email, userId: null });
-    expect(ticket.message).toContain("Unverified contact");
-    expect(ticket.message).toContain("تجربة");
-    expect(isInstitutionTicket({ subject: ticket.subject, category: ticket.category! })).toBe(true);
-    expect(consumeRateLimit).toHaveBeenCalledTimes(3);
-    expect(notifyOwner).toHaveBeenCalledOnce();
-    expect(JSON.stringify(vi.mocked(notifyOwner).mock.calls)).not.toContain(request.email);
-    await expect(caller.support.all()).rejects.toThrow();
-    await expect(caller.support.updateStatus({ id: 72, status: "resolved" })).rejects.toThrow();
-  });
-  it.each([{ consent: false }, { website: "bot" }, { interest: "approved" }, { name: "A\nNew role" }, { attachment: "file" }, { role: "https://example.test" }])("rejects invalid public input %j", async change => {
-    await expect(caller.support.create({ ...request, ...change } as typeof request)).rejects.toThrow();
-    expect(createSupportTicket).not.toHaveBeenCalled();
-  });
-  it("rejects a forged institutional subject in ordinary support", async () => {
+  it("no longer accepts the anonymous participation ticket or a forged label on ordinary support", async () => {
     await expect(caller.support.create({
-      category: "other", name: request.name, email: request.email, subject: "[Digital IRB] Example", message: "Claimed institution",
-    })).rejects.toThrow();
+      category: "institution", name: "Test", role: "Coordinator", email: "contact@example.test", institution: "Example",
+      kind: "university", interest: "pilot", language: "en", consent: true, website: "",
+    } as never)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.support.create({
+      category: "other", name: "Test", email: "contact@example.test", subject: "[Digital IRB] Example", message: "Claimed institution",
+    })).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(createSupportTicket).not.toHaveBeenCalled();
+    await expect(caller.institution.register({} as never)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    // Tickets sent before this release stay recognizable in the staff queue.
+    expect(isInstitutionTicket({ category: "other", subject: "[Digital IRB] Example" })).toBe(true);
   });
-  it.each([false, true])("blocks creation when a quota fails, unavailable %s", async unavailable => {
-    vi.mocked(consumeRateLimit).mockResolvedValueOnce({ allowed: false, retryAfter: 10, unavailable });
-    await expect(caller.support.create(request)).rejects.toMatchObject({ code: unavailable ? "SERVICE_UNAVAILABLE" : "TOO_MANY_REQUESTS" });
-    expect(createSupportTicket).not.toHaveBeenCalled();
+  it.each([
+    ["The University of Dammam", "DAMMAM university"],
+    ["King Fahad Specialist Hospital - Dammam", "King Fahad Specialist Hospital, Dammam"],
+    ["جامعة الملك فيصل", "جامعه الملك فيصل"],
+    ["مُستشفى الأحساء", "مستشفي الاحساء"],
+  ])("treats %s and %s as the same name", (a, b) => {
+    expect(normalizedInstitutionName(a)).toBe(normalizedInstitutionName(b));
+  });
+  it("keeps different names apart and never matches an empty one by accident", () => {
+    expect(normalizedInstitutionName("King Faisal University")).not.toBe(normalizedInstitutionName("King Fahad University"));
+    expect(normalizedInstitutionName(null)).toBe("");
+  });
+  it("explains every known refusal in both languages and hides unknown errors", () => {
+    for (const { en, ar } of Object.values(institutionMessages)) {
+      expect(institutionProblem({ message: en }, false)).toBe(en);
+      expect(institutionProblem({ message: en }, true)).toBe(ar);
+      expect(ar).toMatch(/[\u0600-\u06ff]/);
+      expect(en + ar).not.toContain("—");
+    }
+    expect(new Set(Object.values(institutionMessages).map(item => item.en)).size).toBe(Object.keys(institutionMessages).length);
+    expect(institutionProblem({ message: "SELECT secret" }, false)).not.toContain("secret");
+    expect(isInstitutionProblem({ message: institutionMessages.unverified.en }, "unverified")).toBe(true);
   });
   it("keeps only the bilingual information route indexable", () => {
     expect(getPageMetadata("/institutions").title).toContain("Digital IRB");
     expect(getPageMetadata("/institutions", "ar").title).toContain("للمؤسسات");
     expect(getPageMetadata("/institutions").indexable).toBe(true);
-    expect(getPageMetadata("/institutions/DIRB-72").indexable).toBe(false);
+    for (const path of ["/institution", "/institutions/DIRB-72", "/apply-to/7"]) expect(getPageMetadata(path).indexable).toBe(false);
   });
 });

@@ -1,11 +1,13 @@
-import { availableWork, eligibleSeat, humanAccount } from "./workControl";
+import { availableWork } from "./workControl";
+import { runInvitations } from "./invitations";
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, gt, inArray, lt, lte, ne, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, lte, ne, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { applicationScreeningJobs, type ApplicationScreeningJob } from "../../drizzle/screeningSchema";
-import { applications, applicationVersions, auditLog, committeeMembers, reviewAssignments, notifications, users, type Application } from "../../drizzle/schema";
+import { applications, applicationVersions, auditLog, notifications, users, type Application } from "../../drizzle/schema";
 import { getDb } from "../db";
-import { enqueueAdministrativeEmail, queueApplicationEmail } from "../emailService";
+import { safeLogError } from "../_core/safeLog";
+import { queueApplicationEmail } from "../emailService";
 import { getColorFromScore, normalizeReviewJson, stageReviewPreflight, STAGE1_REVIEW_FIELDS, type AiReviewResult } from "../aiReview";
 import { evaluateStageSnapshot, stageReviewFingerprint, stageReviewInput, STAGE_REVIEW_VERSION } from "./applicationStageReview";
 import { STAGE1_FIELDS, STAGE2_FIELDS } from "./irb.validation";
@@ -126,21 +128,6 @@ async function checkpoint(job: ApplicationScreeningJob, result: Record<string, u
       await tx.insert(notifications).values({ userId: job.applicantId, applicationId: job.applicationId, type: "application_submitted",
         title: "Application received | تم استلام الطلب",
         message: `#${job.applicationId} · ${job.createdAt.toISOString().slice(0, 10)} UTC · v${job.applicationVersion}. Receipt only. An authorized committee decision is required before research begins. إشعار استلام فقط. يلزم صدور قرار اللجنة المخوّلة قبل بدء البحث.` });
-      // A pre-migration job may still have pending reviewers who never got
-      // the new pool notice. Keep its receipt idempotent across worker retries.
-      let notified = false;
-      try { notified = JSON.parse(job.snapshotJson).poolNotified === true; } catch { /* invalid snapshot */ }
-      if (!notified) {
-        const priorAssignments=await tx.selectDistinct({userId:committeeMembers.userId}).from(reviewAssignments)
-          .innerJoin(committeeMembers,eq(committeeMembers.id,reviewAssignments.committeeMemberId))
-          .innerJoin(users,eq(users.id,committeeMembers.userId))
-          .where(and(eq(reviewAssignments.applicationId,job.applicationId),eq(reviewAssignments.status,"pending"),
-            gt(reviewAssignments.expiresAt,new Date()),eligibleSeat,humanAccount,ne(users.id,job.applicantId)));
-        if(priorAssignments.length) await tx.insert(notifications).values(priorAssignments.map(({userId})=>({
-          userId,applicationId:job.applicationId,type:"review_assignment" as const,title:"Review assigned | تكليف بالمراجعة",
-          message:"Open your committee queue. افتح قائمة اللجنة لمراجعة التكليفات."
-        })));
-      }
       inAppNotificationsQueued = true;
     }
     if (!prior.outcome && (result.outcome === "ready_for_human_decision" || result.outcome === "human_review_required")) {
@@ -163,25 +150,12 @@ async function checkpoint(job: ApplicationScreeningJob, result: Record<string, u
 }
 
 async function queueSubmissionNotices(job: ApplicationScreeningJob) {
-  const eventId = `submission:${job.applicationId}:version:${job.applicationVersion}`;
-  const acknowledgement = await queueApplicationEmail({ applicationId: job.applicationId, event: "submitted", eventId });
-  const db = await getDb(); if (!db) throw new Error("screening_storage_unavailable");
-  const assigned = await db.select({ userId: committeeMembers.userId }).from(reviewAssignments)
-    .innerJoin(committeeMembers, eq(committeeMembers.id, reviewAssignments.committeeMemberId))
-    .innerJoin(users,eq(users.id,committeeMembers.userId))
-    .where(and(eq(reviewAssignments.applicationId, job.applicationId), eq(reviewAssignments.status, "pending"), gt(reviewAssignments.expiresAt, new Date()), eligibleSeat, humanAccount, ne(users.id,job.applicantId))).limit(20);
-  const recipients = assigned.length ? [...new Set(assigned.map(row => row.userId))] :
-    (await db.select({ id: users.id }).from(users).where(and(ne(users.id, job.applicantId), eq(users.role, "admin"), sql`COALESCE(${users.loginMethod}, '') <> 'deleted'`)).limit(10)).map(row => row.id);
-  const assignments = [];
-  for (const userId of recipients) {
-    const queued = await enqueueAdministrativeEmail({ userId, eventId: `${eventId}:worklist:${userId}`, category: "transactional",
-      subjectEn: "Research ethics application awaiting review", subjectAr: "طلب أخلاقيات بحث بانتظار المراجعة",
-      bodyEn: "A submitted application requires attention in your authorized worklist. Open the platform for the current assignment and required actions. Automated checks do not constitute an official ethics decision.",
-      bodyAr: "يوجد طلب مُقدّم يتطلب المتابعة في قائمة أعمالك المصرح بها. افتح المنصة للاطلاع على التكليف الحالي والإجراءات المطلوبة. الفحوص الآلية لا تُعد قراراً أخلاقياً رسمياً.",
-    });
-    assignments.push({ userId, status: queued.status, id: queued.id });
-  }
-  return { acknowledgement: { status: acknowledgement.status, id: acknowledgement.id }, assignments };
+  // The first wave goes out now. If it fails, the invitation worker sends it within a minute.
+  const invitations = await runInvitations(new Date(), [job.applicationId])
+    .catch(error => { console.warn("[invitations] First wave left to the worker", safeLogError(error)); return null; });
+  const acknowledgement = await queueApplicationEmail({ applicationId: job.applicationId, event: "submitted",
+    eventId: `submission:${job.applicationId}:version:${job.applicationVersion}` });
+  return { acknowledgement: { status: acknowledgement.status, id: acknowledgement.id }, invitations };
 }
 
 export async function runSubmissionScreeningBatch(options: { applicationId?: number } = {}): Promise<{ processed: number; outcome?: string }> {
@@ -293,7 +267,7 @@ async function processClaimedJob(job: ApplicationScreeningJob) {
     const written = await checkpoint(job, progress, retryMail ? "pending" : outcome === "ready_for_human_decision" ? "completed" : "escalated", notificationError);
     if (written && outcome === "human_review_required" && (blocked !== "no_ai_permission" || attention.length)) {
       // Escalate to administrators without exposing findings outside the confidential review workspace.
-      await notifyScreeningEscalation(job.applicationId, job.applicationVersion, job.applicantId).catch(() => undefined);
+      await notifyScreeningEscalation(job.applicationId, job.applicationVersion).catch(() => undefined);
     }
     return { processed: 1, outcome: written ? outcome : "superseded" };
   } catch {

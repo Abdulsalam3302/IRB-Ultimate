@@ -2,6 +2,10 @@ import { mailboxSchema } from "./address";
 import { boundedInt } from "../_core/limits";
 
 export type MailProvider = "resend" | "smtp";
+/** Messages a day that review invitations and reminders can never use. */
+export const reservedForOtherMail = 40;
+/** The provider counts by UTC day, and so does the outbox. */
+export const mailDay = 86400_000;
 export function normalizedEmail(value: string): string {
   if (/[\r\n\x00-\x1f\x7f]/.test(value))
     throw new Error("Invalid email address");
@@ -44,6 +48,10 @@ export function mailConfig() {
       !process.env.SMTP_PASSWORD)
   )
     throw new Error("Email SMTP configuration is unavailable");
+  const dailyLimit = boundedInt(process.env.MAIL_DAILY_LIMIT, 90, 1, 1000);
+  // Review mail can never use the part kept for sign-in codes, receipts and
+  // certificates, whatever the invitation setting says.
+  const reviewCeiling = Math.max(0, dailyLimit - reservedForOtherMail);
   return {
     provider: provider as MailProvider,
     from,
@@ -52,7 +60,12 @@ export function mailConfig() {
     apiKey,
     smtpHost,
     smtpPort,
-    dailyLimit: boundedInt(process.env.MAIL_DAILY_LIMIT, 90, 1, 1000),
+    dailyLimit,
+    reviewCeiling,
+    invitesPerDay: Math.min(
+      boundedInt(process.env.REVIEW_INVITES_PER_DAY, 45, 0, 1000),
+      reviewCeiling
+    ),
     webhookSecret: process.env.RESEND_WEBHOOK_SECRET || "",
   };
 }

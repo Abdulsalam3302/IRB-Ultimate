@@ -91,6 +91,7 @@ services:
       MAIL_PROVIDER: resend
       MAIL_FROM: committee@irb-sa.org
       MAIL_DAILY_LIMIT: "90"
+      REVIEW_INVITES_PER_DAY: "45"
   caddy:
     <<: *base
     image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0

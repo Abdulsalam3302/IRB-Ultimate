@@ -115,8 +115,9 @@ export function liveVotes(tx: Tx, ids: number[], lock = false) {
     .from(reviewAssignments)
     .innerJoin(applications, eq(applications.id, reviewAssignments.applicationId))
     .innerJoin(committeeMembers, and(eq(committeeMembers.id, reviewAssignments.committeeMemberId), eligibleSeat, sameCommittee))
-    .innerJoin(users, and(eq(users.id, committeeMembers.userId), humanAccount, independent(users.id)))
-    .where(and(inArray(reviewAssignments.applicationId, ids), inArray(reviewAssignments.status, ["approved", "rejected"])))
+    .innerJoin(users, and(eq(users.id, committeeMembers.userId), humanAccount))
+    // TiDB refuses a subquery inside ON, so independence belongs in WHERE.
+    .where(and(independent(users.id), inArray(reviewAssignments.applicationId, ids), inArray(reviewAssignments.status, ["approved", "rejected"])))
     .orderBy(reviewAssignments.respondedAt, reviewAssignments.id);
   return lock ? query.for("update") : query;
 }

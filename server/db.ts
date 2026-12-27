@@ -42,6 +42,7 @@ import {
 } from "../drizzle/schema";
 import { ENV } from './_core/env';
 import { createMysqlPool } from "./_core/mysql";
+import { tidbGuard } from "./_core/tidbGuard";
 import { boundedInt } from "./_core/limits";
 import { lockStorageQuota, assertStorageAllowance, commitStorageReservation, queueAccountStorageErasure } from "./services/storageDeletion";
 import { assertSupabaseIdentityActiveInTransaction, queueIdentityErasure } from "./services/storageDeletionIdentity";
@@ -59,7 +60,7 @@ export async function getDb() {
   if (!_db && process.env.DATABASE_URL) {
     try {
       _pool = createMysqlPool(process.env.DATABASE_URL);
-      _db = drizzle(_pool);
+      _db = process.env.NODE_ENV === "test" ? drizzle(_pool, { logger: tidbGuard }) : drizzle(_pool);
     } catch (error) {
       console.warn("[Database] Failed to connect:", safeLogError(error));
       _db = null;

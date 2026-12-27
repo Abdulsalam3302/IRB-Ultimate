@@ -49,10 +49,10 @@ async function remindDueSoon(now: Date, ids?: number[]): Promise<number> {
   const due = await db.select({ applicationId: reviewAssignments.applicationId, round: applications.submissionCount, assignedAt: reviewAssignments.assignedAt, userId: users.id })
     .from(reviewAssignments)
     .innerJoin(applications, eq(applications.id, reviewAssignments.applicationId))
-    .innerJoin(committeeMembers, and(eq(committeeMembers.id, reviewAssignments.committeeMemberId), eligibleSeat, sameCommittee, committeeOpen))
+    .innerJoin(committeeMembers, and(eq(committeeMembers.id, reviewAssignments.committeeMemberId), eligibleSeat, sameCommittee))
     .innerJoin(users, and(eq(users.id, committeeMembers.userId), humanAccount))
     .where(and(eq(reviewAssignments.status, "pending"), gt(reviewAssignments.expiresAt, now), lte(reviewAssignments.expiresAt, new Date(now.getTime() + DUE_SOON_MS)),
-      awaitingDecision, scoped(ids)))
+      committeeOpen, awaitingDecision, scoped(ids)))
     .orderBy(reviewAssignments.expiresAt).limit(SWEEP_LIMIT);
   let sent = 0;
   for (const row of due) {

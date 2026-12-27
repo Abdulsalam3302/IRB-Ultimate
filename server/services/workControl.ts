@@ -184,8 +184,7 @@ export async function notifyPool(
         and(
           eq(committeeMembers.userId, users.id),
           eligibleSeat,
-          sameCommittee,
-          committeeOpen
+          sameCommittee
         )
       )
       .where(
@@ -193,7 +192,8 @@ export async function notifyPool(
           eq(applications.id, applicationId),
           or(
             expedited ? undefined : eq(users.role, "admin"),
-            sql`${committeeMembers.id} IS NOT NULL`
+            // TiDB refuses a subquery inside ON, so this check belongs in WHERE.
+            and(sql`${committeeMembers.id} IS NOT NULL`, committeeOpen)
           )
         )
       )

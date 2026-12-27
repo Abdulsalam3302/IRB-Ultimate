@@ -139,8 +139,9 @@ function liveReviews(tx: Tx, ids: number[]) {
     .from(r)
     .innerJoin(a, eq(a.id, r.applicationId))
     .innerJoin(m, and(eq(m.id, r.committeeMemberId), eligibleSeat, sameCommittee))
-    .innerJoin(u, and(eq(u.id, m.userId), humanAccount, independent(u.id)))
-    .where(and(inArray(r.applicationId, ids), liveAssignment()));
+    .innerJoin(u, and(eq(u.id, m.userId), humanAccount))
+    // TiDB refuses a subquery inside ON, so independence belongs in WHERE.
+    .where(and(independent(u.id), inArray(r.applicationId, ids), liveAssignment()));
 }
 const filters = z
   .object({

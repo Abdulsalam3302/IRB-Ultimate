@@ -483,13 +483,16 @@ export function decodeSubmissionScreening(job: ApplicationScreeningJob) {
 export async function formalScreeningQueue(ownerId: number, before?: number) {
   const db = await getDb();
   if (!db) throw new Error("Screening queue unavailable");
-  const rows = await db.select({ id: applications.id, version: applicationVersions.version,
+  // TiDB refuses a subquery inside ON, so read the newest version of each application first.
+  const newest = db.select({ applicationId: applicationVersions.applicationId,
+    version: sql<number>`MAX(${applicationVersions.version})`.mapWith(Number).as("newestVersion") })
+    .from(applicationVersions).groupBy(applicationVersions.applicationId).as("newest");
+  const rows = await db.select({ id: applications.id, version: newest.version,
     job: applicationScreeningJobs }).from(applications)
-    .leftJoin(applicationVersions, and(eq(applicationVersions.applicationId, applications.id),
-      eq(applicationVersions.version, sql<number>`(SELECT MAX(v.version) FROM application_versions v WHERE v.applicationId = ${applications.id})`)))
+    .leftJoin(newest, eq(newest.applicationId, applications.id))
     .leftJoin(applicationScreeningJobs, and(eq(applicationScreeningJobs.applicationId, applications.id),
       eq(applicationScreeningJobs.applicantId, applications.applicantId),
-      eq(applicationScreeningJobs.applicationVersion, applicationVersions.version)))
+      eq(applicationScreeningJobs.applicationVersion, newest.version)))
     .where(and(availableWork(), inArray(applications.status, ["pending_admin", "under_review"]),
       sql`${applications.submittedAt} IS NOT NULL`, ne(applications.applicantId, ownerId),
       before ? lt(applications.id, before) : undefined)).orderBy(desc(applications.id)).limit(16);

@@ -396,7 +396,7 @@ export function AppointmentSearch({ admin = false }: { admin?: boolean }) {
               search.reset();
             }}
           >
-            <strong>{m.name}</strong> <bdi className="break-all">{m.email}</bdi> ·{" "}
+            <strong>{m.name}</strong> <bdi className="[overflow-wrap:anywhere]">{m.email}</bdi> ·{" "}
             {levelLabel(m.role === "admin" ? "admin" : m.isQualified ? (m.isSenior ? "senior" : "committee") : "user", ar)}
           </button>
         ))}

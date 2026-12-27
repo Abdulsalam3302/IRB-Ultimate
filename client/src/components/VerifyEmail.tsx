@@ -43,7 +43,7 @@ export function VerifyEmail({ onVerified }: { onVerified?: () => void }) {
       </h2>
       <p className="break-words">
         {send.data?.status === "sent" ? say("We sent a code to ", "أرسلنا رمزاً إلى ") : say("Needed before you can join or run a committee. We will send a code to ", "يلزم التأكيد قبل الانضمام إلى لجنة أو إدارتها. سنرسل رمزاً إلى ")}
-        <bdi className="font-medium break-all">{status.data.email}</bdi>
+        <bdi className="font-medium [overflow-wrap:anywhere]">{status.data.email}</bdi>
       </p>
       <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
         event.preventDefault();

@@ -88,7 +88,7 @@ export function InstitutionCard({ row, refresh }: { row: Row; refresh: () => voi
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="text-base font-semibold break-words"><bdi>{row.name}</bdi></h3>
-          {row.nameAr && <p dir="rtl" className="break-words text-muted-foreground">{row.nameAr}</p>}
+          {row.nameAr && <p className="break-words text-muted-foreground"><bdi lang="ar">{row.nameAr}</bdi></p>}
         </div>
         <Badge variant="outline">{institutionStatuses[row.status][ar ? "ar" : "en"]}</Badge>
       </div>

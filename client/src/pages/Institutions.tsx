@@ -27,7 +27,7 @@ export default function Institutions() {
   return (
     <div className="min-h-screen bg-background">
       <Navbar showBack backTo="/" backLabel={t("common.backHome")} />
-      <main className="container max-w-6xl py-8 lg:py-16 grid lg:grid-cols-2 gap-8 lg:gap-16 items-start">
+      <main className="container max-w-6xl py-8 lg:py-16 grid lg:grid-cols-2 lg:grid-rows-[auto_1fr] gap-8 lg:gap-x-16 items-start">
         <div className="min-w-0">
           <p className="flex gap-2 items-center text-primary font-medium"><Building2 aria-hidden size={20} /> Digital IRB</p>
           <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight my-4">

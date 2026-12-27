@@ -1,4 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { emailVerifications } from "../drizzle/authSchema";
@@ -31,6 +34,7 @@ describe.skipIf(!isolated)("institutions, their members and the applicant's choi
   let owner: User, admin: User, mainSenior: User;
   const userIds: number[] = [];
   let ip = 0;
+  let files: string;
 
   const caller = (user: User | null, authLevel: "aal1" | "aal2" = "aal2") => router.createCaller({
     user: user && { ...user, authLevel }, req: { ip: `192.0.2.${++ip % 250}`, headers: {} }, res: {},
@@ -88,6 +92,9 @@ describe.skipIf(!isolated)("institutions, their members and the applicant's choi
   const read = async (id: number) => (await db.select().from(applications).where(eq(applications.id, id)))[0];
 
   beforeAll(async () => {
+    files = await mkdtemp(join(tmpdir(), "irb-institutions-"));
+    vi.stubEnv("UPLOADS_DIR", files);
+    vi.stubEnv("STORAGE_PROVIDER", "local");
     vi.stubEnv("IRB_INTAKE_MODE", "open");
     vi.stubEnv("IRB_ISSUANCE_ENABLED", "true");
     vi.stubEnv("MAIL_PROVIDER", "resend");
@@ -118,6 +125,7 @@ describe.skipIf(!isolated)("institutions, their members and the applicant's choi
       await db.delete(institutions).where(inArray(institutions.requestedByUserId, userIds));
       await db.delete(users).where(inArray(users.id, userIds));
     }
+    await rm(files, { recursive: true, force: true });
     vi.unstubAllEnvs();
   });
 

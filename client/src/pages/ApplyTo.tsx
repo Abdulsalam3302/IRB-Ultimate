@@ -33,7 +33,7 @@ export default function ApplyTo() {
             {home ? <div className="space-y-1">
               <p className="text-sm text-muted-foreground">{say("Apply for ethics review to", "طلب مراجعة أخلاقية لدى")}</p>
               <h1 className="text-2xl font-bold break-words">{ar ? home.nameAr || home.name : home.name}</h1>
-              {home.committeeName && <p className="break-words text-muted-foreground" dir="auto">{home.committeeName}</p>}
+              {home.committeeName && <p className="break-words text-muted-foreground"><bdi>{home.committeeName}</bdi></p>}
             </div> : <div className="space-y-2">
               <h1 className="text-xl font-semibold">{mainCommittee[ar ? "ar" : "en"]}</h1>
               <p role="status">{institutionMessages.committeeInactive[ar ? "ar" : "en"]}</p>

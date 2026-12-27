@@ -62,8 +62,8 @@ export function CommitteeChoice({ applicationId, value, disabled = false, onSave
       <button type="button" aria-pressed={saved === id} disabled={locked} onClick={() => choose(id)}
         className="flex min-h-11 w-full items-center gap-3 rounded-lg border p-3 text-start hover:bg-muted disabled:opacity-60 aria-pressed:border-primary aria-pressed:bg-primary/5">
         <Check aria-hidden className={`h-4 w-4 shrink-0 text-primary ${saved === id ? "" : "invisible"}`} />
-        <span className="min-w-0"><span className="block font-medium break-words" dir="auto">{title}</span>
-          {detail && detail !== title && <span className="block text-xs text-muted-foreground break-words" dir="auto">{detail}</span>}</span>
+        <span className="min-w-0"><span className="block font-medium break-words"><bdi>{title}</bdi></span>
+          {detail && detail !== title && <span className="block text-xs text-muted-foreground break-words"><bdi>{detail}</bdi></span>}</span>
       </button>
     </li>
   );
@@ -73,7 +73,7 @@ export function CommitteeChoice({ applicationId, value, disabled = false, onSave
         <Building2 aria-hidden className="h-5 w-5 shrink-0 text-primary" />
         <div className="min-w-0 grow basis-40">
           <h2 id={heading} className="text-xs text-muted-foreground">{say("Who reviews this application", "الجهة التي تراجع هذا الطلب")}</h2>
-          <p className="font-semibold break-words" aria-live="polite" dir="auto">{saved === null ? main : current ? nameOf(current) : say("Not available now", "غير متاحة حالياً")}</p>
+          <p className="font-semibold break-words" aria-live="polite"><bdi>{saved === null ? main : current ? nameOf(current) : say("Not available now", "غير متاحة حالياً")}</bdi></p>
         </div>
         {!disabled && !closed && <Button type="button" variant="outline" className="h-11" aria-expanded={open} disabled={save.isPending} onClick={() => setOpen(!open)}>
           {open ? say("Close", "إغلاق") : say("Change", "تغيير")}

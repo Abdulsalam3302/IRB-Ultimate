@@ -66,7 +66,7 @@ function Workspace() {
   return <>
     <header className="space-y-1">
       <h1 className="text-2xl font-bold break-words">{ar ? institution.nameAr || institution.name : institution.name}</h1>
-      {institution.committeeName && <p className="text-muted-foreground break-words" dir="auto">{institution.committeeName}</p>}
+      {institution.committeeName && <p className="text-muted-foreground break-words"><bdi>{institution.committeeName}</bdi></p>}
       <Button asChild className="h-11 mt-3"><Link href="/reviews">{say("Review applications", "مراجعة الطلبات")}</Link></Button>
     </header>
 
@@ -92,7 +92,7 @@ function Workspace() {
         {members.map(member => <li key={member.id} className="flex flex-wrap items-center gap-3 py-3">
           <div className="min-w-0 grow basis-48">
             <p className="font-medium break-words">{member.name || member.email}{member.isMe && ` (${say("you", "أنت")})`}</p>
-            <p className="text-sm text-muted-foreground"><bdi className="break-all">{member.email}</bdi></p>
+            <p className="text-sm text-muted-foreground"><bdi className="[overflow-wrap:anywhere]">{member.email}</bdi></p>
           </div>
           <Badge variant={member.isSenior ? "default" : "outline"}>{member.isSenior ? say("Senior", "عضو أول") : say("Member", "عضو")}</Badge>
           {!member.isMe && (removing === member.id

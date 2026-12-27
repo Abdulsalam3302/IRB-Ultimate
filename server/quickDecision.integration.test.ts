@@ -232,6 +232,8 @@ describe.skipIf(!isolated)("fast decisions on real submissions", () => {
 
   it("counts invited people and answers a full page with a fixed number of queries", async () => {
     const id = await f.submitted(applicant);
+    // The real first wave already ran. Replace it with a known ledger.
+    await (await f.db()).delete(reviewInvitations).where(eq(reviewInvitations.applicationId, id));
     await (await f.db()).insert(reviewInvitations).values([first, first, second].map((user, attempt) => ({ applicationId: id, round: 1, userId: user.id, attempt, wave: attempt, seat: "member" })));
     expect(await inQueue(admin, id)).toMatchObject({ invited: 2 });
     const pool = (await f.db() as unknown as { $client: Pool }).$client;

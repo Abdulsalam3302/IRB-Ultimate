@@ -1,3 +1,4 @@
+import { emailVerified } from "../services/emailVerification";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { and, asc, eq } from "drizzle-orm";
 import { TOTP } from "otpauth";
@@ -64,11 +65,11 @@ export async function spendCode(tx: Tx, authenticators: Awaited<ReturnType<typeo
 }
 
 /** True once the holder has shown they can read the account's mailbox.
- * INTEGRATOR: also accept a verified email address here (`emailVerified`). */
+ * A completed password reset or an entered email code both prove it. */
 export async function mailboxProven(tx: Tx, userId: number): Promise<boolean> {
   const [state] = await tx.select({ at: accountAuthState.mailboxProvenAt }).from(accountAuthState)
     .where(eq(accountAuthState.userId, userId));
-  return !!state?.at;
+  return !!state?.at || emailVerified(tx, userId);
 }
 
 /** Remove authenticators and unfinished attempts. The caller holds the account lock. */

@@ -50,7 +50,7 @@ describe("separate allowances for anonymous, applicant and staff traffic", () =>
     const statuses = await flood("/api/trpc/support.create", 400, n => ({ ip: `203.0.113.${n % 20}` }));
     expect(statuses.filter(s => s === 200)).toHaveLength(300); // the anonymous ceiling still protects the database
     expect(await call("/api/trpc/support.create", { ip: "192.0.2.9" })).toBe(429);
-    for (const path of ["application.submit", "decide.act", "admin.finalDecision", "institution.register", "admin.stats"]) {
+    for (const path of ["application.submit", "decide.act", "decide.act", "institution.register", "admin.stats"]) {
       expect(await call(`/api/trpc/${path}`, { session: "applicant", ip: "203.0.113.1" })).toBe(200);
       expect(await call(`/api/trpc/${path}`, { session: "staff", ip: "203.0.113.1" })).toBe(200);
     }

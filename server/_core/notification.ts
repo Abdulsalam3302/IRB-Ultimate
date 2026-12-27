@@ -89,7 +89,7 @@ export async function notifyOwner(
 
   // 5 second hard timeout. Without this, a stuck connection to the Forge
   // gateway hangs any tRPC mutation that calls notifyOwner — submit,
-  // directApproval, finalDecision, support.create all become unresponsive.
+  // decide.act, support.create all become unresponsive.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
 

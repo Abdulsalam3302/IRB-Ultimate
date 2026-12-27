@@ -163,7 +163,7 @@ export async function notifyCertificateIssued(applicantId: number, applicationId
     applicationId,
     type: "certificate_issued",
     title: "Certificate ready | الشهادة جاهزة",
-    message: `Your certificate (${irbNumber}) is ready to download. شهادتك جاهزة للتنزيل.`,
+    message: `Your certificate (${irbNumber}) is ready to download. Dates and conditions are in the responsible committee record. شهادتك جاهزة للتنزيل، والمدة والشروط في سجل اللجنة.`,
   });
 }
 

@@ -4,10 +4,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import * as database from "./db";
 import { aiSwarmReviews, applications, applicationVersions, auditLog, committeeMembers, notifications, reviewAssignments, users } from "../drizzle/schema";
 import { applicationScreeningJobs } from "../drizzle/screeningSchema";
-const mocks = vi.hoisted(() => ({ model: vi.fn(), reserve: vi.fn(), acknowledgement: vi.fn(), assignment: vi.fn() }));
+const mocks = vi.hoisted(() => ({ model: vi.fn(), reserve: vi.fn(), acknowledgement: vi.fn() }));
 vi.mock("./_core/llm", () => ({ invokeLLM: mocks.model, safeJsonParse: JSON.parse }));
 vi.mock("./_core/budget", () => ({ reserveLlmCall: mocks.reserve }));
-vi.mock("./emailService", () => ({ queueApplicationEmail: mocks.acknowledgement, enqueueAdministrativeEmail: mocks.assignment }));
+vi.mock("./emailService", () => ({ queueApplicationEmail: mocks.acknowledgement }));
 vi.mock("./literature", () => ({ searchLiterature: vi.fn(async () => ({ items: [] })), formatLiteratureForPrompt: vi.fn(() => ""), buildLiteratureQuery: vi.fn(() => "synthetic") }));
 import { STAGE1_REVIEW_FIELDS } from "./aiReview";
 import { STAGE2_FIELDS } from "./services/irb.validation";
@@ -52,6 +52,15 @@ async function fixture(options: { snapshot?: string; patch?: Record<string, unkn
   return { owner, reviewer, app, job, snapshot };
 }
 const jobRow = async (id: number) => (await db.select().from(applicationScreeningJobs).where(eq(applicationScreeningJobs.id, id)))[0];
+/** The applicant's receipt and the reviewer's invitation, each exactly once. The
+ * first wave also reaches seats and administrators from other fixtures. */
+async function expectOneNoticeEach(f: { app: number; owner: number; reviewer: number }) {
+  const rows = (await db.select().from(notifications).where(eq(notifications.applicationId, f.app)))
+    .filter(row => !row.title.startsWith("Screening flagged items"));
+  expect(rows.filter(row => row.userId === f.owner).map(row => row.type)).toEqual(["application_submitted"]);
+  expect(rows.filter(row => row.userId === f.reviewer).map(row => row.title)).toEqual([expect.stringContaining("Review invitation")]);
+  expect(new Set(rows.map(row => row.userId)).size).toBe(rows.length);
+}
 const due = async (id: number) => db.update(applicationScreeningJobs).set({ nextAttemptAt: new Date(Date.now() - 3000) }).where(eq(applicationScreeningJobs.id, id));
 
 describe.skipIf(!isolated)("durable submission screening with isolated SQL and synthetic providers", () => {
@@ -61,7 +70,6 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     mocks.reserve.mockResolvedValue({ ok: true });
     mocks.model.mockImplementation(async input => modelResponse(input.response_format.json_schema.name));
     mocks.acknowledgement.mockResolvedValue({ id: null, status: "disabled" });
-    mocks.assignment.mockResolvedValue({ id: null, status: "disabled" });
   });
   afterAll(async () => {
     if (appIds.length) {
@@ -92,7 +100,7 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     const publicResult = JSON.stringify(await getSubmissionScreeningStatus(f.app));
     expect(publicResult).not.toMatch(/snapshotJson|leaseToken|leaseUntil|notification|applicantId|worklist:/);
     expect(mocks.acknowledgement).toHaveBeenCalledWith({ applicationId: f.app, event: "submitted", eventId: `submission:${f.app}:version:1` });
-    expect((await db.select().from(notifications).where(eq(notifications.applicationId, f.app)))).toHaveLength(2);
+    await expectOneNoticeEach(f);
     expect(await runSubmissionScreeningBatch({ applicationId: f.app })).toEqual({ processed: 0 });
   });
   it.each([undefined, false, "true"])("routes to people without AI permission (%s) and blocks manual reruns", async allowAiScreening => {
@@ -274,8 +282,7 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     release(response(1)); expect((await stale).outcome).toBe("superseded");
     expect(await jobRow(f.job)).toEqual(completed);
     expect(mocks.model).toHaveBeenCalledTimes(1); expect(mocks.reserve).toHaveBeenCalledTimes(1);
-    const notices = await db.select().from(notifications).where(eq(notifications.applicationId, f.app));
-    expect(notices.filter(row => !row.title.startsWith("Screening flagged items"))).toHaveLength(2);
+    await expectOneNoticeEach(f);
   });
   it("rejects a superseded submission's in-flight model result", async () => {
     const f = await fixture();
@@ -299,7 +306,7 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     expect(mocks.model).toHaveBeenCalledTimes(4); expect(mocks.reserve).toHaveBeenCalledTimes(4);
     const log = await db.select().from(auditLog).where(eq(auditLog.applicationId, f.app));
     expect(log).toEqual([expect.objectContaining({ userId: null, action: "ai_submission_screened" })]);
-    expect((await db.select().from(notifications).where(eq(notifications.applicationId, f.app)))).toHaveLength(2);
+    await expectOneNoticeEach(f);
     expect(await jobRow(f.job)).toMatchObject({ status: "completed", attempts: 2, lastErrorCode: null });
     expect(JSON.stringify(await getSubmissionScreeningStatus(f.app))).not.toContain("Sensitive provider");
   });
@@ -312,7 +319,7 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     // Admin escalations depend on how many admins parallel suites have created; each admin is told at most once.
     const rows = await db.select().from(notifications).where(eq(notifications.applicationId, f.app));
     const escalations = rows.filter(row => row.title.startsWith("Screening flagged items"));
-    expect(rows.length - escalations.length).toBe(2);
+    await expectOneNoticeEach(f);
     expect(new Set(escalations.map(row => row.userId)).size).toBe(escalations.length);
   });
   it("rejects malformed snapshots and duplicate version jobs", async () => {

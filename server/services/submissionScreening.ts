@@ -6,6 +6,7 @@ import { z } from "zod";
 import { applicationScreeningJobs, type ApplicationScreeningJob } from "../../drizzle/screeningSchema";
 import { applications, applicationVersions, auditLog, notifications, users, type Application } from "../../drizzle/schema";
 import { getDb } from "../db";
+import { safeLogError } from "../_core/safeLog";
 import { queueApplicationEmail } from "../emailService";
 import { getColorFromScore, normalizeReviewJson, stageReviewPreflight, STAGE1_REVIEW_FIELDS, type AiReviewResult } from "../aiReview";
 import { evaluateStageSnapshot, stageReviewFingerprint, stageReviewInput, STAGE_REVIEW_VERSION } from "./applicationStageReview";
@@ -149,10 +150,11 @@ async function checkpoint(job: ApplicationScreeningJob, result: Record<string, u
 }
 
 async function queueSubmissionNotices(job: ApplicationScreeningJob) {
-  const eventId = `submission:${job.applicationId}:version:${job.applicationVersion}`;
-  const acknowledgement = await queueApplicationEmail({ applicationId: job.applicationId, event: "submitted", eventId });
-  // The first wave goes out now. The invitation worker repeats it if this fails.
-  const invitations = await runInvitations(new Date(), [job.applicationId]);
+  // The first wave goes out now. If it fails, the invitation worker sends it within a minute.
+  const invitations = await runInvitations(new Date(), [job.applicationId])
+    .catch(error => { console.warn("[invitations] First wave left to the worker", safeLogError(error)); return null; });
+  const acknowledgement = await queueApplicationEmail({ applicationId: job.applicationId, event: "submitted",
+    eventId: `submission:${job.applicationId}:version:${job.applicationVersion}` });
   return { acknowledgement: { status: acknowledgement.status, id: acknowledgement.id }, invitations };
 }
 

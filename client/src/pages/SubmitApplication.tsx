@@ -596,7 +596,7 @@ export default function SubmitApplication() {
                       }
                       onClick={() => setLocation(`/apply/${appId}/stage2`)}
                     >
-                      <ArrowLeft className="h-4 w-4 me-1" />
+                      <ArrowLeft className="h-4 w-4 me-1 rtl:rotate-180" />
                       {isAr ? "تعديل البروتوكول" : "Edit protocol"}
                     </Button>
                     {receipt?.current ? (

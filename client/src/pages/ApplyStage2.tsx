@@ -631,7 +631,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                     field => (
                       <div
                         key={field.key}
-                        className={`space-y-2 min-w-0 ${field.key === "methodology" ? "sm:col-span-2" : ""}`}
+                        className={`space-y-2 min-w-0 ${["researchObjectives", "methodology", "sampleSize", "exclusionCriteria"].includes(field.key) ? "sm:col-span-2" : ""}`}
                       >
                         <Label htmlFor={field.key}>
                           {isAr ? field.ar : field.en}
@@ -993,7 +993,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                 }
                 disabled={submissionLocked || leaving}
               >
-                <ArrowLeft className="h-4 w-4" />
+                <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
                 {isAr ? "رجوع" : "Back"}
               </Button>
               <Button
@@ -1006,7 +1006,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                 {leaving ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <ArrowRight className="h-4 w-4" />
+                  <ArrowRight className="h-4 w-4 rtl:rotate-180" />
                 )}
                 {import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
                   ? isAr ? "متابعة إلى خيارات المراجعة" : "Continue to review options"

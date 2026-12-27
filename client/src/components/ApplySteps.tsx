@@ -1,4 +1,3 @@
-import { Check } from "lucide-react";
 import type { DraftSaveStatus } from "@/lib/draftSaver";
 
 const steps = [
@@ -32,7 +31,7 @@ export function ApplySteps({ current, isAr, disabled, go }: {
                   index <= at ? "border-primary" : "border-muted"
                 } ${here ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground"}`}
               >
-                {index < at ? <Check className="size-4 shrink-0 text-primary" aria-hidden /> : <span aria-hidden>{index + 1}</span>}
+                <span aria-hidden>{index + 1}</span>
                 {isAr ? step.ar : step.en}
               </button>
             </li>

@@ -217,7 +217,7 @@ export function FormalSubmission({
               : "I agree that an external AI provider checks the text of this version. Processing may occur outside Saudi Arabia. The text has no participant names, ID numbers or confidential information. Files and contact details are not sent."}
           </span>
         </label>
-        <PrivacyNoticeLink />
+        <p className="text-sm"><PrivacyNoticeLink /></p>
         {readiness.readyToConfirm && !key && !busy && (
           <p role="alert" className="text-sm">
             {isAr

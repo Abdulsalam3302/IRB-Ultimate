@@ -4,7 +4,7 @@ import { notifications } from "../drizzle/schema";
 import { eq, desc, and, count } from "drizzle-orm";
 import { notifyOwner } from "./_core/notification";
 import { queueApplicationEmail } from "./email/events";
-export { queueWelcomeEmail, queuePasswordResetEmail, queueApplicationEmail, enqueueAdministrativeEmail } from "./email/events";
+export { queueWelcomeEmail, queuePasswordResetEmail, queueApplicationEmail, queueReviewEmail, enqueueAdministrativeEmail } from "./email/events";
 export { listEmailDeliveries, runEmailOutboxBatch, startEmailOutboxWorker, cancelAccountEmails, cancelPendingPasswordResetEmails } from "./email/outbox";
 export { registerEmailRoutes } from "./email/routes";
 
@@ -140,8 +140,8 @@ export async function notifyAdminApproved(applicantId: number, applicationId: nu
     userId: applicantId,
     applicationId,
     type: "admin_approved",
-    title: "IRB Application Approved!",
-    message: `Congratulations! Your application has been approved. Your IRB number is ${irbNumber}. Check your dashboard for the recorded decision and current document availability.`,
+    title: "Study approved | تمت الموافقة على الدراسة",
+    message: `Your study is approved. Number: ${irbNumber}. تمت الموافقة على دراستك.`,
   });
   await queueApplicationEmail({ applicationId, event: "approved" });
 }
@@ -162,8 +162,8 @@ export async function notifyCertificateIssued(applicantId: number, applicationId
     userId: applicantId,
     applicationId,
     type: "certificate_issued",
-    title: "IRB Certificate Issued",
-    message: `Your IRB certificate (${irbNumber}) has been generated and is ready for download. Confirm the approved duration, conditions, and renewal requirements in the responsible committee record.`,
+    title: "Certificate ready | الشهادة جاهزة",
+    message: `Your certificate (${irbNumber}) is ready to download. شهادتك جاهزة للتنزيل.`,
   });
 }
 
@@ -172,8 +172,8 @@ export async function notifyApplicationRetracted(applicantId: number, applicatio
     userId: applicantId,
     applicationId,
     type: "admin_rejected",
-    title: "IRB Approval Retracted",
-    message: `Your IRB approval (${irbNumber}) has been RETRACTED. Reason: ${reason}. Check your dashboard for the retraction notice and recorded instructions. All ongoing research activities under this IRB number must cease immediately. The retraction is publicly visible on the verification page.`,
+    title: "Approval withdrawn | تم سحب الموافقة",
+    message: `Your approval (${irbNumber}) was withdrawn. Please stop the study now. Reason: ${reason} تم سحب الموافقة على دراستك. يرجى إيقاف الدراسة الآن.`,
   });
   await queueApplicationEmail({ applicationId, event: "retracted" });
 

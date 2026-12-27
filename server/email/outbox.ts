@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-import { getDb, type DatabaseTransaction } from "../db";
+import { awaitingDecision, getDb, type DatabaseTransaction } from "../db";
+import { notVoted } from "../services/workControl";
+import { quietUntil } from "../../shared/decisionTiming";
 import {
   applications,
   emailDeliveryEvents,
@@ -13,12 +15,14 @@ import {
 } from "../../drizzle/schema";
 import { consumeRateLimit } from "../_core/requestLimits";
 import { passwordResetTokens } from "../../drizzle/authSchema";
-import { mailConfig, normalizedEmail } from "./config";
+import { mailConfig, mailDay, normalizedEmail } from "./config";
 import { decryptMail, encryptMail, recipientHash } from "./crypto";
 import {
   mailPayloadSchema,
+  reviewMail,
   validatePdfAttachment,
   type MailPayload,
+  type ReviewCall,
 } from "./templates";
 import { sendMail, transportHash, type DeliveryResult } from "./transport";
 import {
@@ -213,6 +217,76 @@ export async function cancelAccountEmails(
     );
 }
 
+const reviewKind = "review_invitation";
+
+/** Which of these applications still wait for this person's review. */
+async function stillOpen(
+  tx: Pick<DatabaseTransaction, "select">,
+  userId: number,
+  review: ReviewCall
+) {
+  const rows = await tx
+    .select({ id: applications.id, round: applications.submissionCount })
+    .from(applications)
+    .where(
+      and(
+        inArray(
+          applications.id,
+          review.applications.map(app => app.id)
+        ),
+        awaitingDecision,
+        notVoted(userId)
+      )
+    );
+  return review.applications.filter(app =>
+    rows.some(row => row.id === app.id && row.round === app.round)
+  );
+}
+
+const closed = {
+  status: sql`CASE WHEN ${emailOutbox.firstDispatchAt} IS NOT NULL THEN 'unknown' ELSE 'cancelled' END`,
+  payload: null,
+  leaseToken: null,
+  lastCode: "review_no_longer_needed",
+};
+
+/** Clear calls to review that wait for morning or for tomorrow's allowance once
+ * their applications are decided. Mail due now is checked when it is sent. */
+export async function cancelClosedReviewMail(now = new Date()) {
+  const config = mailConfig();
+  if (!config) return 0;
+  const db = await database();
+  const rows = await db
+    .select()
+    .from(emailOutbox)
+    .where(
+      and(
+        eq(emailOutbox.status, "queued"),
+        gt(emailOutbox.nextAttemptAt, now),
+        eq(emailOutbox.kind, reviewKind)
+      )
+    )
+    .limit(200);
+  let cancelled = 0;
+  for (const row of rows) {
+    let review: ReviewCall | undefined;
+    try {
+      review = mailPayloadSchema.parse(
+        decryptMail(row.payload!, row.id, config)
+      ).review;
+    } catch {
+      continue; // The send step retires an unreadable message.
+    }
+    if (!review || (await stillOpen(db, row.userId, review)).length) continue;
+    await db
+      .update(emailOutbox)
+      .set(closed)
+      .where(and(eq(emailOutbox.id, row.id), eq(emailOutbox.status, "queued")));
+    cancelled++;
+  }
+  return cancelled;
+}
+
 async function claim() {
   const db = await database(),
     now = new Date();
@@ -226,7 +300,7 @@ async function claim() {
       )
     )
     .orderBy(
-      sql`CASE WHEN ${emailOutbox.category} = 'bulk' THEN 2 WHEN ${emailOutbox.kind} = 'password_reset' THEN 0 ELSE 1 END`,
+      sql`CASE WHEN ${emailOutbox.kind} = ${reviewKind} THEN 3 WHEN ${emailOutbox.category} = 'bulk' THEN 2 WHEN ${emailOutbox.kind} = 'password_reset' THEN 0 ELSE 1 END`,
       emailOutbox.createdAt,
       emailOutbox.id
     )
@@ -411,6 +485,46 @@ export async function runEmailOutboxBatch(
       processed++;
       continue;
     }
+    if ((row.kind === reviewKind) !== !!payload.review) {
+      await settle(row, { outcome: "failed", code: "review_binding_invalid" });
+      processed++;
+      continue;
+    }
+    if (payload.review) {
+      const open = await stillOpen(db, row.userId, payload.review);
+      if (!open.length) {
+        await db.update(emailOutbox).set(closed).where(where);
+        processed++;
+        continue;
+      }
+      const morning = payload.review.urgent ? null : quietUntil(new Date());
+      if (morning) {
+        await db
+          .update(emailOutbox)
+          .set({
+            status: "queued",
+            leaseToken: null,
+            nextAttemptAt: nextAttempt(row, morning.getTime() - Date.now()),
+            lastCode: "quiet_hours",
+          })
+          .where(where);
+        processed++;
+        continue;
+      }
+      // Count only what is still open. A replay must keep its first content.
+      if (
+        open.length < payload.review.applications.length &&
+        !row.firstDispatchAt
+      ) {
+        payload = reviewMail(
+          payload.to,
+          { ...payload.review, applications: open },
+          config
+        );
+        row.payload = encryptMail(payload, row.id, config);
+        await db.update(emailOutbox).set({ payload: row.payload }).where(where);
+      }
+    }
     if (payload.decision) {
       const [app] = await db
         .select()
@@ -494,8 +608,10 @@ export async function runEmailOutboxBatch(
         ? await consumeRateLimit(
             "mail-daily",
             "platform",
-            config.dailyLimit,
-            86400_000
+            // Everyone shares one counter. Calls to review stop early, so the
+            // rest of the day always has room for codes and certificates.
+            payload.review ? config.reviewCeiling : config.dailyLimit,
+            mailDay
           )
         : bulk;
     if (!pace.allowed || !bulk.allowed || !daily.allowed) {
@@ -558,6 +674,13 @@ export async function runEmailOutboxBatch(
             .where(where);
           return false;
         }
+      }
+      if (
+        payload.review &&
+        !(await stillOpen(tx, row.userId, payload.review)).length
+      ) {
+        await tx.update(emailOutbox).set(closed).where(where);
+        return false;
       }
       // Rendering, rate checks or a database lock can span a deadline.
       const dispatchTime = new Date();
@@ -756,6 +879,6 @@ export function startEmailOutboxWorker() {
   outboxPoller = poller;
   return () => {
     if (outboxPoller === poller) outboxPoller = null;
-    void poller.stop();
+    return poller.stop();
   };
 }

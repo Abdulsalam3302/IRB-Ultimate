@@ -18,7 +18,7 @@ IRB Saudi Arabia (repository: IRB Ultimate) is a bilingual Arabic/English resear
 - Generates status-aware PDF/DOCX decision records, draft proposals, and bilingual resource templates. Public decision copies are redacted and require recorded human provenance; legacy automated approvals are not retroactively attested.
 - Protects confidential screening results. Applicants see progress while assigned reviewers can inspect findings and deterministic checks.
 - Helps applicants exceed the minimum with instant, bilingual pre-submission quality tips and a coaching chat assistant.
-- Runs a 24-hour first-review service standard: 24-hour assignment windows, due-soon reminders, automatic renewal/reassignment of lapsed assignments (least-loaded independent reviewer first) and administrator escalation, with measured results in Observability.
+- Runs a 24-hour first-review service standard: the application's own committee is invited in fair turns every 15 minutes until the decision, administrators are alerted after one hour and again after 24 hours, with measured results in Observability.
 - Exposes public information for search/answer engines and read-only browser WebMCP tools and authenticated server MCP workflow tools (including draft edits and, only when authorized, submission). Automation receives no authority to approve research or bypass authentication.
 
 ## Runtime and local setup

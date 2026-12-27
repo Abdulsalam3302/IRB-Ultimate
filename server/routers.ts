@@ -34,7 +34,7 @@ import { runApplicationStageReview } from "./services/applicationStageReview";
 import { mailAdminRouter } from "./email/adminRouter";
 import { chatApplicationTurn } from "./services/chatApplication.service";
 import { formalScreeningQueue, applicantScreeningView, currentScreeningJob, decodeSubmissionScreening, wakeSubmissionScreeningWorker } from "./services/submissionScreening";
-import { reassignExpiredReviews } from "./services/reviewSla";
+import { expireLapsedReviews } from "./services/reviewSla";
 import { ownerStatistics } from "./services/ownerStatistics";
 import { advisoryEnabled, draftOnly as intakeIsRestricted } from "./services/intake";
 import { advisoryQueue, advisoryStatus, submitAdvisory, respondAdvisory } from "./services/advisory";
@@ -1503,11 +1503,10 @@ const adminRouter = router({
     return db.getResearchTypeDistribution();
   }),
 
-  // Expire lapsed assignments and reassign (also runs automatically every 30 minutes).
-  expireAndReassignReviews: adminProcedure.mutation(async ({ ctx }) => {
-    const result = await reassignExpiredReviews(ctx.user.id);
-    return { expired: result.expired, reassigned: result.reassigned + result.renewed };
-  }),
+  // Expire lapsed assignments (also runs every 30 minutes). Nothing is reassigned:
+  // the whole committee is invited in turns and nobody needs an assignment to vote.
+  expireAndReassignReviews: adminProcedure.mutation(async ({ ctx }) =>
+    ({ expired: await expireLapsedReviews(ctx.user.id), reassigned: 0 })),
   // ─── Continuing-review cron — runs daily, sends a reminder for any
   //   approved IRB whose anniversary is within `daysAhead` (default 30)
   //   and creates an in-app notification + audit entry. Idempotent

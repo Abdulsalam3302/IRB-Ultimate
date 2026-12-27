@@ -488,6 +488,7 @@ async function processAction(
     await enqueueAdministrativeEmail({
       userId: recipient,
       eventId: `revision:${cmd.applicationId}:round:${cmd.round}`,
+      path: `/application/${cmd.applicationId}`,
       category: "transactional",
       subjectEn: "Application changes requested",
       subjectAr: "تعديلات مطلوبة على طلبك",

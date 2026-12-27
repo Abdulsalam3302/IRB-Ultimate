@@ -107,15 +107,18 @@ export async function submissionEvidence(tx: Tx, app: Application, lock = false)
   return readEvidence(app, await draftRevision(tx, app), version?.number ?? null, job);
 }
 
-/** Independent votes that count now, oldest first, for one or many applications. */
-export function liveVotes(tx: Tx, ids: number[]) {
-  return tx.select({ applicationId: applications.id, userId: users.id, name: users.name, status: reviewAssignments.status, comments: reviewAssignments.comments })
+/** Independent votes that count now, oldest first, for one or many applications.
+ * `lock` reads the newest committed votes. TiDB fixes a plain read at the start of
+ * the transaction, so two members voting together would each miss the other. */
+export function liveVotes(tx: Tx, ids: number[], lock = false) {
+  const query = tx.select({ applicationId: applications.id, userId: users.id, name: users.name, status: reviewAssignments.status, comments: reviewAssignments.comments })
     .from(reviewAssignments)
     .innerJoin(applications, eq(applications.id, reviewAssignments.applicationId))
     .innerJoin(committeeMembers, and(eq(committeeMembers.id, reviewAssignments.committeeMemberId), eligibleSeat, sameCommittee))
     .innerJoin(users, and(eq(users.id, committeeMembers.userId), humanAccount, independent(users.id)))
     .where(and(inArray(reviewAssignments.applicationId, ids), inArray(reviewAssignments.status, ["approved", "rejected"])))
     .orderBy(reviewAssignments.respondedAt, reviewAssignments.id);
+  return lock ? query.for("update") : query;
 }
 /** One person has one vote, whatever seats they have held. */
 export const onePerPerson = <T extends { userId: number }>(rows: T[]) => [...new Map(rows.map(row => [row.userId, row])).values()];
@@ -147,7 +150,7 @@ async function castVote(tx: Tx, app: Application, seatId: number, input: QuickDe
 /** The names people typed when they voted. An account can have several users. */
 async function typedNames(tx: Tx, app: Application, decision: QuickDecision["decision"]) {
   const rows = await tx.select({ userId: auditLog.userId, details: auditLog.details }).from(auditLog)
-    .where(and(eq(auditLog.applicationId, app.id), eq(auditLog.action, `review_${decision}`))).orderBy(auditLog.id);
+    .where(and(eq(auditLog.applicationId, app.id), eq(auditLog.action, `review_${decision}`))).orderBy(auditLog.id).for("update");
   const names = new Map<number, string>();
   for (const row of rows) try {
     const saved = JSON.parse(row.details ?? "");
@@ -186,12 +189,12 @@ export async function decideQuickly(userId: number, input: QuickDecision) {
     const signer = input.signerName || actor.name || null;
     const actorRole = actor.level === "administrator" ? "admin" as const : actor.level === "senior" ? "senior" as const : "committee" as const;
     let route: DecisionRoute = actor.level === "administrator" ? "administrator" : "senior";
-    let votes = onePerPerson(await liveVotes(tx, [app.id]));
+    let votes = onePerPerson(await liveVotes(tx, [app.id], true));
     if (actor.level === "member") {
       if (votes.some(vote => vote.userId === userId))
         throw new TRPCError({ code: "CONFLICT", message: "Your vote is already recorded." });
       await castVote(tx, app, actor.seatId!, input, now);
-      votes = onePerPerson(await liveVotes(tx, [app.id]));
+      votes = onePerPerson(await liveVotes(tx, [app.id], true));
       const agreed = votes.filter(vote => vote.status === input.decision).length;
       await tx.insert(auditLog).values({ applicationId: app.id, userId, actorRole, action: `review_${input.decision}`,
         details: JSON.stringify({ round: app.submissionCount, signer, reason: input.reason, screeningRoute: evidence.route }) });

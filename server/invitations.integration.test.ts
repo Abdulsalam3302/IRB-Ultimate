@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("./email/transport", async actual => ({ ...(await actual<typeof import("./email/transport")>()), sendMail: mocks.send }));
@@ -56,8 +56,10 @@ const decide = (id: number) => db.update(applications).set({ status: "approved",
 
 describe.skipIf(!isolated)("fair invitations until a decision", () => {
   beforeAll(async () => { db = (await database.getDb())!; });
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    // Days repeat between runs of this suite, so the daily counters start at zero.
+    await db.execute(sql`DELETE FROM request_limits`);
     mocks.send.mockImplementation(async () => ({ outcome: "accepted", providerId: `synthetic_${randomUUID()}` }));
     vi.useFakeTimers({ toFake: ["Date"] });
     day += 10 * 86400_000;

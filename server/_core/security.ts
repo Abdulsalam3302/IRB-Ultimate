@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { safeLogError } from "./safeLog";
 import type { Express, Request, Response, NextFunction, RequestHandler } from "express";
 import { ENV } from "./env";
@@ -8,19 +9,45 @@ import { captureException } from "./observability";
 /**
  * Lightweight security middleware — no extra deps.
  *  - Sets sensible response headers
- *  - Shared persistent rate limits on /api/* (pseudonymous per-IP counters)
+ *  - Shared persistent rate limits on /api/* (pseudonymous counters)
  *  - Top-level error handler that hides stack traces in production
  */
 
+/** Who is asking, taken from a verified session. A header or an invalid cookie counts as anonymous. */
+export type Caller =
+  | { kind: "anonymous" }
+  | { kind: "user" | "staff"; id: number };
+const ANONYMOUS: Caller = { kind: "anonymous" };
+const callers = new WeakMap<Request, Caller>();
+export const callerOf = (req: Request): Caller => callers.get(req) ?? ANONYMOUS;
+
 const RATE_WINDOW_MS = 60_000; // 1 minute
-const RATE_LIMIT = 200; // requests per window per IP for /api/*
-// Tighter limit for expensive routes (LLM, upload).
-const STRICT_RATE_LIMIT = 30;
-// Hardest limit for auth surfaces — these need brute-force resistance not
-// throughput. 5/min/IP is generous for legitimate humans but kills code-
-// stuffing scripts (SA-03).
+/**
+ * Procedures per minute. Each kind of caller has its own counters, so a flood of
+ * anonymous traffic can only exhaust the anonymous ones. `each` is per network
+ * for anonymous callers and per account for everyone else. `all` caps the whole
+ * group for expensive work, which bounds what the database can be asked to do.
+ */
+const LIMITS = {
+  anonymous: { general: 300, strict: 30, strictAll: 300 },
+  user: { general: 600, strict: 30, strictAll: 900 },
+  staff: { general: 1200, strict: 120, strictAll: 3000 },
+} as const;
+// Free accounts opened from one network cannot together use up the applicants' allowance.
+const USER_NETWORK_STRICT = 300;
+// Anonymous reads have no other shared ceiling. Counted in this process, without a database write.
+const ANONYMOUS_PROCESS_CEILING = 3000;
+// Sign-in, sign-up and recovery need brute-force resistance, not throughput (SA-03).
+// Wrong passwords are limited separately and more tightly in nativeAuth.ts.
 // Production stays tight; local/e2e needs headroom for multi-role sweeps.
+const LOGIN_RATE_LIMIT = ENV.isProduction ? 10 : 60;
 const AUTH_RATE_LIMIT = ENV.isProduction ? 5 : 60;
+const LOGIN_GLOBAL_LIMIT = 600;
+const AUTH_GLOBAL_LIMIT = 120;
+const STAFF_TOTP_LIMIT = 40;
+/** Shared with the tRPC adapter in index.ts. */
+export const MAX_TRPC_BATCH = 10;
+
 const STRICT_ROUTES = [
   "/api/trpc/application.uploadFile",
   "/api/trpc/application.uploadChunk",
@@ -33,6 +60,12 @@ const STRICT_ROUTES = [
   "/api/trpc/system.aiStatus",
   "/api/trpc/admin.finalDecision",
   "/api/trpc/admin.addCommitteeMember",
+  "/api/trpc/decide.act",
+  "/api/trpc/institution.register",
+  "/api/trpc/institution.addMember",
+  "/api/trpc/access.requestReset",
+  "/api/trpc/access.resetAuthenticators",
+  "/api/trpc/access.signOutAccount",
   "/api/trpc/application.runStage1Review",
   "/api/trpc/application.runStage2Review",
   "/api/trpc/application.aiEnhanceStage1",
@@ -53,30 +86,61 @@ const STRICT_ROUTES = [
   "/api/trpc/analytics.ingest",
   "/api/export",
 ];
+const LOGIN_ROUTE = "/api/auth/login";
+const STAFF_TOTP_ROUTE = "/api/auth/staff-totp";
 const AUTH_ROUTES = [
   "/api/sign-in",
   "/api/dev/login",
   "/api/auth/register",
-  "/api/auth/login",
-  "/api/auth/staff-totp",
+  LOGIN_ROUTE,
+  STAFF_TOTP_ROUTE,
   "/api/auth/forgot-password",
   "/api/auth/reset-password",
   "/api/auth/supabase/session",
   "/api/oauth/callback",
   "/api/oauth/start",
 ];
+const under = (path: string, route: string) => path === route || path.startsWith(route + "/");
 
-/** Only Express may resolve trusted proxy hops. Never accept the leftmost caller-supplied XFF. */
+/** The network a request comes from. Only Express may resolve trusted proxy hops:
+ * never accept the leftmost caller-supplied XFF. One IPv6 customer holds a whole
+ * /64, so counting single addresses would hand out unlimited fresh allowances. */
 export function clientIpKey(req: Request): string {
-  return req.ip || req.socket.remoteAddress || "unknown";
+  const address = (req.ip || req.socket.remoteAddress || "unknown").replace(/%.*$/, "").toLowerCase();
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(address);
+  if (mapped) return mapped[1]!;
+  if (isIP(address) !== 6) return address;
+  // The URL parser gives one canonical spelling, including embedded IPv4 forms.
+  const canonical = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  const [head, tail] = canonical.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = canonical.includes("::")
+    ? [...left, ...Array<string>(8 - left.length - right.length).fill("0"), ...right] : left;
+  if (groups.slice(0, 5).every(g => g === "0") && groups[5] === "ffff") {
+    const [high, low] = [parseInt(groups[6]!, 16), parseInt(groups[7]!, 16)];
+    return [high >> 8, high & 255, low >> 8, low & 255].join(".");
+  }
+  return `${groups.slice(0, 4).join(":")}::/64`;
 }
 
-/** Match the Express adapter's final-segment procedure lookup, including batches.
- * Policy checks must see every procedure the downstream adapter can execute.
- */
+/** The procedures a tRPC URL runs, read exactly as the adapter reads them: the
+ * final path segment, decoded once, split on commas. Null means the name can
+ * never be a procedure (broken or repeated encoding, or too many of them). */
+export function trpcProcedures(path: string): string[] | null {
+  const segment = path.slice(path.lastIndexOf("/") + 1);
+  if (!segment) return [];
+  let decoded: string;
+  try { decoded = decodeURIComponent(segment); } catch { return null; }
+  const procedures = decoded.split(",");
+  return procedures.length <= MAX_TRPC_BATCH && procedures.every(name => /^[A-Za-z0-9_.-]{1,128}$/.test(name))
+    ? procedures : null;
+}
+
+/** Policy checks must see every procedure the downstream adapter can execute. */
 function trpcRoutePaths(path: string): string[] | null {
   if (!path.startsWith("/api/trpc/")) return null;
-  return path.slice(path.lastIndexOf("/") + 1).split(",").map(procedure => `/api/trpc/${procedure}`);
+  return (trpcProcedures(path) ?? []).map(procedure => `/api/trpc/${procedure}`);
 }
 
 export function isUploadRequestPath(path: string): boolean {
@@ -85,12 +149,19 @@ export function isUploadRequestPath(path: string): boolean {
   ) ?? false;
 }
 
+const isStrict = (path: string) => STRICT_ROUTES.some(strict => under(path, strict));
+
 export function rateScope(path: string): "auth" | "strict" | "general" {
-  if (AUTH_ROUTES.some(p => path === p || path.startsWith(p + "/"))) return "auth";
+  if (AUTH_ROUTES.some(p => under(path, p))) return "auth";
   // A comma-separated tRPC batch must not bypass the expensive-route policy.
+  return (trpcRoutePaths(path) ?? [path]).some(isStrict) ? "strict" : "general";
+}
+
+/** Every procedure in a batch pays, so ten in one request cost the same as ten requests. */
+export function requestCost(path: string): { strict: number; general: number } {
   const paths = trpcRoutePaths(path) ?? [path];
-  if (paths.some(p => STRICT_ROUTES.some(strict => p === strict || p.startsWith(strict + "/")))) return "strict";
-  return "general";
+  const strict = paths.filter(isStrict).length;
+  return { strict, general: strict ? paths.length - strict : Math.max(1, paths.length) };
 }
 
 /**
@@ -104,34 +175,86 @@ export function normalizeApiPath(path: string): string {
   return path;
 }
 
-async function rateLimit(req: Request, res: Response, next: NextFunction) {
-  const apiPath = normalizeApiPath(req.path);
-  // Authenticated local-disk downloads (/uploads, dev and single-host installs) share the general budget.
-  const isUpload = /^\/uploads\//i.test(req.path);
-  if ((!apiPath.startsWith("/api/") && !isUpload) || ["/api/health", "/api/ready"].includes(apiPath)) return next();
-  if (req.method === "OPTIONS") return next();
-  const scope = isUpload ? "general" : rateScope(apiPath);
-  const limit = scope === "auth" ? AUTH_RATE_LIMIT : scope === "strict" ? STRICT_RATE_LIMIT : RATE_LIMIT;
-  try {
-    // Reject an exhausted caller before charging shared capacity. Otherwise one
-    // already-blocked IP can repeatedly drain the global allowance for everyone.
-    const result = await consumeRateLimit(`api-${scope}`, clientIpKey(req), limit, RATE_WINDOW_MS);
-    if (!result.allowed) {
-      res.setHeader("Retry-After", result.retryAfter);
-      if (result.unavailable) res.setHeader("X-Service-State", "maintenance");
-      res.status(result.unavailable ? 503 : 429).json({ error: result.unavailable ? "Service temporarily unavailable" : "Too many requests" });
+type Charge = { scope: string; identity: string; limit: number; cost: number };
+
+/** The counters one request must pass, narrowest first. An exhausted caller is
+ * turned away before it can drain a shared counter. */
+function charges(path: string, isUpload: boolean, caller: Caller, network: string): Charge[] {
+  if (!isUpload && rateScope(path) === "auth") {
+    // Verifying a code needs a session, so strangers cannot use up a colleague's attempts.
+    if (under(path, STAFF_TOTP_ROUTE) && caller.kind !== "anonymous")
+      return [{ scope: "api-auth-totp", identity: String(caller.id), limit: STAFF_TOTP_LIMIT, cost: 1 }];
+    const login = under(path, LOGIN_ROUTE);
+    // Sign-in has its own counters: a flood of recovery or sign-up requests must not stop it.
+    const scope = login ? "auth" : "auth-other";
+    return [
+      { scope: `api-${scope}`, identity: network, limit: login ? LOGIN_RATE_LIMIT : AUTH_RATE_LIMIT, cost: 1 },
+      { scope: `api-global-${scope}`, identity: "all", limit: login ? LOGIN_GLOBAL_LIMIT : AUTH_GLOBAL_LIMIT, cost: 1 },
+    ];
+  }
+  const cost = isUpload ? { strict: 0, general: 1 } : requestCost(path);
+  const limits = LIMITS[caller.kind];
+  const signedIn = caller.kind !== "anonymous";
+  const suffix = signedIn ? `-${caller.kind}` : "";
+  const identity = signedIn ? String(caller.id) : network;
+  const list: Charge[] = [];
+  if (cost.general) list.push({ scope: `api-general${suffix}`, identity, limit: limits.general, cost: cost.general });
+  if (cost.strict) {
+    list.push({ scope: `api-strict${suffix}`, identity, limit: limits.strict, cost: cost.strict });
+    if (caller.kind === "user")
+      list.push({ scope: "api-strict-user-network", identity: network, limit: USER_NETWORK_STRICT, cost: cost.strict });
+    list.push({ scope: `api-global-strict${suffix}`, identity: "all", limit: limits.strictAll, cost: cost.strict });
+  }
+  return list;
+}
+
+function createRateLimit(classify: (req: Request) => Promise<Caller>): RequestHandler {
+  // Callers already over their limit are refused from memory for the rest of the
+  // minute. A flood then costs the database nothing.
+  const exhausted = new Map<string, number>();
+  let anonymousWindow = 0;
+  let anonymousCount = 0;
+  return async (req, res, next) => {
+    const apiPath = normalizeApiPath(req.path);
+    // Authenticated local-disk downloads (/uploads, dev and single-host installs) share the general budget.
+    const isUpload = /^\/uploads\//i.test(req.path);
+    if ((!apiPath.startsWith("/api/") && !isUpload) || ["/api/health", "/api/ready"].includes(apiPath)) return next();
+    if (req.method === "OPTIONS") return next();
+    if (apiPath.startsWith("/api/trpc/") && !trpcProcedures(apiPath)) {
+      res.status(400).json({ error: "Invalid request path" });
       return;
     }
-    if (scope === "auth" || scope === "strict") {
-      const global = await consumeRateLimit(`api-global-${scope}`, "all", scope === "auth" ? 120 : 300, RATE_WINDOW_MS);
-      if (!global.allowed) {
-        res.setHeader("Retry-After", global.retryAfter);
-        res.status(global.unavailable ? 503 : 429).json({ error: global.unavailable ? "Service temporarily unavailable" : "Too many requests" });
-        return;
+    const refuse = (retryAfter: number, unavailable?: boolean) => {
+      res.setHeader("Retry-After", retryAfter);
+      if (unavailable) res.setHeader("X-Service-State", "maintenance");
+      res.status(unavailable ? 503 : 429).json({ error: unavailable ? "Service temporarily unavailable" : "Too many requests" });
+    };
+    try {
+      let caller = ANONYMOUS;
+      try { caller = await classify(req); } catch { /* An unverified session has no privileges here. */ }
+      callers.set(req, caller);
+      const now = Date.now();
+      for (const { scope, identity, limit, cost } of charges(apiPath, isUpload, caller, clientIpKey(req))) {
+        const memo = `${scope}:${identity}`;
+        const until = exhausted.get(memo) ?? 0;
+        if (until > now) return refuse(Math.ceil((until - now) / 1000));
+        const result = await consumeRateLimit(scope, identity, limit, RATE_WINDOW_MS, cost);
+        if (result.allowed) continue;
+        if (!result.unavailable && cost === 1) {
+          if (exhausted.size >= 10_000) exhausted.clear();
+          exhausted.set(memo, now + result.retryAfter * 1000);
+        }
+        return refuse(result.retryAfter, result.unavailable);
       }
-    }
-    next();
-  } catch (err) { next(err); }
+      // Reads only: a flood of page views must not stop anyone from signing in.
+      if (caller.kind === "anonymous" && rateScope(apiPath) === "general") {
+        const minute = Math.floor(now / RATE_WINDOW_MS);
+        if (minute !== anonymousWindow) { anonymousWindow = minute; anonymousCount = 0; }
+        if (++anonymousCount > ANONYMOUS_PROCESS_CEILING) return refuse(Math.ceil(((minute + 1) * RATE_WINDOW_MS - now) / 1000));
+      }
+      next();
+    } catch (err) { next(err); }
+  };
 }
 
 export const UPLOAD_BODY_TIMEOUT_MS = 30_000;
@@ -405,14 +528,18 @@ function errorHandler(
   res.status(status).json({ error: message });
 }
 
-export function registerSecurity(app: Express, options: { beforeRateLimit?: RequestHandler } = {}) {
+export function registerSecurity(app: Express, options: {
+  beforeRateLimit?: RequestHandler;
+  /** Verifies the session. Without it every caller counts as anonymous. */
+  classify?: (req: Request) => Promise<Caller>;
+} = {}) {
   // Configure only the verified proxy topology; never blindly trust arbitrary XFF.
   app.set("trust proxy", boundedInt(process.env.TRUST_PROXY_HOPS, ENV.isProduction ? 1 : 0, 0, 5));
   app.disable("x-powered-by");
   app.use(securityHeaders);
   // Maintenance gate runs before the database-backed limiter so an outage answers fast.
   if (options.beforeRateLimit) app.use(options.beforeRateLimit);
-  app.use(rateLimit);
+  app.use(createRateLimit(options.classify ?? (async () => ANONYMOUS)));
 }
 
 /**

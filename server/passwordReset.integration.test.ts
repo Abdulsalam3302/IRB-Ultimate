@@ -1,10 +1,13 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import express from "express";
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { passwordResetTokens } from "../drizzle/authSchema";
-import { users } from "../drizzle/schema";
+import { emailOutbox, users } from "../drizzle/schema";
 import * as db from "./db";
-import { completePasswordReset, resetTokenHash } from "./_core/passwordReset";
+import { completePasswordReset, registerPasswordResetRoutes, resetTokenHash } from "./_core/passwordReset";
 import { verifyPassword } from "./_core/passwords";
 import { sdk } from "./_core/sdk";
 import { COOKIE_NAME } from "../shared/const";
@@ -88,6 +91,51 @@ run("single-use password recovery and session invalidation", () => {
         .from(passwordResetTokens)
         .where(eq(passwordResetTokens.userId, userId))
     ).toHaveLength(0);
+  });
+  it("a stranger's repeated requests neither cancel a valid link nor use up the owner's requests", async () => {
+    vi.stubEnv("MAIL_PROVIDER", "resend");
+    vi.stubEnv("RESEND_API_KEY", "synthetic");
+    vi.stubEnv("MAIL_FROM", "committee@irb-sa.org");
+    vi.stubEnv("PUBLIC_APP_URL", "https://irb.example.test");
+    vi.stubEnv("MAIL_ENCRYPTION_KEY", "34".repeat(32));
+    const app = express();
+    app.set("trust proxy", 1);
+    app.use(express.json());
+    registerPasswordResetRoutes(app);
+    const server = app.listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/auth/forgot-password`;
+      const ask = (ip: string) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": ip },
+        body: JSON.stringify({ email: `${openId.replace(":", "-")}@example.test` }) }).then(r => r.json());
+      const database = (await db.getDb())!;
+      const links = () => database.select().from(passwordResetTokens).where(eq(passwordResetTokens.userId, userId));
+      const mine = await token();
+      for (let i = 0; i < 9; i++) expect(await ask(`203.0.113.${i % 3}`)).toEqual({ ok: true });
+      expect((await links()).some(link => link.tokenHash === resetTokenHash(mine))).toBe(true);
+      expect(await links()).toHaveLength(2);
+      // Half an hour later the stranger's links are gone and the owner can still ask.
+      await database.update(passwordResetTokens).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(passwordResetTokens.userId, userId));
+      await ask("198.51.100.20");
+      expect(await links()).toHaveLength(1);
+      // Pestered all day: one link at a time, but never none.
+      for (let i = 0; i < 8; i++) {
+        await database.update(passwordResetTokens).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(passwordResetTokens.userId, userId));
+        await ask(`198.51.100.${30 + i}`);
+        await ask(`198.51.100.${50 + i}`);
+        expect((await links()).length).toBeGreaterThanOrEqual(1);
+      }
+      expect(await links()).toHaveLength(1);
+      expect((await links())[0].expiresAt.getTime()).toBeGreaterThan(Date.now() + 2 * 3_600_000);
+      const own = await token();
+      expect(await completePasswordReset(own, newPassword)).toBe(true);
+      expect(await links()).toHaveLength(0);
+    } finally {
+      vi.unstubAllEnvs();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await (await db.getDb())!.delete(emailOutbox).where(eq(emailOutbox.userId, userId));
+    }
   });
   it("rejects a login session bound to credentials verified before the reset", async () => {
     const staleCredentialSession = await sdk.createSessionToken(openId, {

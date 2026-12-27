@@ -253,6 +253,13 @@
       "when": 1797041300035,
       "tag": "0035_email_verification",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "5",
+      "when": 1797041300036,
+      "tag": "0036_staff_access",
+      "breakpoints": true
     }
   ]
 }

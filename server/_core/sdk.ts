@@ -1,4 +1,4 @@
-import { AXIOS_TIMEOUT_MS, COOKIE_NAME, SESSION_TTL_MS } from "@shared/const";
+import { AXIOS_TIMEOUT_MS, COOKIE_NAME, SESSION_TTL_MS, STAFF_SESSION_MS } from "@shared/const";
 import { ForbiddenError } from "@shared/_core/errors";
 import axios, { type AxiosInstance } from "axios";
 import { parse as parseCookieHeader } from "cookie";
@@ -8,7 +8,8 @@ import type { User } from "../../drizzle/schema";
 import * as db from "../db";
 import { ENV } from "./env";
 import { randomUUID } from "node:crypto";
-import { isSessionRevoked, revokeSession } from "./sessions";
+import { hasAuthenticator, isSessionRevoked, isStaffAccount, revokeSession, staffSessionOpen } from "./sessions";
+import { isPlatformOwner } from "./ownerAuthority";
 import type {
   ExchangeTokenRequest,
   ExchangeTokenResponse,
@@ -27,6 +28,9 @@ export type SessionPayload = {
   authLevel?: "aal1" | "aal2";
   authVersion?: number;
 };
+
+/** What the server knows about a signed-in request, read live on every call. */
+export type SessionUser = User & { authLevel: "aal1" | "aal2"; authVersion?: number; factorEnrolled?: boolean };
 
 const EXCHANGE_TOKEN_PATH = `/webdev.v1.WebDevAuthPublicService/ExchangeToken`;
 const GET_USER_INFO_PATH = `/webdev.v1.WebDevAuthPublicService/GetUserInfo`;
@@ -190,10 +194,13 @@ class SDKServer {
 
   async signSession(
     payload: SessionPayload,
-    options: { expiresInMs?: number } = {}
+    // A staff session has a row in staff_sessions. Renewing it keeps the same ID,
+    // so ending the row ends every copy of the cookie.
+    options: { expiresInMs?: number; staffSessionId?: string } = {}
   ): Promise<string> {
     const issuedAt = Date.now();
-    const expiresInMs = Math.min(options.expiresInMs ?? SESSION_TTL_MS, payload.authLevel === "aal2" ? 60 * 60_000 : SESSION_TTL_MS);
+    const expiresInMs = options.staffSessionId ? STAFF_SESSION_MS
+      : Math.min(options.expiresInMs ?? SESSION_TTL_MS, payload.authLevel === "aal2" ? 60 * 60_000 : SESSION_TTL_MS);
     const expirationSeconds = Math.floor((issuedAt + expiresInMs) / 1000);
     const secretKey = this.getSessionSecret();
 
@@ -203,11 +210,12 @@ class SDKServer {
       name: payload.name,
       authLevel: payload.authLevel ?? "aal1",
       authVersion: payload.authVersion ?? 0,
+      ...(options.staffSessionId ? { staff: true } : {}),
     })
       .setProtectedHeader({ alg: "HS256", typ: "JWT" })
       .setIssuer("irb-platform")
       .setAudience(ENV.appId || "irb-platform")
-      .setJti(randomUUID())
+      .setJti(options.staffSessionId ?? randomUUID())
       .setIssuedAt(Math.floor(issuedAt / 1000))
       .setExpirationTime(expirationSeconds)
       .sign(secretKey);
@@ -215,7 +223,7 @@ class SDKServer {
 
   async verifySession(
     cookieValue: string | undefined | null
-  ): Promise<{ openId: string; appId: string; name: string; jti: string; exp: number; authLevel: "aal1" | "aal2"; authVersion: number } | null> {
+  ): Promise<{ openId: string; appId: string; name: string; jti: string; iat: number; exp: number; authLevel: "aal1" | "aal2"; authVersion: number; staff: boolean } | null> {
     if (!cookieValue) {
       return null;
     }
@@ -227,14 +235,14 @@ class SDKServer {
         issuer: "irb-platform",
         audience: ENV.appId || "irb-platform",
         requiredClaims: ["exp", "iat", "jti"],
-        maxTokenAge: Math.floor(SESSION_TTL_MS / 1000),
+        maxTokenAge: Math.floor(STAFF_SESSION_MS / 1000),
       });
-      const { openId, appId, name, iss, aud, jti, exp } = payload as Record<string, unknown>;
+      const { openId, appId, name, iss, aud, jti, iat, exp } = payload as Record<string, unknown>;
 
       if (
         !isNonEmptyString(openId) ||
         !isNonEmptyString(appId) ||
-        typeof name !== "string" || appId !== ENV.appId || !isNonEmptyString(jti) || typeof exp !== "number"
+        typeof name !== "string" || appId !== ENV.appId || !isNonEmptyString(jti) || typeof iat !== "number" || typeof exp !== "number"
       ) {
         console.warn("[Auth] Session payload missing required fields");
         return null;
@@ -253,10 +261,12 @@ class SDKServer {
         return null;
       }
 
-      if (await isSessionRevoked(jti)) return null;
+      const staff = payload.staff === true;
+      if (!staff && Date.now() - iat * 1000 > SESSION_TTL_MS) return null;
+      if (await isSessionRevoked(jti) || (staff && !await staffSessionOpen(jti))) return null;
       const authVersion = payload.authVersion ?? 0;
       if (!Number.isSafeInteger(authVersion) || Number(authVersion) < 0) return null;
-      return { openId, appId, name, jti, exp, authLevel: payload.authLevel === "aal2" ? "aal2" : "aal1", authVersion: Number(authVersion) };
+      return { openId, appId, name, jti, iat, exp, staff, authLevel: payload.authLevel === "aal2" ? "aal2" : "aal1", authVersion: Number(authVersion) };
     } catch (error) {
       // Invalid or revoked credentials fail closed without noisy token-bearing logs.
       return null;
@@ -288,28 +298,40 @@ class SDKServer {
   }
 
   async revokeRequestSession(req: Request): Promise<void> {
-    const token = this.parseCookies(req.headers.cookie).get(COOKIE_NAME);
-    const session = await this.verifySession(token);
+    const session = await this.verifySession(this.sessionCookie(req));
     if (session) await revokeSession(session.jti, session.exp * 1000);
   }
 
-  async authenticateRequest(req: Request): Promise<User & { authLevel: "aal1" | "aal2" }> {
-    // Regular authentication flow
-    const cookies = this.parseCookies(req.headers.cookie);
-    const sessionCookie = cookies.get(COOKIE_NAME);
-    const session = await this.verifySession(sessionCookie);
+  private sessionCookie(req: Request) {
+    return this.parseCookies(req.headers.cookie).get(COOKIE_NAME);
+  }
+
+  async authenticateRequest(req: Request): Promise<SessionUser> {
+    return (await this.authenticateSession(req)).user;
+  }
+
+  /** Role, seat and session version come from the database, never from the token. */
+  async authenticateSession(req: Request) {
+    const session = await this.verifySession(this.sessionCookie(req));
 
     if (!session) {
       throw ForbiddenError("Invalid session cookie");
     }
 
-    const sessionUserId = session.openId;
-    const user = await db.getUserByOpenId(sessionUserId);
+    const user = await db.getUserByOpenId(session.openId);
     if (!user) throw ForbiddenError("User not found");
     if ((user.authVersion ?? 0) !== session.authVersion) throw ForbiddenError("Session expired. Please sign in again.");
     // Login updates lastSignedIn. Ordinary reads must not generate database writes.
 
-    return { ...user, authLevel: session.authLevel };
+    let authLevel = session.authLevel;
+    if (session.staff && !await isStaffAccount(user.id)) {
+      // The seat or role is gone, so what remains is an ordinary applicant session
+      // with the ordinary lifetime. It is no longer renewed.
+      if (Date.now() - session.iat * 1000 > SESSION_TTL_MS) throw ForbiddenError("Session expired. Please sign in again.");
+      authLevel = "aal1";
+    }
+    const owner = isPlatformOwner(user);
+    return { session, user: { ...user, authLevel, ...(owner ? { factorEnrolled: await hasAuthenticator(user.id) } : {}) } as SessionUser };
   }
 }
 

@@ -13,7 +13,7 @@ import { safeLogError } from "./_core/safeLog";
 import { randomBytes } from "node:crypto";
 import { advisorySubmissions } from "../drizzle/advisorySchema";
 import { applicationScreeningJobs } from "../drizzle/screeningSchema";
-import { nativeStaffTotp } from "../drizzle/staffTotpSchema";
+import { nativeStaffTotp, staffAuthenticators, staffSessions, staffTotpChallenges } from "../drizzle/staffTotpSchema";
 import { cancelAccountEmails } from "./email/outbox";
 import { accountAuthState, emailVerifications, passwordResetTokens } from "../drizzle/authSchema";
 import { institutions } from "../drizzle/institutionSchema";
@@ -424,7 +424,8 @@ export async function eraseUserAccount(userId: number): Promise<{
 
   await tx.delete(advisorySubmissions).where(eq(advisorySubmissions.applicantId, userId));
   await tx.delete(applicationScreeningJobs).where(eq(applicationScreeningJobs.applicantId, userId));
-  await tx.delete(nativeStaffTotp).where(eq(nativeStaffTotp.userId, userId));
+  for (const table of [nativeStaffTotp, staffAuthenticators, staffTotpChallenges, staffSessions])
+    await tx.delete(table).where(eq(table.userId, userId));
   await cancelAccountEmails(tx, userId);
   await db.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, userId));
   await db.delete(accountAuthState).where(eq(accountAuthState.userId, userId));

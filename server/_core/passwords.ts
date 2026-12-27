@@ -1,6 +1,6 @@
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { Semaphore } from "./concurrency";
+import { CapacityError, Semaphore } from "./concurrency";
 const passwordWork = new Semaphore(2, 8, 3000);
 
 const scrypt = promisify(scryptCb) as (
@@ -37,7 +37,9 @@ export async function hashPassword(password: string): Promise<string> {
 /**
  * Verify a plaintext password against a stored hash. Constant-time on the
  * digest comparison. Returns false for any malformed/unknown hash rather than
- * throwing, so a corrupt row can never crash the login route.
+ * throwing, so a corrupt row can never crash the login route. A busy server is
+ * different: it throws CapacityError, because the password was never checked and
+ * must not count as a wrong one.
  */
 export async function verifyPassword(password: string, stored: string | null | undefined): Promise<boolean> {
   if (!stored || password.length > 200 || stored.length > 300) return false;
@@ -63,7 +65,8 @@ export async function verifyPassword(password: string, stored: string | null | u
     const derived = await passwordWork.run(() => scrypt(password, salt, expected.length, { N: n, r, p, maxmem: MAXMEM }));
     if (derived.length !== expected.length) return false;
     return timingSafeEqual(derived, expected);
-  } catch {
+  } catch (error) {
+    if (error instanceof CapacityError) throw error;
     return false;
   }
 }

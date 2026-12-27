@@ -386,7 +386,7 @@ suite("durable email delivery with isolated SQL and mocked providers", () => {
       expect(await messages()).toEqual(original);
       expect(mocks.send).not.toHaveBeenCalled();
     });
-    it("serializes simultaneous resets and queues only the current link for delivery", async () => {
+    it("keeps every simultaneous reset link valid and stops at two live links", async () => {
       await db
         .update(users)
         .set({ passwordHash: "fixture" })
@@ -394,24 +394,22 @@ suite("durable email delivery with isolated SQL and mocked providers", () => {
       await Promise.all([
         post("forgot-password", email),
         post("forgot-password", email),
+        post("forgot-password", email),
       ]);
+      // A repeated request never cancels a link, and never sends more than two.
       const rows = await messages();
-      expect(rows).toHaveLength(2);
-      expect(rows.find(row => row.status === "cancelled")).toMatchObject({
-        payload: null,
-      });
-      const current = rows.find(row => row.status === "queued")!;
+      expect(rows.map(row => row.status)).toEqual(["queued", "queued"]);
       const active = await tokens();
-      expect(active).toHaveLength(1);
+      expect(active).toHaveLength(2);
       expect(
-        mailCrypto.decryptMail(current.payload!, current.id, mailConfig()!)
-      ).toMatchObject({
-        to: email,
-        passwordReset: { userId: uid, tokenHash: active[0].tokenHash },
-      });
+        rows.map(
+          row =>
+            mailCrypto.decryptMail(row.payload!, row.id, mailConfig()!)
+              .passwordReset!.tokenHash
+        ).sort()
+      ).toEqual(active.map(token => token.tokenHash).sort());
       await runEmailOutboxBatch(2);
-      expect(mocks.send).toHaveBeenCalledTimes(1);
-      expect(mocks.send.mock.calls[0][1]).toBe(current.id);
+      expect(mocks.send).toHaveBeenCalledTimes(2);
     });
   });
   it("deduplicates concurrent enqueue attempts before any provider request", async () => {
@@ -793,7 +791,7 @@ suite("durable email delivery with isolated SQL and mocked providers", () => {
       tokenHash,
     });
     expect(mocks.send.mock.calls[0][0].text).toContain(
-      "invalidates previous links"
+      "any link that has not expired works"
     );
     expect((await row(queued.id!)).status).toBe("accepted");
   });

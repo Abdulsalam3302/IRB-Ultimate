@@ -17,7 +17,8 @@ import { startEmailOutboxWorker } from "../email/outbox";
 import { registerNativeAuthRoutes } from "./nativeAuth";
 import { registerNativeStaffTotp } from "./nativeStaffTotp";
 import { registerAuthRedirectRoutes } from "./authRedirects";
-import { registerSecurity, registerApiGuards, registerErrorHandler, createUploadAdmission, isUploadRequestPath, normalizeApiPath } from "./security";
+import { registerSecurity, registerApiGuards, registerErrorHandler, createUploadAdmission, isUploadRequestPath, normalizeApiPath, MAX_TRPC_BATCH } from "./security";
+import { classifyCaller, renewStaffSession } from "./staffSessions";
 import { registerExportRoutes } from "./exportRoutes";
 import { appRouter, loadApplicationForViewer } from "../routers";
 import { TRPCError } from "@trpc/server";
@@ -146,7 +147,7 @@ async function startServer() {
   // Shared rate limiting runs before upload authentication and body allocation.
   // While the database is unavailable, answer API and private-file requests with a
   // clear, retryable message instead of hanging on connection timeouts.
-  registerSecurity(app, { beforeRateLimit: (req, res, next) => {
+  registerSecurity(app, { classify: classifyCaller, beforeRateLimit: (req, res, next) => {
     const path = normalizeApiPath(req.path);
     if (databaseGate.ready || path === "/api/health" || path === "/api/ready") return next();
     if (path === UPLOAD_READINESS_PATH) return sendUploadReadiness(res, false);
@@ -160,6 +161,7 @@ async function startServer() {
       messageAr: "الخدمة غير متاحة مؤقتاً للصيانة. أعمالك المحفوظة آمنة — يرجى المحاولة بعد دقائق.",
     });
   } });
+  app.use("/api", renewStaffSession);
   // Signed email webhooks and unsubscribe links need their raw/urlencoded bodies, so they
   // mount before the JSON parsers but after security headers, the maintenance gate and
   // the shared rate limiter.
@@ -362,7 +364,7 @@ async function startServer() {
     createExpressMiddleware({
       router: appRouter,
       createContext,
-      maxBatchSize: 10,
+      maxBatchSize: MAX_TRPC_BATCH,
     })
   );
   // Catch /api/* requests that didn't match any defined route as JSON 404

@@ -40,6 +40,7 @@ import { advisoryQueue, advisoryStatus, submitAdvisory, respondAdvisory } from "
 import { approvalRegisterCsv, correctInput, correctRecord, decisionLog, logInput, registerInput, reopenDecision, reopenInput, retractDecision, retractInput } from "./services/decisionRecords";
 import { decisionRouteLabel } from "../shared/decisionRoutes";
 import { decideRouter } from "./services/decisionRouter";
+import { accessRouter } from "./services/access";
 import { screeningConsent } from "../shared/submissionConsent";
 import { formalSubmissionRevision } from "./services/submissionRevision";
 import { preparationStatus, registerPreparation } from "./services/preparation";
@@ -1853,6 +1854,7 @@ const chatApplicationRouter = router({
 
 export const appRouter = router({
   decide: decideRouter,
+  access: accessRouter,
   work: workRouter,
   memberStatistics: memberStatisticsRouter,
   mailAdmin: mailAdminRouter,

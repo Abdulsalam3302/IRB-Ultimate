@@ -5,7 +5,9 @@ import { chromium, type Browser } from "playwright";
 import QRCode from "qrcode";
 import type { Application } from "../drizzle/schema";
 import { storagePut } from "./storage";
-import { PLATFORM, BRAND } from "@shared/branding";
+import { PLATFORM, BRAND, STAMPED_TICK_SVG } from "@shared/branding";
+import { researchTypeLabel, reviewCategoryLabel } from "@shared/applicationLabels";
+import { decisionRouteLabel } from "@shared/decisionRoutes";
 import { backupCertificateArtifact } from "./services/certificateBackup";
 import { documentText } from "./_core/documentText";
 
@@ -37,10 +39,14 @@ function verifyBaseUrl(): string {
   return url.origin;
 }
 
-const utc = (date: Date) => date.toISOString().slice(0, 19).replace("T", " ") + " UTC";
+/** Saudi Arabia keeps one time zone all year, so the certificate names it. */
+const riyadh = (value: Date | string, ar = false) =>
+  new Intl.DateTimeFormat(ar ? "ar-SA-u-ca-gregory-nu-latn" : "en-GB", {
+    timeZone: "Asia/Riyadh", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(new Date(value)).replace(" at ", ", ").replace(/[\u200e\u200f\u061c]/g, "") + (ar ? " (بتوقيت\u00a0الرياض)" : " (Riyadh\u00a0time)");
 
 /** Defense in depth at every rendering boundary, including queued mail. The
- * institutional appointment and minutes are checked at decision time.
+ * signer's authority is checked at decision time.
  */
 export function hasDecisionProvenance(app: Application): boolean {
   if (!isCertificateEligibleStatus(app.status) || !Number.isSafeInteger(app.id) || app.id < 1 ||
@@ -60,6 +66,18 @@ export function hasDecisionProvenance(app: Application): boolean {
   return !app.retractedAt && !app.retractedByUserId;
 }
 
+type Row = [en: string, ar: string, value: string | null | undefined, valueAr?: string | null];
+type Notice = [en: string, ar: string];
+
+/** The path is a level of risk. It must never read as a meeting that did not
+ * happen, so a full-board study settled directly says so. */
+function reviewPath(app: Application): [string, string] {
+  if (app.irbCategory !== "full_board") return [reviewCategoryLabel(app.irbCategory!, false), reviewCategoryLabel(app.irbCategory!, true)];
+  return app.decisionMethod && app.decisionMethod !== "committee_minutes"
+    ? ["Full board level. No committee meeting is recorded.", "مستوى اللجنة الكاملة. لا يوجد اجتماع لجنة مسجّل."]
+    : ["Full board level", "مستوى اللجنة الكاملة"];
+}
+
 function certificateRecord(data: CertData) {
   const { app, redactForPublic } = data;
   if (!isCertificateEligibleStatus(app.status)) throw new Error("A recorded final decision is required before generating a decision document");
@@ -69,28 +87,48 @@ function certificateRecord(data: CertData) {
   const rejected = app.status === "rejected" || app.status === "permanently_rejected";
   const retracted = app.status === "retracted";
   const number = rejected ? `APPLICATION-${app.id}` : app.irbNumber!;
-  const date = rejected ? "Not applicable — no approval recorded" : utc(new Date(app.approvedAt!));
-  const decisionDate = utc(new Date(retracted ? app.retractedAt! : app.humanDecisionAt!));
-  const status = retracted ? "RETRACTED" : rejected ? "REJECTED" : "APPROVED";
-  const reason = redactForPublic ? "" : retracted ? app.retractionReason : rejected ? app.rejectionReason : "";
+  // HTML, PDF and DOCX share these rows, so they share one disclosure boundary.
+  // A reference number alone conveys no permission to identify a protocol.
+  const rows: Row[] = [];
+  if (!redactForPublic) {
+    rows.push(["Study title", "عنوان الدراسة", app.researchTitle],
+      ["Principal investigator", "الباحث الرئيس", app.principalInvestigator],
+      ["Institution", "المؤسسة", [app.piInstitution, app.piDepartment].filter(Boolean).join(" · ")],
+      ["Applicant", "مقدّم الطلب", [data.applicantName, data.applicantEmail].filter(Boolean).join(" · ")],
+      ["Funding", "التمويل", app.fundingSource]);
+    if (app.researchType) rows.push(["Study type", "نوع الدراسة", researchTypeLabel(app.researchType, false), researchTypeLabel(app.researchType, true)]);
+    if (app.irbCategory) rows.push(["Review path", "مسار المراجعة", ...reviewPath(app)]);
+  }
+  // Older records have no recorded committee, method or signer. Leave those
+  // lines out. Never fill them with a guess.
+  rows.push(["Issuing committee", "اللجنة المصدرة", app.decisionCommittee],
+    ["How it was decided", "طريقة اتخاذ القرار", decisionRouteLabel(app.decisionMethod), decisionRouteLabel(app.decisionMethod, true)]);
+  if (!redactForPublic) rows.push(["Decided by", "صاحب القرار", app.decisionSignerName]);
+  if (!rejected) rows.push(["Approval date", "تاريخ الموافقة", riyadh(app.approvedAt!), riyadh(app.approvedAt!, true)]);
+  if (rejected) rows.push(["Decision date", "تاريخ القرار", riyadh(app.humanDecisionAt!), riyadh(app.humanDecisionAt!, true)]);
+  if (retracted) rows.push(["Withdrawal date", "تاريخ السحب", riyadh(app.retractedAt!), riyadh(app.retractedAt!, true)]);
+  rows.push(retracted ? ["Status", "الحالة", "Withdrawn, no longer valid", "مسحوبة وغير سارية"]
+    : rejected ? ["Status", "الحالة", "Rejected, no approval recorded", "مرفوض ولا توجد موافقة"]
+    : ["Status", "الحالة", "Approved. No expiry date is recorded.", "موافق عليها. لا يوجد تاريخ انتهاء مسجّل."]);
+
+  const notices: Notice[] = [
+    retracted ? ["This approval was withdrawn. Stop the research activity it covered.", "سُحبت الموافقة. أوقف أنشطة البحث التي شملتها."]
+      : rejected ? ["No authorization to conduct this research is given. Sign in to read the reasons and your appeal options.", "لا يجيز هذا الإشعار إجراء البحث. سجّل الدخول لمعرفة الأسباب وخيارات التظلم."]
+      : ["This approval covers the submitted protocol only. Ask the committee before you change it, and report any serious event.", "تشمل هذه الموافقة البروتوكول المقدّم فقط. راجع اللجنة قبل أي تعديل، وأبلغ عن أي حدث خطير."],
+    ["The researcher's institution and the National Committee of BioEthics (NCBE) may audit this decision and its record.", "يحق لمؤسسة الباحث واللجنة الوطنية للأخلاقيات الحيوية تدقيق هذا القرار وسجله."],
+  ];
+  if (redactForPublic && !rejected) notices.push(["This public copy leaves out the study and the investigator.", "لا تذكر هذه النسخة العامة الدراسة ولا الباحث."]);
   return {
-    number, date, status, reason, decisionDate,
-    title: retracted ? "Withdrawal extract" : rejected ? "Rejection extract" : "Approval extract",
-    statusLabel: retracted ? "RETRACTED · سحب الموافقة" : rejected ? "REJECTED · رفض الطلب" : "APPROVED · موافقة مسجّلة",
-    standing: retracted ? "Retracted · Inactive" : rejected ? "Rejected · No approval" : "Approval recorded — confirm validity with the committee",
-    notice: retracted ? "The previously recorded approval has been withdrawn. This notice does not authorize research activity."
-      : rejected ? "The application was rejected. No authorization to conduct the proposed research is conferred by this document."
-      : "This number matches a recorded approval. Confirm the protocol, conditions and validity period with the issuing committee before relying on this extract.",
-    noticeAr: retracted ? "سُحبت الموافقة السابقة. لا يجيز هذا الإشعار مواصلة البحث."
-      : rejected ? "رُفض الطلب. لا يجيز هذا الإشعار إجراء البحث. سجّل الدخول لمراجعة أسباب الرفض وخيارات الاعتراض."
-      : "يطابق الرقم قرار موافقة مسجّلاً. تحقّق من البروتوكول وشروط القرار ومدة سريانه لدى اللجنة المصدرة قبل الاعتماد عليه.",
-    validity: rejected ? "Sign in to review the recorded reasons and available appeal options."
-      : "No expiry date is inferred by this platform. Confirm the approved duration, renewal requirements, and decision conditions in the authorized committee record.",
-    packetNotice: "Request the signed resolution and its annexes from the issuing committee.",
-    packetNoticeAr: "لطلب القرار الموقّع ومرفقاته، تواصل مع اللجنة المصدرة.",
-    verificationLabel: rejected ? "Sign in to view the private decision" : "Check the decision record",
-    verificationNote: rejected ? "Rejections are private. Only authorized accounts can view this record."
-      : "Scan the code to check the recorded status and dates. The public lookup omits study and investigator details.",
+    number, rows: rows.filter(([, , value]) => value), notices,
+    status: retracted ? "RETRACTED" : rejected ? "REJECTED" : "APPROVED",
+    statusLabel: retracted ? "RETRACTED · سحب الموافقة" : rejected ? "REJECTED · رفض الطلب" : "APPROVED · موافقة",
+    title: retracted ? "Notice of Withdrawn Ethics Approval" : rejected ? "Research Ethics Decision" : "Certificate of Research Ethics Approval",
+    titleAr: retracted ? "إشعار سحب موافقة أخلاقيات البحث" : rejected ? "قرار أخلاقيات البحث" : "شهادة موافقة أخلاقيات البحث",
+    reason: redactForPublic ? "" : retracted ? app.retractionReason : rejected ? app.rejectionReason : "",
+    verify: (rejected ? ["Sign in to view this decision", "سجّل الدخول للاطلاع على القرار"]
+      : ["Scan to check this certificate", "امسح الرمز للتحقق من الشهادة"]) as Notice,
+    footer: ["A person made this decision. AI checks were advisory. Issued electronically with no handwritten signature. Not an NCBE accreditation.",
+      "اتخذ هذا القرار شخص، وكان فحص الذكاء الاصطناعي استشارياً. صدرت إلكترونياً دون توقيع يدوي، ولا تُعد اعتماداً من اللجنة الوطنية."] as Notice,
     verifyUrl: rejected
       ? `${verifyBaseUrl()}/auth?next=${encodeURIComponent(`/application/${app.id}`)}`
       : `${verifyBaseUrl()}/verify/${encodeURIComponent(number)}`,
@@ -105,39 +143,27 @@ function qrSvg(url: string): string {
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     if (qr.modules.data[y * size + x]) path += `M${x + 4} ${y + 4}h1v1h-1z`;
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size + 8} ${size + 8}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="white"/><path d="${path}" fill="#174d39"/></svg>`;
-}
-
-// HTML (including the PDF source) and DOCX share one disclosure boundary.
-// A reference number alone conveys no permission to identify a protocol.
-function privateDecisionRows(data: CertData): Array<[string, string | null | undefined]> {
-  if (data.redactForPublic) return [];
-  const { app } = data;
-  return [
-    ["Research title", app.researchTitle], ["Principal investigator", app.principalInvestigator],
-    ["Investigator institution", app.piInstitution], ["Department", app.piDepartment],
-    ["Study type", app.researchType?.replace(/_/g, " ")], ["Review category", app.irbCategory?.replace(/_/g, " ")],
-    ["Funding source", app.fundingSource], ["Applicant", data.applicantName], ["Applicant email", data.applicantEmail],
-  ];
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size + 8} ${size + 8}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="white"/><path d="${path}" fill="${BRAND.forest}"/></svg>`;
 }
 
 export function renderCertificateHtml(data: CertData): string {
   const record = certificateRecord(data);
-  const rows = privateDecisionRows(data).filter(([, value]) => value);
+  const approved = record.status === "APPROVED";
   const replacements: Record<string, string> = {
-    DOCUMENT_TITLE: escapeHtml(record.title), PLATFORM_NAME: escapeHtml(PLATFORM.nameEn),
-    IRB_NUMBER: escapeHtml(record.number), STATUS_COLOR: record.status === "APPROVED" ? "#174d39" : "#991b1b",
+    DOCUMENT_TITLE: escapeHtml(record.title), DOCUMENT_TITLE_AR: escapeHtml(record.titleAr),
+    PLATFORM_NAME: escapeHtml(PLATFORM.nameEn), PLATFORM_NAME_AR: escapeHtml(PLATFORM.nameAr),
+    MARK: approved ? STAMPED_TICK_SVG : "",
+    IRB_NUMBER: escapeHtml(record.number), STATUS_COLOR: approved ? BRAND.forest : "#991b1b",
     STATUS_LABEL: escapeHtml(record.statusLabel),
-    INTERNAL_ROWS: rows.map(([label, value]) => `<tr><th>${escapeHtml(label)}</th><td dir="auto">${escapeHtml(value)}</td></tr>`).join(""),
-    PACKET_NOTICE: escapeHtml(record.packetNotice), PACKET_NOTICE_AR: escapeHtml(record.packetNoticeAr),
-    APPROVAL_DATE: escapeHtml(record.date), DECISION_DATE: escapeHtml(record.decisionDate),
-    DECISION_LABEL: record.status === "RETRACTED" ? "Retraction date" : "Decision date",
-    STANDING: escapeHtml(record.standing), DECISION_NOTICE_AR: escapeHtml(record.noticeAr),
-    VERIFY_LABEL: escapeHtml(record.verificationLabel), VERIFY_NOTE: escapeHtml(record.verificationNote),
-    DECISION_NOTICE: escapeHtml(record.notice), VALIDITY_NOTICE: escapeHtml(record.validity),
+    ROWS: record.rows.map(([label, labelAr, value, valueAr]) => `<tr><th lang="en">${escapeHtml(label)}</th><td>${valueAr
+      ? `<div class="pair"><span>${escapeHtml(value)}</span><span class="ar" lang="ar">${escapeHtml(valueAr)}</span></div>`
+      : `<div dir="auto">${escapeHtml(value)}</div>`}</td><th class="ar" lang="ar">${escapeHtml(labelAr)}</th></tr>`).join(""),
     REASON: record.reason ? `<p dir="auto" class="reason">${escapeHtml(record.reason)}</p>` : "",
+    NOTICES: record.notices.map(([en, ar]) => `<div class="pair"><p>${escapeHtml(en)}</p><p class="ar" lang="ar">${escapeHtml(ar)}</p></div>`).join(""),
     QR_SVG: qrSvg(record.verifyUrl), VERIFY_URL: escapeHtml(record.verifyUrl),
-    GENERATED_AT: escapeHtml(new Date().toISOString().slice(0, 19).replace("T", " ")),
+    VERIFY_LABEL: escapeHtml(record.verify[0]), VERIFY_LABEL_AR: escapeHtml(record.verify[1]),
+    FOOTER: escapeHtml(record.footer[0]), FOOTER_AR: escapeHtml(record.footer[1]),
+    PRINTED_AT: escapeHtml(riyadh(new Date())),
   };
   // Single pass: applicant text that resembles another template token stays data.
   return readFileSync(join(__dir, "templates", "certificate.html"), "utf8")
@@ -198,34 +224,44 @@ export async function generateAndStoreCertificatePdf(data: CertData): Promise<st
 }
 
 export async function renderCertificateDocx(data: CertData): Promise<Buffer> {
-  const { Document, Packer, Paragraph, TextRun, ImageRun, HeadingLevel, BorderStyle } = await import("docx");
+  const { AlignmentType, BorderStyle, Document, HeadingLevel, ImageRun, LineRuleType, Packer, Paragraph, Table, TableCell, TableRow, TextRun, VerticalAlign, WidthType } = await import("docx");
   const record = certificateRecord(data);
   const qr = await QRCode.toBuffer(record.verifyUrl, { errorCorrectionLevel: "M", width: 420, margin: 4 });
-  const entries: Array<[string, unknown]> = [
-    ["Recorded status", record.standing], ["IRB number / record", record.number],
-    ...privateDecisionRows(data),
-    ["Recorded approval date", record.date],
-    [record.status === "RETRACTED" ? "Retraction date" : "Decision date", record.decisionDate],
-  ];
   const green = BRAND.forest.slice(1);
+  const color = record.status === "APPROVED" ? green : "991B1B";
+  const line = { style: BorderStyle.SINGLE, size: 4, color: "DBE4DF" };
+  const none = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
+  const rtl = (value: unknown, run: { bold?: boolean; size?: number; color?: string } = {}, alignment?: (typeof AlignmentType)[keyof typeof AlignmentType]) =>
+    new Paragraph({ bidirectional: true, alignment, children: [new TextRun({ text: documentText(value), rightToLeft: true, ...run })] });
+  const ltr = (value: unknown, run: { bold?: boolean; size?: number; color?: string } = {}) =>
+    new Paragraph({ children: [new TextRun({ text: documentText(value), ...run })] });
+  const isArabic = (value: string) => /^[^\p{L}]*\p{Script=Arabic}/u.test(value);
+  const cell = (width: number, children: InstanceType<typeof Paragraph>[]) => new TableCell({
+    width: { size: width, type: WidthType.DXA }, verticalAlign: VerticalAlign.CENTER, children,
+    margins: { top: 50, bottom: 50, left: 80, right: 80 }, borders: { top: none, bottom: line, left: none, right: none } });
+  const label = { bold: true, size: 18, color: "57655F" };
   const doc = new Document({
     creator: PLATFORM.nameEn, title: record.title,
-    styles: { default: { document: { run: { font: "Arial", size: 21, color: "18382D" }, paragraph: { spacing: { after: 100, line: 280 } } } } },
-    sections: [{ properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 950, bottom: 950, left: 1050, right: 1050 } } }, children: [
-    new Paragraph({ heading: HeadingLevel.HEADING_1, children: [new TextRun({ text: `${PLATFORM.nameEn} — ${record.title}`, bold: true, color: green, size: 32 })] }),
-    new Paragraph({ children: [new TextRun({ text: record.statusLabel, bold: true, size: 27, color: record.status === "APPROVED" ? green : "991B1B" })],
-      spacing: { after: 225 }, border: { bottom: { style: BorderStyle.SINGLE, size: 10, space: 7, color: green } } }),
-    ...entries.filter(([, value]) => value != null && value !== "").map(([key, value]) => new Paragraph({ children: [
-      new TextRun({ text: key + "  ", bold: true, color: green }),
-      new TextRun(documentText(value)),
-    ] })),
-    new Paragraph(record.notice), ...(record.reason ? [new Paragraph(documentText(record.reason))] : []),
-    new Paragraph({ bidirectional: true, children: [new TextRun({ text: record.noticeAr, rightToLeft: true })] }),
-    new Paragraph(record.validity), new Paragraph(record.packetNotice),
-    new Paragraph({ bidirectional: true, children: [new TextRun({ text: record.packetNoticeAr, rightToLeft: true })] }),
-    new Paragraph({ keepNext: true, children: [new TextRun({ text: record.verificationLabel + "  ", bold: true }), new TextRun({ text: record.verifyUrl, size: 19 })] }),
-    new Paragraph({ keepNext: true, children: [new ImageRun({ type: "png", data: qr, transformation: { width: 116, height: 116 } })] }),
-    new Paragraph({ children: [new TextRun({ text: "AI analyses are advisory. This platform record carries no handwritten or cryptographic signature and makes no claim of government accreditation.", size: 18, color: "57655F" })] }),
-  ] }] });
+    styles: { default: { document: { run: { font: "Arial", size: 20, color: "18382D" }, paragraph: { spacing: { after: 60, line: 264 } } } } },
+    sections: [{ properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 850, bottom: 850, left: 1000, right: 1000 } } }, children: [
+      new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: `${PLATFORM.nameEn}  |  `, color: "57655F" }), new TextRun({ text: PLATFORM.nameAr, color: "57655F", rightToLeft: true })] }),
+      new Paragraph({ heading: HeadingLevel.HEADING_1, alignment: AlignmentType.CENTER, spacing: { before: 100, after: 40 }, children: [new TextRun({ text: record.title, bold: true, color: green, size: 34 })] }),
+      rtl(record.titleAr, { bold: true, size: 32, color: green }, AlignmentType.CENTER),
+      new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: record.statusLabel, bold: true, size: 25, color })] }),
+      new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 160 }, border: { bottom: { style: BorderStyle.SINGLE, size: 10, space: 7, color: green } },
+        children: [new TextRun({ text: record.number, bold: true, size: 26 })] }),
+      new Table({ width: { size: 9900, type: WidthType.DXA }, columnWidths: [2050, 5900, 1950],
+        rows: record.rows.map(([en, ar, value, valueAr]) => new TableRow({ cantSplit: true, children: [
+          cell(2050, [ltr(en, label)]),
+          cell(5900, valueAr ? [ltr(value), rtl(valueAr)] : [isArabic(value!) ? rtl(value) : ltr(value)]),
+          cell(1950, [rtl(ar, label)]),
+        ] })) }),
+      ...(record.reason ? [isArabic(record.reason) ? rtl(record.reason) : ltr(record.reason)] : []),
+      ...record.notices.flatMap(([en, ar]) => [new Paragraph({ spacing: { before: 120, after: 20 }, children: [new TextRun(en)] }), rtl(ar)]),
+      new Paragraph({ keepNext: true, spacing: { before: 160 }, children: [new TextRun({ text: `${record.verify[0]}  `, bold: true }), new TextRun({ text: record.verify[1], bold: true, rightToLeft: true })] }),
+      new Paragraph({ keepNext: true, children: [new TextRun({ text: record.verifyUrl, size: 18 })] }),
+      new Paragraph({ keepNext: true, spacing: { line: 240, lineRule: LineRuleType.AUTO }, children: [new ImageRun({ type: "png", data: qr, transformation: { width: 116, height: 116 } })] }),
+      ltr(record.footer[0], { size: 16, color: "57655F" }), rtl(record.footer[1], { size: 16, color: "57655F" }),
+    ] }] });
   return Buffer.from(await Packer.toBuffer(doc));
 }

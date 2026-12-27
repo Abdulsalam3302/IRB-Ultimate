@@ -1,4 +1,5 @@
-import { availableWork, notifyAdministrators } from "./workControl";
+import { availableWork, eligibleSeat, humanAccount, notifyAdministrators } from "./workControl";
+import { committeeActive, committeeOpen, coveredBy, independent, isConflicted, sameCommittee, staffSeat } from "./tenant";
 import { issuanceEnabled } from "./intake";
 import { TRPCError } from "@trpc/server";
 import {
@@ -6,7 +7,6 @@ import {
   asc,
   desc,
   eq,
-  exists,
   getTableColumns,
   gt,
   inArray,
@@ -25,6 +25,7 @@ import {
   notifications,
   reviewAssignments,
   users,
+  type Application,
   type CommitteeMember,
 } from "../../drizzle/schema";
 import {
@@ -76,56 +77,33 @@ export function qualified(
   );
 }
 
+/** Any live senior seat in a running committee. Which applications that seat
+ * reaches is checked separately, on every record. */
+export async function hasSeniorSeat(reader: Pick<Tx, "select">, userId: number, lock = false) {
+  const query = reader
+    .select({ id: committeeMembers.id, institutionId: committeeMembers.institutionId })
+    .from(committeeMembers)
+    .where(and(eq(committeeMembers.userId, userId), eligibleSeat, eq(committeeMembers.isSenior, true)));
+  for (const seat of await (lock ? query.for("update") : query))
+    if (await committeeActive(reader, seat)) return true;
+  return false;
+}
+
 export const seniorProcedure = staffProcedure.use(async ({ ctx, next }) => {
-  if (ctx.user.role !== "admin") {
-    const db = await dbOrFail();
-    const [member] = await db
-      .select()
-      .from(committeeMembers)
-      .where(
-        and(
-          eq(committeeMembers.userId, ctx.user.id),
-          eq(committeeMembers.isActive, true)
-        )
-      )
-      .limit(1);
-    if (!qualified(member) || !member.isSenior) throw forbidden();
-  }
+  if (ctx.user.role !== "admin" && !(await hasSeniorSeat(await dbOrFail(), ctx.user.id)))
+    throw forbidden();
   return next();
 });
 
-async function actorInTransaction(
-  tx: Tx,
-  userId: number,
-  requireAppointment = false
-) {
+async function actorInTransaction(tx: Tx, userId: number) {
   const [actor] = await tx
     .select()
     .from(users)
-    .where(eq(users.id, userId))
+    .where(and(eq(users.id, userId), humanAccount))
     .for("update");
-  if (
-    !actor ||
-    actor.loginMethod === "deleted" ||
-    actor.loginMethod === "digital_reviewer" ||
-    actor.openId.startsWith("digital-reviewer:")
-  )
-    throw forbidden();
+  if (!actor) throw forbidden();
   const admin = actor.role === "admin";
-  if (!admin || requireAppointment) {
-    const [member] = await tx
-      .select()
-      .from(committeeMembers)
-      .where(
-        and(
-          eq(committeeMembers.userId, userId),
-          eq(committeeMembers.isActive, true)
-        )
-      )
-      .limit(1)
-      .for("update");
-    if (!qualified(member) || (!admin && !member.isSenior)) throw forbidden();
-  }
+  if (!admin && !(await hasSeniorSeat(tx, userId, true))) throw forbidden();
   return { admin, owner: isPlatformOwner(actor) };
 }
 
@@ -383,7 +361,7 @@ export async function permitRevision(actorId: number, applicationId: number) {
       .from(applications)
       .where(eq(applications.id, applicationId))
       .for("update");
-    if (!app || app.applicantId === actorId) throw forbidden();
+    if (!app || (await isConflicted(tx, actorId, app.id))) throw forbidden();
     if (app.status !== "rejected" || app.submissionCount >= 2) throw conflict();
     const [appeal] = await tx
       .select()
@@ -418,19 +396,11 @@ export async function permitRevision(actorId: number, applicationId: number) {
  * when the previous voter has moved to another appointment. */
 async function independentAppeals(userId: number, applicationId?: number) {
   const db = await dbOrFail();
-  const appointment = db
-    .select({ id: committeeMembers.id })
-    .from(committeeMembers)
-    .innerJoin(users, eq(users.id, committeeMembers.userId))
-    .where(
-      and(
-        eq(committeeMembers.userId, userId),
-        eq(committeeMembers.isActive, true),
-        isNotNull(committeeMembers.appointedAt),
-        sql`CHAR_LENGTH(TRIM(${committeeMembers.qualificationReference})) >= 10`,
-        or(eq(users.role, "admin"), eq(committeeMembers.isSenior, true))
-      )
-    );
+  const [viewer] = await db
+    .select({ role: users.role })
+    .from(users)
+    .where(and(eq(users.id, userId), humanAccount));
+  if (!viewer) return [];
   const vote = db
     .select({ id: reviewAssignments.id })
     .from(reviewAssignments)
@@ -464,7 +434,8 @@ async function independentAppeals(userId: number, applicationId?: number) {
         sql`BINARY ${appeals.originalReason} = COALESCE(${applications.rejectionReason}, '')`,
         inArray(applications.status, [...rejected]),
         isNotNull(applications.submittedAt),
-        exists(appointment),
+        independent(userId),
+        viewer.role === "admin" ? undefined : coveredBy(userId, true),
         notExists(vote)
       )
     )
@@ -478,10 +449,7 @@ export async function canReviewAppeal(userId: number, applicationId: number) {
 
 /** A live appointment only grants access to a live assignment. Never preload
  * the full protocol, attachments or other applicant data into the dashboard. */
-export async function assignedReviews(
-  member: CommitteeMember,
-  pendingOnly: boolean
-) {
+export async function assignedReviews(userId: number, pendingOnly: boolean) {
   const db = await dbOrFail();
   return db
     .select({
@@ -500,11 +468,20 @@ export async function assignedReviews(
       applications,
       eq(applications.id, reviewAssignments.applicationId)
     )
+    .innerJoin(
+      committeeMembers,
+      and(
+        eq(committeeMembers.id, reviewAssignments.committeeMemberId),
+        eligibleSeat,
+        sameCommittee
+      )
+    )
     .where(
       and(
         availableWork(),
-        eq(reviewAssignments.committeeMemberId, member.id),
-        ne(applications.applicantId, member.userId),
+        committeeOpen,
+        eq(committeeMembers.userId, userId),
+        independent(userId),
         pendingOnly
           ? eq(reviewAssignments.status, "pending")
           : ne(reviewAssignments.status, "expired"),
@@ -514,6 +491,29 @@ export async function assignedReviews(
       )
     )
     .orderBy(desc(reviewAssignments.assignedAt));
+}
+
+/** Votes on one application. A member forms an opinion before reading the
+ * others, so until then only their own row is visible. The caller has already
+ * checked that this person may open the application. */
+export async function reviewsForViewer(user: { id: number; role: string }, app: Application) {
+  const db = await dbOrFail();
+  const rows = await db
+    .select({
+      ...getTableColumns(reviewAssignments),
+      userId: committeeMembers.userId,
+      name: users.name,
+    })
+    .from(reviewAssignments)
+    .leftJoin(committeeMembers, eq(committeeMembers.id, reviewAssignments.committeeMemberId))
+    .leftJoin(users, eq(users.id, committeeMembers.userId))
+    .where(eq(reviewAssignments.applicationId, app.id))
+    .orderBy(desc(reviewAssignments.assignedAt));
+  const voted = rows.some(row => row.userId === user.id && ["approved", "rejected"].includes(row.status));
+  const all = user.role === "admin" || voted || !!(await staffSeat(db, user.id, app))?.isSenior;
+  return rows
+    .filter(row => all || row.userId === user.id)
+    .map(({ userId, name, ...row }) => ({ ...row, memberName: name || "Committee Member" }));
 }
 
 export const governanceRouter = router({
@@ -535,6 +535,7 @@ export const governanceRouter = router({
           eq(committeeMembers.isActive, true)
         )
       )
+      .orderBy(desc(committeeMembers.isSenior), desc(committeeMembers.id))
       .limit(1);
     const level =
       ctx.user.role === "admin"
@@ -661,7 +662,8 @@ export const governanceRouter = router({
       .where(
         and(
           availableWork(ctx.user.id),
-          ne(applications.applicantId, ctx.user.id),
+          independent(ctx.user.id),
+          ctx.user.role === "admin" ? undefined : coveredBy(ctx.user.id, true),
           inArray(applications.status, ["pending_admin", "under_review"]),
           sql`${applications.submittedAt} IS NOT NULL`
         )
@@ -779,11 +781,14 @@ export const governanceRouter = router({
           !app ||
           !item ||
           app.id !== item.applicationId ||
-          ctx.user.id === app.applicantId ||
-          ctx.user.id === item.originalSignerId
+          ctx.user.id === item.originalSignerId ||
+          (await isConflicted(tx, ctx.user.id, app.id))
         )
           throw forbidden();
-        const actor = await actorInTransaction(tx, ctx.user.id, true);
+        const actor = await actorInTransaction(tx, ctx.user.id);
+        // The senior must sit on this application's own committee.
+        if (!actor.admin && !(await staffSeat(tx, ctx.user.id, app, true))?.isSenior)
+          throw forbidden();
         if (
           !app.submittedAt ||
           item.applicantId !== app.applicantId ||

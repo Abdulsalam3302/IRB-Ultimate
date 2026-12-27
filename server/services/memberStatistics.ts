@@ -21,6 +21,8 @@ const operations = [
   ...reviews,
   ...decisions,
   "admin_retracted",
+  "decision_reopened",
+  "record_corrected",
   "work_claimed",
   "work_released",
   "work_held",

@@ -110,16 +110,6 @@ export async function notifyCommitteeAssigned(committeeMemberId: number, applica
   });
 }
 
-export async function notifyReviewReceived(applicantId: number, applicationId: number) {
-  await createNotification({
-    userId: applicantId,
-    applicationId,
-    type: "review_received",
-    title: "Committee Review Received",
-    message: "A committee reviewer recorded a recommendation. The final decision is pending. | سجّل أحد أعضاء اللجنة توصيته، والقرار النهائي قيد الانتظار.",
-  });
-}
-
 export async function notifyPendingAdmin(applicantId: number, applicationId: number) {
   await createNotification({
     userId: applicantId,

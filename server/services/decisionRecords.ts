@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, gte, inArray, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import { applications, applicationVersions, auditLog, notifications, reviewAssignments, users } from "../../drizzle/schema";
 import { appeals } from "../../drizzle/governanceSchema";

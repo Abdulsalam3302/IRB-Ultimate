@@ -35,7 +35,8 @@ const clearPanel = () => Object.fromEntries(swarmDomains.map(domain => [domain, 
   signal: "clear", finding: `Protocol evidence for ${domain}`, action: "",
 }]));
 const panelResponse = (data: unknown) => ({ choices: [{ message: { content: JSON.stringify(data) } }] });
-const modelResponse = (name: string) => name.startsWith("swarm_") ? panelResponse(clearPanel()) : response(name === "stage1_review" ? 1 : 2);
+const pathAnswer = { category: "expedited", signals: [], reason_en: "A retrospective review of existing synthetic records.", reason_ar: "مراجعة استعادية لسجلات موجودة." };
+const modelResponse = (name: string) => name === "review_path" ? panelResponse(pathAnswer) : name.startsWith("swarm_") ? panelResponse(clearPanel()) : response(name === "stage1_review" ? 1 : 2);
 const protocol = () => ({ researchType: "retrospective" as const, irbCategory: "expedited" as const, researchTitle: "Synthetic retrospective study", principalInvestigator: "Synthetic applicant", piInstitution: "Synthetic institution", piDepartment: "Research", fundingSource: "No external funding", estimatedDuration: "Six months", ...Object.fromEntries(STAGE2_FIELDS.map(field => [field, `Verified synthetic protocol evidence for ${field}.`])) });
 async function fixture(options: { snapshot?: string; patch?: Record<string, unknown> } = {}) {
   const token = randomUUID();
@@ -81,12 +82,17 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     await db.update(applications).set({ methodology: "Later live draft value must never be sent" }).where(eq(applications.id, f.app));
     const before = (await db.select().from(applications).where(eq(applications.id, f.app)))[0];
     expect(await runSubmissionScreeningBatch({ applicationId: f.app })).toEqual({ processed: 1, outcome: "ready_for_human_decision" });
-    expect(mocks.model).toHaveBeenCalledTimes(4); expect(mocks.reserve).toHaveBeenCalledTimes(4);
+    // One path call first, then two stage reviews and two panels.
+    expect(mocks.model.mock.calls.map(([input]) => input.response_format.json_schema.name))
+      .toEqual(["review_path", "stage1_review", "stage2_review", "swarm_integrity", "swarm_standards"]);
+    expect(mocks.reserve.mock.calls).toEqual(Array(5).fill([f.owner, "screening"]));
     expect(searchLiterature).not.toHaveBeenCalled();
     expect(JSON.stringify(mocks.model.mock.calls)).not.toContain("Later live draft");
     expect(JSON.stringify(mocks.model.mock.calls)).not.toMatch(/Synthetic applicant|Synthetic institution/);
     expect(JSON.stringify(mocks.model.mock.calls)).toContain("Verified synthetic protocol evidence for methodology");
-    expect((await db.select().from(applications).where(eq(applications.id, f.app)))[0]).toEqual(before);
+    expect((await db.select().from(applications).where(eq(applications.id, f.app)))[0]).toEqual({ ...before,
+      aiCategory: "expedited", aiCategoryReason: `${pathAnswer.reason_en}\n${pathAnswer.reason_ar}`, updatedAt: expect.any(Date) });
+    expect(JSON.stringify(mocks.model.mock.calls[0])).not.toMatch(/irbCategory|full_board\W+Synthetic/);
     expect(await jobRow(f.job)).toMatchObject({ status: "completed", attempts: 1, leaseToken: null, leaseUntil: null });
     expect(await getSubmissionScreeningStatus(f.app)).toMatchObject({ status: "completed", outcome: "ready_for_human_decision", stage1: { status: "completed", score: 90 }, stage2: { status: "completed", score: 90 } });
     const publicResult = JSON.stringify(await getSubmissionScreeningStatus(f.app));
@@ -128,8 +134,8 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     await db.update(applicationScreeningJobs).set({ snapshotJson: JSON.stringify(app) }).where(eq(applicationScreeningJobs.id, f.job));
     mocks.model.mockClear(); mocks.reserve.mockClear();
     expect((await runSubmissionScreeningBatch({ applicationId: f.app })).outcome).toBe("ready_for_human_decision");
-    expect(mocks.model.mock.calls.map(([input]) => input.response_format.json_schema.name)).toEqual(["swarm_integrity", "swarm_standards"]);
-    expect(mocks.reserve).toHaveBeenCalledTimes(2);
+    expect(mocks.model.mock.calls.map(([input]) => input.response_format.json_schema.name)).toEqual(["review_path", "swarm_integrity", "swarm_standards"]);
+    expect(mocks.reserve).toHaveBeenCalledTimes(3);
   });
   it("escalates a single red flag without leaking findings to applicants or recording a rejection", async () => {
     const f = await fixture();
@@ -152,7 +158,7 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
       leaseUntil: new Date(Date.now() - 2000), nextAttemptAt: new Date(Date.now() - 2000),
     }).where(eq(applicationScreeningJobs.id, f.job));
     expect((await runSubmissionScreeningBatch({ applicationId: f.app })).outcome).toBe("human_review_required");
-    expect(mocks.model.mock.calls.map(([input]) => input.response_format.json_schema.name)).toEqual(["stage1_review", "stage2_review"]);
+    expect(mocks.model.mock.calls.map(([input]) => input.response_format.json_schema.name)).toEqual(["review_path", "stage1_review", "stage2_review"]);
     expect(await getSubmissionScreeningStatus(f.app)).toMatchObject({ status: "escalated", swarm: { integrity: "unavailable", standards: "unavailable" } });
   });
   it("routes deterministic attention flags (vulnerable groups without safeguards) to human attention even when AI passes", async () => {
@@ -168,7 +174,7 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     expect((await runSubmissionScreeningBatch({ applicationId: f.app })).outcome).toBe("human_review_required");
     expect(await getSubmissionScreeningStatus(f.app)).toMatchObject({ route: "attention", status: "escalated" });
     await due(f.job); await runSubmissionScreeningBatch({ applicationId: f.app });
-    expect(mocks.model).toHaveBeenCalledTimes(3);
+    expect(mocks.model).toHaveBeenCalledTimes(4);
     expect(await getSubmissionScreeningStatus(f.app)).toMatchObject({ status: "escalated", stage2: { status: "needs_information", score: null, issues: [{ field: "methodology", reason: "unresolved_placeholder" }] } });
   });
   it("provider outages and quota exhaustion escalate with null scores and never auto-approve", async () => {
@@ -209,11 +215,11 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
   });
   it("stops paid screening when an automatic pass encounters a provider outage", async () => {
     const f = await fixture();
-    mocks.model.mockResolvedValueOnce(response(1)).mockResolvedValueOnce(response(2))
+    mocks.model.mockResolvedValueOnce(panelResponse(pathAnswer)).mockResolvedValueOnce(response(1)).mockResolvedValueOnce(response(2))
       .mockRejectedValueOnce(new Error("Synthetic HTTP 429"));
     expect((await runSubmissionScreeningBatch({ applicationId: f.app })).outcome).toBe("human_review_required");
-    expect(mocks.model).toHaveBeenCalledTimes(3);
-    expect(mocks.reserve).toHaveBeenCalledTimes(3);
+    expect(mocks.model).toHaveBeenCalledTimes(4);
+    expect(mocks.reserve).toHaveBeenCalledTimes(4);
     expect(await getSubmissionScreeningStatus(f.app)).toMatchObject({
       status: "escalated", swarm: { integrity: "unavailable", standards: "unavailable" },
     });
@@ -224,8 +230,8 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     const first = runSubmissionScreeningBatch({ applicationId: f.app });
     await vi.waitFor(() => expect(mocks.model).toHaveBeenCalledTimes(1));
     expect(await runSubmissionScreeningBatch({ applicationId: f.app })).toEqual({ processed: 0 });
-    release(response(1)); await first;
-    expect(mocks.model).toHaveBeenCalledTimes(4); expect((await jobRow(f.job)).attempts).toBe(1);
+    release(panelResponse(pathAnswer)); await first;
+    expect(mocks.model).toHaveBeenCalledTimes(5); expect((await jobRow(f.job)).attempts).toBe(1);
   });
   it("recovers an exhausted lease and runs only two distinct cases without repeating assessments", async () => {
     const stale = await fixture(), a = await fixture(), b = await fixture(), waiting = await fixture();
@@ -253,8 +259,8 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     }
     for (const current of [a, b]) expect(await jobRow(current.job)).toMatchObject({ status: "completed", attempts: 1, leaseToken: null });
     expect(await jobRow(waiting.job)).toMatchObject({ status: "pending", attempts: 0 });
-    expect(mocks.model).toHaveBeenCalledTimes(8);
-    expect(mocks.reserve).toHaveBeenCalledTimes(8);
+    expect(mocks.model).toHaveBeenCalledTimes(10);
+    expect(mocks.reserve).toHaveBeenCalledTimes(10);
     await db.delete(applicationScreeningJobs).where(eq(applicationScreeningJobs.id, waiting.job));
   }, 10_000);
   it("recovers an expired lease after an interrupted process", async () => {
@@ -265,17 +271,59 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
   });
   it("an interrupted stage is escalated without repeating paid work or accepting a stale response", async () => {
     const f = await fixture(); let release!: (value: unknown) => void;
-    mocks.model.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    mocks.model.mockResolvedValueOnce(panelResponse(pathAnswer)).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     const stale = runSubmissionScreeningBatch({ applicationId: f.app });
-    await vi.waitFor(() => expect(mocks.model).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(mocks.model).toHaveBeenCalledTimes(2));
     await db.update(applicationScreeningJobs).set({ leaseUntil: new Date(Date.now() - 2000), nextAttemptAt: new Date(Date.now() - 2000) }).where(eq(applicationScreeningJobs.id, f.job));
     expect((await runSubmissionScreeningBatch({ applicationId: f.app })).outcome).toBe("human_review_required");
     const completed = await jobRow(f.job);
     release(response(1)); expect((await stale).outcome).toBe("superseded");
     expect(await jobRow(f.job)).toEqual(completed);
-    expect(mocks.model).toHaveBeenCalledTimes(1); expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    expect(mocks.model).toHaveBeenCalledTimes(2); expect(mocks.reserve).toHaveBeenCalledTimes(2);
     const notices = await db.select().from(notifications).where(eq(notifications.applicationId, f.app));
     expect(notices.filter(row => !row.title.startsWith("Screening flagged items"))).toHaveLength(2);
+  });
+  const path = async (id: number) => (await db.select({ category: applications.aiCategory, reason: applications.aiCategoryReason })
+    .from(applications).where(eq(applications.id, id)))[0];
+  it("lets the rules raise the model's path and never lower it", async () => {
+    const f = await fixture({ patch: { targetPopulation: "Children aged 8 to 12 years", informedConsentProcess: "Guardian consent and child assent." } });
+    mocks.model.mockImplementation(async input => input.response_format.json_schema.name === "review_path"
+      ? panelResponse({ ...pathAnswer, category: "exempt" }) : modelResponse(input.response_format.json_schema.name));
+    await runSubmissionScreeningBatch({ applicationId: f.app });
+    expect(await path(f.app)).toMatchObject({ category: "full_board", reason: expect.stringContaining("children or minors") });
+  });
+  it("still assigns a path when the allowance ends after the first call", async () => {
+    const f = await fixture();
+    mocks.reserve.mockResolvedValueOnce({ ok: true }).mockResolvedValue({ ok: false, resetAt: "tomorrow" });
+    expect((await runSubmissionScreeningBatch({ applicationId: f.app })).outcome).toBe("human_review_required");
+    expect(mocks.model).toHaveBeenCalledTimes(1);
+    expect(await path(f.app)).toMatchObject({ category: "expedited", reason: expect.stringContaining(pathAnswer.reason_en) });
+  });
+  it("classifies from the rules when the model is down and says so", async () => {
+    const f = await fixture();
+    mocks.model.mockRejectedValue(new Error("Synthetic outage"));
+    await runSubmissionScreeningBatch({ applicationId: f.app });
+    expect(mocks.model).toHaveBeenCalledTimes(1);
+    expect(await path(f.app)).toMatchObject({ category: "expedited", reason: expect.stringContaining("AI check was unavailable") });
+  });
+  it.each(["approved", "resubmission_required"] as const)("never writes a path onto an application that became %s", async status => {
+    const f = await fixture();
+    mocks.model.mockImplementationOnce(async () => {
+      await db.update(applications).set({ status, humanDecisionAt: status === "approved" ? new Date() : null }).where(eq(applications.id, f.app));
+      return panelResponse(pathAnswer);
+    });
+    expect((await runSubmissionScreeningBatch({ applicationId: f.app })).outcome).toBe("superseded");
+    expect(await path(f.app)).toEqual({ category: null, reason: null });
+  });
+  it("assigns a rules path after the last attempt crashed, only for the current round", async () => {
+    const f = await fixture(), next = await fixture();
+    const crashed = { status: "running" as const, leaseToken: randomUUID(), attempts: 3, nextAttemptAt: new Date(Date.now() - 3000), leaseUntil: new Date(Date.now() - 3000) };
+    await db.update(applicationScreeningJobs).set(crashed).where(inArray(applicationScreeningJobs.id, [f.job, next.job]));
+    await db.insert(applicationVersions).values({ applicationId: next.app, version: 2, snapshot: next.snapshot, status: "under_review" });
+    for (const { app } of [f, next]) await runSubmissionScreeningBatch({ applicationId: app });
+    expect(await path(f.app)).toMatchObject({ category: "expedited" });
+    expect(await path(next.app)).toEqual({ category: null, reason: null });
+    expect(mocks.model).not.toHaveBeenCalled();
   });
   it("rejects a superseded submission's in-flight model result", async () => {
     const f = await fixture();
@@ -296,7 +344,7 @@ describe.skipIf(!isolated)("durable submission screening with isolated SQL and s
     expect(await jobRow(f.job)).toMatchObject({ status: "pending", lastErrorCode: "notification_enqueue_unavailable" });
     expect(await getSubmissionScreeningStatus(f.app)).toMatchObject({ status: "completed", outcome: "ready_for_human_decision" });
     await due(f.job); await runSubmissionScreeningBatch({ applicationId: f.app });
-    expect(mocks.model).toHaveBeenCalledTimes(4); expect(mocks.reserve).toHaveBeenCalledTimes(4);
+    expect(mocks.model).toHaveBeenCalledTimes(5); expect(mocks.reserve).toHaveBeenCalledTimes(5);
     const log = await db.select().from(auditLog).where(eq(auditLog.applicationId, f.app));
     expect(log).toEqual([expect.objectContaining({ userId: null, action: "ai_submission_screened" })]);
     expect((await db.select().from(notifications).where(eq(notifications.applicationId, f.app)))).toHaveLength(2);
@@ -373,7 +421,7 @@ describe("submission snapshot and advisory authority boundaries", () => {
     expect(await assessSubmissionPass(app as never, "integrity")).toEqual(clearPanel());
     expect(await assessSubmissionPass(app as never, "standards")).toBe("unavailable");
     expect(await assessSubmissionPass(app as never, "integrity")).toBe("unavailable");
-    expect(mocks.reserve).toHaveBeenCalledWith(51);
+    expect(mocks.reserve).toHaveBeenCalledWith(51, "screening");
     expect(mocks.model).toHaveBeenCalledTimes(2);
     const messages = JSON.stringify(mocks.model.mock.calls);
     expect(messages).toContain("Trial registration plan");

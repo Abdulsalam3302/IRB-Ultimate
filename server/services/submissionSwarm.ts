@@ -13,7 +13,7 @@ import { fenceUserData } from "../aiReview";
 // are not independent expert opinions. Omit identity fields, uploaded files,
 // chat history, existing grades and the other pass's output.
 const protocolFields = [
-  "researchType", "irbCategory", "researchTitle", "fundingSource",
+  "researchType", "researchTitle", "fundingSource",
   "estimatedDuration", "clinicalTrialDetails", "retrospectiveDataSource", ...STAGE2_KEYS,
 ] as const;
 export type ScreeningSnapshot = Application & { allowAiScreening?: boolean };
@@ -94,7 +94,9 @@ ${fenceUserData("Submitted protocol", data)}`;
   // Refuse oversized submissions as a whole, never assess a silent truncation.
   if (Buffer.byteLength(prompt) > 120_000) return "unavailable";
   try {
-    const budget = await reserveLlmCall(budgetUserId);
+    // An owner's rerun is not the submission's own screening.
+    const budget = purpose === "formal" && budgetUserId === app.applicantId
+      ? await reserveLlmCall(budgetUserId, "screening") : await reserveLlmCall(budgetUserId);
     if (!budget.ok) return "unavailable";
     const response = await invokeLLM({
       profile: "fast", thinking: "disabled", timeoutMs: 32_000, maxTokens: 2304,

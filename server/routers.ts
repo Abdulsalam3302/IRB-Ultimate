@@ -315,7 +315,10 @@ const applicationRouter = router({
         !(await db.getReviewsByApplication(app.id)).some(review => review.status === "rejected");
       // Only the owner can see cross-application AI findings. The owner's own
       // application always has the same progress-only view as any applicant.
-      return { ...blindApplication(app), decisionVerified: hasDecisionProvenance(app), applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
+      return { ...blindApplication(app),
+        // The applicant sees progress, not how the submission was assessed.
+        ...(app.applicantId === ctx.user.id ? { aiCategoryReason: null } : {}),
+        decisionVerified: hasDecisionProvenance(app), applicantName: applicant?.name, applicantEmail: applicant?.email, authors,
         submissionRevision: app.applicantId === ctx.user.id ? await submissionRevision(app) : null,
         ...(canRecord ? { decisionRoute: screening?.route ?? "blocked" as const,
           approvalPlan: { mayExpedite: !!(standard && unobstructed),
@@ -325,7 +328,7 @@ const applicationRouter = router({
 
   myApplications: protectedProcedure.query(async ({ ctx }) => {
     const rows = await db.getApplicationsByApplicant(ctx.user.id);
-    return rows.map(app => ({ ...blindApplication(app), decisionVerified: hasDecisionProvenance(app) }));
+    return rows.map(app => ({ ...blindApplication(app), aiCategoryReason: null, decisionVerified: hasDecisionProvenance(app) }));
   }),
 
   // Alias for older SPA builds / fallbacks when chatApplication.* is missing.

@@ -11,6 +11,12 @@
  *  - per-user, per-day  (env LLM_USER_DAILY_LIMIT, default 40)
  *  - global, per-day    (env LLM_GLOBAL_DAILY_LIMIT, default 500)
  *
+ * At least half of the global budget is held for screening submitted
+ * applications (env LLM_SCREENING_RESERVE raises it). Drafting help stops at
+ * the remainder, so free drafting traffic cannot stop a submission from being
+ * screened. Screening does not use the applicant's own allowance. It has its
+ * own per-applicant ceiling, so one account cannot use up the reserve.
+ *
  * Counters are persisted in the `llm_usage_daily` MySQL table so they
  * survive deploys/restarts and are shared across horizontal replicas
  * (previously in-memory only — a redeploy reset every counter and each
@@ -37,6 +43,27 @@ const GLOBAL_DAILY_LIMIT = clampInt(
   { min: 1, max: 10_000_000 }
 );
 
+const SCREENING_RESERVE = clampInt(
+  process.env.LLM_SCREENING_RESERVE,
+  Math.ceil(GLOBAL_DAILY_LIMIT / 2),
+  { min: Math.ceil(GLOBAL_DAILY_LIMIT / 2), max: GLOBAL_DAILY_LIMIT }
+);
+const DRAFTING_LIMIT = GLOBAL_DAILY_LIMIT - SCREENING_RESERVE;
+// Three full screenings a day for one applicant, more on larger budgets.
+const APPLICANT_SCREENING_LIMIT = Math.max(15, Math.floor(SCREENING_RESERVE / 4));
+
+/** "screening" is only for the automatic checks on a submitted application. */
+export type BudgetPurpose = "drafting" | "screening";
+/** Drafting has its own counter as well, so it can never eat into the reserve. */
+function plan(userId: number, purpose: BudgetPurpose) {
+  return purpose === "screening"
+    ? [{ scope: `screening:${userId}`, limit: APPLICANT_SCREENING_LIMIT, reason: "user" as const },
+       { scope: "global", limit: GLOBAL_DAILY_LIMIT, reason: "global" as const }]
+    : [{ scope: `user:${userId}`, limit: USER_DAILY_LIMIT, reason: "user" as const },
+       { scope: "drafting", limit: DRAFTING_LIMIT, reason: "global" as const },
+       { scope: "global", limit: GLOBAL_DAILY_LIMIT, reason: "global" as const }];
+}
+
 function clampInt(raw: string | undefined, fallback: number, opts: { min: number; max: number }): number {
   const n = parseInt(raw ?? "", 10);
   if (!Number.isFinite(n)) return fallback;
@@ -49,27 +76,11 @@ function utcDayKey(d: Date = new Date()): string {
 
 // ─── In-memory fallback (dev without a DB) ─────────────────────────────────
 
-type DayBucket = { day: string; count: number };
-const userBuckets = new Map<number, DayBucket>();
-let globalBucket: DayBucket = { day: utcDayKey(), count: 0 };
-
-function getUserBucket(userId: number): DayBucket {
+let memory = { day: utcDayKey(), counts: new Map<string, number>() };
+function memoryCounts() {
   const today = utcDayKey();
-  const cur = userBuckets.get(userId);
-  if (!cur || cur.day !== today) {
-    const fresh = { day: today, count: 0 };
-    userBuckets.set(userId, fresh);
-    return fresh;
-  }
-  return cur;
-}
-
-function refreshGlobalBucket(): DayBucket {
-  const today = utcDayKey();
-  if (globalBucket.day !== today) {
-    globalBucket = { day: today, count: 0 };
-  }
-  return globalBucket;
+  if (memory.day !== today) memory = { day: today, counts: new Map() };
+  return memory.counts;
 }
 
 // ─── DB-backed counters ─────────────────────────────────────────────────────
@@ -141,8 +152,14 @@ export type BudgetCheck =
  * no refund on LLM failure, because retry pressure is exactly what we're
  * trying to bound.
  */
-export async function reserveLlmCall(userId: number): Promise<BudgetCheck> {
+export async function reserveLlmCall(userId: number, purpose: BudgetPurpose = "drafting"): Promise<BudgetCheck> {
   const day = utcDayKey();
+  const steps = plan(userId, purpose);
+  const remaining = (counts: number[]) => ({
+    ok: true as const,
+    userRemaining: Math.max(0, steps[0].limit - counts[0]),
+    globalRemaining: Math.max(0, Math.min(...steps.slice(1).map((step, i) => step.limit - counts[i + 1]))),
+  });
   let db: Awaited<ReturnType<typeof getDb>> = null;
   try {
     db = await getDb();
@@ -150,22 +167,17 @@ export async function reserveLlmCall(userId: number): Promise<BudgetCheck> {
 
   if (db) {
     try {
-      const userCount = await dbReserve(db, `user:${userId}`, day, USER_DAILY_LIMIT);
-      if (userCount === null) {
-        return { ok: false, reason: "user", resetAt: nextMidnightISO() };
+      const counts: number[] = [];
+      for (const [index, step] of steps.entries()) {
+        const count = await dbReserve(db, step.scope, day, step.limit);
+        if (count === null) {
+          // Give back what this call already took. It will not run.
+          for (const taken of steps.slice(0, index)) await dbRefund(db, taken.scope, day).catch(() => {});
+          return { ok: false, reason: step.reason, resetAt: nextMidnightISO() };
+        }
+        counts.push(count);
       }
-      const globalCount = await dbReserve(db, "global", day, GLOBAL_DAILY_LIMIT);
-      if (globalCount === null) {
-        // Give the user their slot back — the platform limit blocked the
-        // call, not their own usage.
-        await dbRefund(db, `user:${userId}`, day).catch(() => {});
-        return { ok: false, reason: "global", resetAt: nextMidnightISO() };
-      }
-      return {
-        ok: true,
-        userRemaining: Math.max(0, USER_DAILY_LIMIT - userCount),
-        globalRemaining: Math.max(0, GLOBAL_DAILY_LIMIT - globalCount),
-      };
+      return remaining(counts);
     } catch (err) {
       console.warn("[Budget] Persistent reservation unavailable");
     }
@@ -174,21 +186,11 @@ export async function reserveLlmCall(userId: number): Promise<BudgetCheck> {
   if (ENV.isProduction) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "AI budget accounting is temporarily unavailable. Please try again later." });
 
   // In-memory fallback is restricted to local development.
-  const u = getUserBucket(userId);
-  const g = refreshGlobalBucket();
-  if (u.count >= USER_DAILY_LIMIT) {
-    return { ok: false, reason: "user", resetAt: nextMidnightISO() };
-  }
-  if (g.count >= GLOBAL_DAILY_LIMIT) {
-    return { ok: false, reason: "global", resetAt: nextMidnightISO() };
-  }
-  u.count += 1;
-  g.count += 1;
-  return {
-    ok: true,
-    userRemaining: USER_DAILY_LIMIT - u.count,
-    globalRemaining: GLOBAL_DAILY_LIMIT - g.count,
-  };
+  const counts = memoryCounts();
+  const full = steps.find(step => (counts.get(step.scope) ?? 0) >= step.limit);
+  if (full) return { ok: false, reason: full.reason, resetAt: nextMidnightISO() };
+  for (const step of steps) counts.set(step.scope, (counts.get(step.scope) ?? 0) + 1);
+  return remaining(steps.map(step => counts.get(step.scope)!));
 }
 
 function nextMidnightISO(): string {
@@ -198,7 +200,7 @@ function nextMidnightISO(): string {
 }
 
 /**
- * Inspect remaining budget without consuming. Used by the dashboard to
+ * Inspect remaining drafting budget without consuming. Used by the dashboard to
  * surface "you've used 42/200 AI calls today" hints.
  */
 export async function inspectLlmBudget(userId: number) {
@@ -212,13 +214,13 @@ export async function inspectLlmBudget(userId: number) {
     try {
       const [userUsed, globalUsed] = await Promise.all([
         dbCount(db, `user:${userId}`, day),
-        dbCount(db, "global", day),
+        dbCount(db, "drafting", day),
       ]);
       return {
         userUsed,
         userLimit: USER_DAILY_LIMIT,
         globalUsed,
-        globalLimit: GLOBAL_DAILY_LIMIT,
+        globalLimit: DRAFTING_LIMIT,
         resetAt: nextMidnightISO(),
       };
     } catch (err) {
@@ -228,13 +230,12 @@ export async function inspectLlmBudget(userId: number) {
 
   if (ENV.isProduction) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "AI budget accounting is temporarily unavailable." });
 
-  const u = getUserBucket(userId);
-  const g = refreshGlobalBucket();
+  const counts = memoryCounts();
   return {
-    userUsed: u.count,
+    userUsed: counts.get(`user:${userId}`) ?? 0,
     userLimit: USER_DAILY_LIMIT,
-    globalUsed: g.count,
-    globalLimit: GLOBAL_DAILY_LIMIT,
+    globalUsed: counts.get("drafting") ?? 0,
+    globalLimit: DRAFTING_LIMIT,
     resetAt: nextMidnightISO(),
   };
 }

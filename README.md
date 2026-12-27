@@ -1,8 +1,8 @@
-# IRB Saudi Arabia 2.8.0 · Application preparation
+# IRB Saudi Arabia 2.9.0
 
 **Public deployment, December 2026.** Follow the [hybrid operations guide](docs/hybrid-operations.md) for the active VPS and Vercel route. Render instructions describe the previous deployment.
 
-[Public site](https://irb-sa.org) · [Linux pilot and storage migration](infra/vps/README.md) · [Review guide, registration checklist and release steps](docs/release-2.7.0.md) · [Previous release](docs/release-2.6.md)
+[Public site](https://irb-sa.org) · [Linux pilot and storage migration](infra/vps/README.md) · [What changed in 2.9](docs/release-2.9.md) · [Review guide, registration checklist and release steps](docs/release-2.7.0.md) · [Previous release](docs/release-2.6.md)
 
 IRB Saudi Arabia (repository: IRB Ultimate) is a bilingual Arabic/English research ethics workflow platform with non-confidential advisory submissions and private versioned receipts in Saudi Arabia. Each request runs local checks. Each advisory submission requires explicit consent for two automatic AI Swarm assessments of that version. Drafts and private pre-registration remain available without screening. Detailed findings are visible only to the platform owner, who can share feedback privately. The live preparation service excludes formal intake and issuance. It supports protocol drafting, advisory AI checks, qualified human committee review, decision records, and public verification of eligible decisions.
 

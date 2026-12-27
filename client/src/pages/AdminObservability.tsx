@@ -236,8 +236,8 @@ export default function AdminObservability() {
                   </CardTitle>
                   <CardDescription>
                     {isAr
-                      ? "تُعاد إحالة التكليفات المنتهية تلقائياً، ويُنبَّه المسؤولون عند تجاوز 24 ساعة."
-                      : "Lapsed assignments are renewed or reassigned automatically; admins are alerted past 24 hours."}
+                      ? "يُدعى مراجعون كل ١٥ دقيقة حتى صدور القرار، ويُنبَّه المسؤولون عند تجاوز 24 ساعة."
+                      : "Reviewers are invited every 15 minutes until a decision is made. Admins are alerted past 24 hours."}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

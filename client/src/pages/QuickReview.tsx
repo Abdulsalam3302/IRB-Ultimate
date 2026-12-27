@@ -66,11 +66,6 @@ function Review({ id, admin }: { id: number; admin: boolean }) {
     enabled: !outcome, retry: false, gcTime: 0, refetchInterval: 12_000,
   });
   const queue = trpc.decide.queue.useQuery({}, { retry: false, gcTime: 0, refetchInterval: 30_000 });
-  // An ordinary member can open the full file only when the server allows it.
-  // Offer the links then, instead of a link that leads to a refusal.
-  const full = trpc.application.getById.useQuery({ id }, {
-    enabled: !outcome && query.data?.open === true && query.data.level === "member", retry: false, gcTime: 0, refetchOnWindowFocus: false,
-  });
   const others = queue.data?.entries.filter(entry => entry.id !== id) ?? [];
   const next = queue.data && <NextStudy entry={others[0]} waiting={others.length} />;
 
@@ -112,20 +107,19 @@ function Review({ id, admin }: { id: number; admin: boolean }) {
     </Shell>
   );
   const card = query.data;
-  const readable = card.level !== "member" || full.isSuccess;
   return (
     <Shell bar={<DecisionBar key={`${card.round}-${card.revision}`} card={card} onOutcome={setOutcome} onUnconfirmed={() => setUnconfirmed(true)} />}>
       <StudyHeader card={card} ar={ar} />
       <AiResult card={card} ar={ar} />
       <StudyBrief card={card} ar={ar} />
-      {readable && <div className="flex flex-wrap gap-2 text-sm">
+      <div className="flex flex-wrap gap-2 text-sm">
         <Button asChild variant="outline"><a href={`/application/${id}`} target="_blank" rel="noopener noreferrer">
           <ExternalLink aria-hidden />{l("Full application", "الطلب كاملًا")}
         </a></Button>
         <Button asChild variant="outline"><a href={`/application/${id}#files`} target="_blank" rel="noopener noreferrer">
           <Files aria-hidden />{l("Files", "الملفات")}
         </a></Button>
-      </div>}
+      </div>
       {card.votes.mine && next}
     </Shell>
   );

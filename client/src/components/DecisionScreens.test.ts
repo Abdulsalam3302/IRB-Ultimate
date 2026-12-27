@@ -20,7 +20,6 @@ vi.mock("@/components/Governance", () => ({ AppealQueue: () => null, Appointment
 vi.mock("@/lib/trpc", () => ({ trpc: {
   useUtils: () => ({}),
   decide: { card: { useQuery: mocks.card }, queue: { useQuery: mocks.queue }, act: { useMutation: () => ({}) }, requestChanges: { useMutation: () => ({}) } },
-  application: { getById: { useQuery: () => ({}) } },
   governance: { profile: { useQuery: mocks.profile } },
   review: { myAllReviews: { useQuery: () => ({}) } },
   work: { list: { useQuery: () => ({}) }, act: { useMutation: () => ({}) } },
@@ -67,8 +66,7 @@ describe("the review screen", () => {
     expect(html).toContain("Recommend approval");
     expect(html).toContain("1 of 2");
     expect(button(html, "changes")).toBe(false);
-    // The full file is offered only once the server lets this member open it.
-    expect(html).not.toContain('href="/application/42');
+    expect(html).toContain('href="/application/42"');
   });
   it("lists every note above the button", () => {
     const html = review({ route: "attention", concerns: [{ pass: "standards", domain: "privacy", signal: "red_flag", finding: "Names <kept>", action: "Remove" }] });

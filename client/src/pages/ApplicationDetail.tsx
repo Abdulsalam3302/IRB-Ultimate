@@ -303,8 +303,8 @@ export default function ApplicationDetail() {
           (app.status === "resubmission_required" ||
             (["rejected", "permanently_rejected"].includes(app.status) && !!app.decisionVerified)) &&
           <ApplicantAppeal app={app} key={app.id} />}
-        {/* Only the owner receives findings. The status card already covers the applicant. */}
-        {screening && (staffView ? screening.audience !== "applicant" : applicantState(app) === null) && (
+        {/* Only the owner receives findings. The decision card and the status card already show progress. */}
+        {screening && (staffView ? screening.audience !== "applicant" && (!deciding || !!screening.outcome) : applicantState(app) === null) && (
           staffView && deciding ? (
             <details className="mb-6 rounded-xl border bg-card p-4 text-sm">
               <summary className="cursor-pointer font-medium">{isAr ? "التقرير الآلي الكامل" : "Full AI report"}</summary>

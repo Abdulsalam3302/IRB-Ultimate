@@ -324,7 +324,7 @@ const en: Record<string, string> = {
   "verify.download": "Download decision extract",
   "verify.details": "Certificate Details",
   "verify.issuedTo": "Issued To",
-  "verify.approvedDate": "Recorded approval date (UTC)",
+  "verify.approvedDate": "Approval date (Riyadh time)",
 
   // Resources
   "resources.title": "Resource Center",
@@ -740,7 +740,7 @@ const ar: Record<string, string> = {
   "verify.download": "تنزيل مستخرج القرار",
   "verify.details": "تفاصيل الشهادة",
   "verify.issuedTo": "صادرة لـ",
-  "verify.approvedDate": "تاريخ الموافقة المسجّل بالتوقيت العالمي",
+  "verify.approvedDate": "تاريخ الموافقة (بتوقيت الرياض)",
 
   // Resources
   "resources.title": "مركز الموارد",

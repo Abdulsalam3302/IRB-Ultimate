@@ -52,6 +52,7 @@ async function main() {
         retractedByUserId: retracted ? 9 : null,
         researchTitle: "SYNTHETIC TEST ONLY — Observational protocol / دراسة رصدية تجريبية",
         principalInvestigator: "Synthetic Test Investigator", piInstitution: "Synthetic Test Institution",
+        decisionMethod: "administrator", decisionSignerName: "Synthetic Signer", decisionCommittee: "Synthetic Committee",
         researchType: "observational", irbCategory: "full_board", submissionCount: status === "permanently_rejected" ? 2 : 1,
         rejectionReason: rejected ? "Synthetic private rejection reason — سبب الرفض التجريبي" : null,
         retractionReason: retracted ? "Synthetic private withdrawal reason — سبب السحب التجريبي" : null,
@@ -67,14 +68,15 @@ async function main() {
       for (const source of [text, xml]) {
         assert.ok(source.includes(rejected ? "REJECTED" : status.toUpperCase()));
         if (data.redactForPublic) {
-          assert.doesNotMatch(source, /SYNTHETIC TEST ONLY|Synthetic Test Investigator|Synthetic Test Institution|Observational protocol|full board/i);
+          assert.doesNotMatch(source, /SYNTHETIC TEST ONLY|Synthetic Test Investigator|Synthetic Test Institution|Observational protocol|full board|Synthetic Signer/i);
         } else {
           assert.match(source, /SYNTHETIC TEST ONLY/);
         }
-        assert.match(source, /signed resolution/);
+        assert.match(source.replace(/\s+/g, " "), /may audit this decision/);
+        assert.match(source, /Synthetic Committee/);
         assert.match(source, /[\u0600-\u06ff]/);
         assert.ok(source.includes(expected));
-        assert.ok(source.includes(retracted ? "2026-09-07" : "2026-09-05"));
+        assert.ok(source.includes(retracted ? "7 September 2026, 03:00" : "5 September 2026, 03:00"));
         if (!rejected) assert.doesNotMatch(source, /test@example.invalid|private withdrawal/);
       }
       assert.ok(members(join(dir, name + ".docx")).some(entry => /^word\/media\/.+\.png$/.test(entry)));

@@ -103,14 +103,14 @@ describe("truthful generated documents", () => {
     expect(html).toContain("No authorization to conduct");
     expect(html).toContain("no approval recorded");
     expect(html).not.toContain("Approved · Active");
-    expect(html).toContain("2026-01-02 03:04:05 UTC");
+    expect(html).toContain("2 January 2026, 06:04 (Riyadh\u00a0time)");
     expect(html).toContain("/auth?next=%2Fapplication%2F5");
     expect(html).not.toContain("/verify/APPLICATION-");
   });
   it("does not publish a stale approval number or approval timestamp on a rejection letter", () => {
     const html = renderCertificateHtml({ app: app({ status: "permanently_rejected", approvedAt: new Date("2025-12-31") }), applicantName: null, applicantEmail: null });
     expect(html).not.toContain("IRB-SA-2026-00123");
-    expect(html).not.toContain("2025-12-31");
+    expect(html).not.toMatch(/2025-12-31|31 December 2025/);
     expect(html).toContain("APPLICATION-5");
   });
   it("excludes stale IRB numbers and internal AI scores from application summaries", () => {
@@ -135,8 +135,8 @@ describe("truthful generated documents", () => {
       for (const text of [renderCertificateHtml(record), xml]) {
         expect(text).toContain("IRB-SA-2026-00123");
         expect(text).toContain(status.toUpperCase());
-        expect(text).toContain("signed resolution and its annexes");
-        for (const field of ["Private study", "Private investigator", "Private institution", "clinical trial", "full board", "Private account"]) {
+        expect(text).toContain("National Committee of BioEthics (NCBE) may audit this decision");
+        for (const field of ["Private study", "Private investigator", "Private institution", "Clinical Trial", "Full board", "Private account"]) {
           expect(text.includes(field)).toBe(!redactForPublic);
         }
       }
@@ -148,8 +148,8 @@ describe("truthful generated documents", () => {
     const docx = zipText(await renderCertificateDocx(data), "word/document.xml");
     for (const text of [html, docx]) for (const secret of ["patient private", "private department", "private funding", "private account", "secret@example.com"]) expect(text).not.toContain(secret);
     expect(docx).toContain("RETRACTED");
-    expect(docx).toContain("No expiry date is inferred");
-    for (const text of [html, docx]) expect(text).toContain("2026-01-08 18:05:00 UTC");
+    expect(docx).toContain("Withdrawn, no longer valid");
+    for (const text of [html, docx]) expect(text).toContain("8 January 2026, 21:05 (Riyadh\u00a0time)");
     expect(docx).toContain("w:drawing");
     expect(docx).toContain("سُحبت الموافقة");
   });

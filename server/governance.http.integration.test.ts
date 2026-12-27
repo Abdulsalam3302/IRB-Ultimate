@@ -10,6 +10,7 @@ import superjson from "superjson";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   applications,
+  applicationVersions,
   auditLog,
   committeeMembers,
   notifications,
@@ -117,6 +118,12 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
           irbCategory: "full_board",
         });
         cases.push(record.insertId);
+        await db.insert(applicationVersions).values({
+          applicationId: record.insertId,
+          version: 1,
+          snapshot: "{}",
+          status: "under_review",
+        });
       }
       const app = express();
       app.use(express.json());
@@ -141,6 +148,9 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
         await db
           .delete(reviewAssignments)
           .where(inArray(reviewAssignments.applicationId, cases));
+        await db
+          .delete(applicationVersions)
+          .where(inArray(applicationVersions.applicationId, cases));
         await db.delete(applications).where(inArray(applications.id, cases));
       }
       if (accounts.length) {
@@ -238,17 +248,22 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
       }
       const reviews = await staff.review.myPendingReviews.query();
       expect(reviews).toHaveLength(2);
-      const vote = {
-        decision: "approved" as const,
-        comments: "Synthetic independent recommendation for testing only.",
-        independent: true as const,
+      // Issuance is off here, so exercise the member vote with a rejection.
+      const vote = async (applicationId: number) => {
+        const card = await staff.decide.card.query({ applicationId });
+        if (!card.open) throw new Error("Not open");
+        return {
+          applicationId,
+          round: card.round,
+          revision: card.revision,
+          decision: "rejected" as const,
+          reason: "Synthetic independent vote for testing only.",
+        };
       };
+      const next = await vote(reviews[1].applicationId);
       expect(
-        await staff.review.submitReview.mutate({
-          ...vote,
-          reviewId: reviews[0].id,
-        })
-      ).toMatchObject({ success: true, approvals: 1 });
+        await staff.decide.act.mutate(await vote(reviews[0].applicationId))
+      ).toEqual({ final: false, votes: 1, needed: 2 });
       await admin.admin.removeCommitteeMember.mutate({
         id,
         expectedSenior: false,
@@ -259,7 +274,7 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
       });
       expect(await staff.review.myPendingReviews.query()).toEqual([]);
       await expect(
-        staff.review.submitReview.mutate({ ...vote, reviewId: reviews[1].id })
+        staff.decide.act.mutate(next)
       ).rejects.toMatchObject(forbidden);
       await expect(
         staff.application.getById.query({ id: reviews[1].applicationId })
@@ -279,8 +294,8 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
         .from(reviewAssignments)
         .where(eq(reviewAssignments.committeeMemberId, id));
       expect(results.map(r => r.status).sort()).toEqual([
-        "approved",
         "expired",
+        "rejected",
       ]);
     }, 20000);
 

@@ -66,10 +66,11 @@ export function decisionFixtures(tag = randomUUID().slice(0, 8)) {
     seat: (user: schema.User, institutionId: number | null, isSenior = false) => database.addCommitteeMember({ userId: user.id, institutionId, isSenior,
       isActive: true, appointedAt: new Date(), qualificationReference: "Synthetic appointment reference" }),
     /** A real submission through the real submit transaction. */
-    async submitted(applicant: schema.User, { screened = true, aiCategory = "exempt", ...over }: Partial<schema.InsertApplication> & { screened?: boolean } = {}) {
+    async submitted(applicant: schema.User, { screened = true, aiCategory = "exempt", authorEmail, ...over }: Partial<schema.InsertApplication> & { screened?: boolean; authorEmail?: string } = {}) {
       const id = await database.createApplication({ ...protocol, declarationCompletedAt: new Date(), piEmail: applicant.email!, applicantId: applicant.id, status: "stage2_pending", ...over });
       appIds.push(id);
       const reader = await db();
+      if (authorEmail) await reader.insert(schema.researchAuthors).values({ applicationId: id, name: "Listed", email: authorEmail });
       await database.submitApplicationForReview(id, applicant.id, { allowAiScreening: true, revision: await formalSubmissionRevision(reader, await one(id)) });
       if (screened) await runSubmissionScreeningBatch({ applicationId: id });
       await reader.update(schema.applications).set({ aiCategory }).where(eq(schema.applications.id, id));

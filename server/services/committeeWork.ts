@@ -521,24 +521,23 @@ async function claimedCase(
   const [app] = await tx
     .select({ id: a.id, applicantId: a.applicantId, institutionId: a.institutionId, round: a.submissionCount })
     .from(a)
-    .innerJoin(
-      w,
+    .where(and(eq(a.id, applicationId), open));
+  // Check the committee first. Outsiders learn nothing about who holds a case.
+  if (!(await identify(tx, userId, app)).editor) throw denied();
+  if (!app || (round && round !== app.round)) throw changed();
+  const [claim] = await tx
+    .select({ id: w.applicationId })
+    .from(w)
+    .where(
       and(
-        eq(w.applicationId, a.id),
-        eq(w.round, a.submissionCount),
+        eq(w.applicationId, app.id),
+        eq(w.round, app.round),
         eq(w.userId, userId),
         eq(w.state, "claimed"),
         gt(w.expiresAt, new Date())
       )
-    )
-    .where(and(eq(a.id, applicationId), open));
-  if (!app) {
-    // Tell people without a senior seat nothing about who holds the case.
-    if (!(await identify(tx, userId)).editor) throw denied();
-    throw changed();
-  }
-  if (!(await identify(tx, userId, app)).editor) throw denied();
-  if (round && round !== app.round) throw changed();
+    );
+  if (!claim) throw changed();
   return app;
 }
 export const workRouter = router({

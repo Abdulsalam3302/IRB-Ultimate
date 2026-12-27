@@ -18,12 +18,15 @@ import { Logo } from "@/components/design/Logo";
 import {
   Plus, FileText, Clock, CheckCircle, XCircle, ArrowRight,
   Shield, AlertTriangle, Eye, Download, Brain,
-  Users, Award, Loader2, Search, BookOpen,
+  Users, Loader2, Search, BookOpen,
   MessageSquare, RefreshCw, ArrowLeft, User, LogOut, Sparkles
 } from "lucide-react";
-import { STATUS_LABELS, STATUS_COLORS, RESEARCH_TYPE_LABELS } from "@shared/types";
+import { STATUS_COLORS } from "@shared/types";
 import type { ApplicationStatus, ResearchType } from "@shared/types";
 import { canEditApplication } from "@shared/applicationWorkflow";
+import { researchTypeLabel } from "@shared/applicationLabels";
+import { verificationNumber } from "@shared/verification";
+import { applicantState, promiseText } from "@/components/ApplicantStatus";
 
 const preparationMode = import.meta.env.VITE_IRB_INTAKE_MODE === "preparation";
 
@@ -131,12 +134,12 @@ export default function Dashboard() {
         stage2_pending: "مراجعة AI - المرحلة 2",
         stage2_failed: "فشل المرحلة 2 - يحتاج مراجعة",
         submitted: preparationMode ? "جاهز للتحقق" : "جاهز للتقديم",
-        under_review: "مراجعة اللجنة",
-        pending_admin: "بانتظار إجراء اللجنة",
+        under_review: "قيد المراجعة",
+        pending_admin: "قيد المراجعة",
         approved: "تمت الموافقة",
         rejected: "مرفوض",
-        resubmission_required: "يتطلب إعادة التقديم",
-        permanently_rejected: "مرفوض نهائياً",
+        resubmission_required: "مطلوب تعديل",
+        permanently_rejected: "مرفوض",
       };
       return map[status] || status;
     }
@@ -148,12 +151,12 @@ export default function Dashboard() {
       stage2_pending: "AI Review - Stage 2",
       stage2_failed: "Stage 2 Failed - Needs Revision",
       submitted: preparationMode ? "Ready to check" : "Ready for Submission",
-      under_review: "Committee Review",
-      pending_admin: "Awaiting committee action",
+      under_review: "In review",
+      pending_admin: "In review",
       approved: "Approved",
       rejected: "Rejected",
-      resubmission_required: "Resubmission Required",
-      permanently_rejected: "Permanently Rejected",
+      resubmission_required: "Changes requested",
+      permanently_rejected: "Rejected",
     };
     return map[status] || status;
   };
@@ -214,10 +217,17 @@ export default function Dashboard() {
         );
       case "approved":
         return (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {app.irbNumber && app.decisionVerified && app.humanDecisionAt && (
               <Button size="sm" variant="outline" disabled={!app.decisionVerified || !app.humanDecisionAt} onClick={() => window.open(`/api/export/certificate/${app.id}`, "_blank", "noopener,noreferrer")}>
                 <Download className="h-3 w-3 me-1" /> {isAr ? "الشهادة" : "Certificate"}
+              </Button>
+            )}
+            {app.decisionVerified && verificationNumber(app.irbNumber ?? "") && (
+              <Button asChild size="sm" variant="outline">
+                <a href={`/verify?n=${encodeURIComponent(verificationNumber(app.irbNumber ?? "")!)}`} target="_blank" rel="noopener noreferrer">
+                  <Search className="h-3 w-3 me-1" /> {isAr ? "صفحة التحقق" : "Verify page"}
+                </a>
               </Button>
             )}
             <Button size="sm" variant="ghost" onClick={() => setLocation(`/application/${app.id}`)}>
@@ -311,7 +321,7 @@ export default function Dashboard() {
         </div>}
         {/* Stats Cards */}
         {applications && applications.length > 0 && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
+          <div className="hidden sm:grid sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
             <Card>
               <CardContent className="py-4 text-center">
                 <div className="text-2xl font-bold text-primary">{stats.total}</div>
@@ -441,7 +451,7 @@ export default function Dashboard() {
             </CardContent>
           </Card>
         ) : (
-          <div className="grid gap-4">
+          <div className="grid grid-cols-1 gap-4">
             {filteredApplications.map((app) => (
               <Card key={app.id} className="hover:shadow-md transition-shadow group">
                 <CardContent className="py-5">
@@ -451,11 +461,11 @@ export default function Dashboard() {
                       <div className="flex flex-col sm:flex-row items-start justify-between gap-4 mb-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 mb-1 flex-wrap">
-                            <h3 className="font-semibold truncate text-base">
-                              {app.researchTitle || `${isAr ? "طلب" : "Application"} #${app.id}`}
+                            <h3 className="min-w-0 font-semibold text-base [overflow-wrap:anywhere]">
+                              <bdi>{app.researchTitle || `${isAr ? "طلب" : "Application"} #${app.id}`}</bdi>
                             </h3>
                             {app.recordedDecision && app.irbNumber && (
-                              <Badge variant="outline" className="font-mono text-xs border-primary text-primary">{app.irbNumber}</Badge>
+                              <Badge variant="outline" className="font-mono text-xs border-primary text-primary max-w-full whitespace-normal break-all"><bdi dir="ltr">{app.irbNumber}</bdi></Badge>
                             )}
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
@@ -464,11 +474,11 @@ export default function Dashboard() {
                               : app.status === "submitted"
                                 ? <Badge variant="outline">{app.submittedAt ? (isAr ? "قُدّم للمراجعة" : "Submitted for review") : getPhaseLabel(app.status)}</Badge>
                                 : <Badge className={`text-xs ${STATUS_COLORS[app.status as ApplicationStatus] || "bg-gray-100 text-gray-700"}`}>
-                                    {isAr ? getPhaseLabel(app.status) : STATUS_LABELS[app.status as ApplicationStatus] || app.status}
+                                    {getPhaseLabel(app.status)}
                                   </Badge>}
                             {app.researchType && (
                               <span className="text-xs text-muted-foreground">
-                                {RESEARCH_TYPE_LABELS[app.researchType as ResearchType] || app.researchType.replace(/_/g, " ")}
+                                {researchTypeLabel(app.researchType as ResearchType, isAr)}
                               </span>
                             )}
                             <span className="text-xs text-muted-foreground">
@@ -490,13 +500,13 @@ export default function Dashboard() {
                       </div>
 
                       {/* Phase Tracker */}
-                      <div className="mt-3">
+                      {!["approved", "rejected", "permanently_rejected", "retracted"].includes(app.status) && <div className="mt-3">
                         <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
                           <span className="font-medium">{unverified(app) ? (isAr ? "يرجى مراجعة الدعم" : "Contact support") : app.status === "submitted" && app.submittedAt ? (isAr ? "تم استلام الطلب" : "Application received") : getPhaseLabel(app.status)}</span>
                           <span>{unverified(app) ? 0 : getStatusProgress(app.status)}%</span>
                         </div>
                         <Progress value={unverified(app) ? 0 : getStatusProgress(app.status)} className="h-1.5" />
-                      </div>
+                      </div>}
 
                       {/* AI Scores */}
                       {(app.stage1AiScore != null || app.stage2AiScore != null) && (
@@ -523,23 +533,17 @@ export default function Dashboard() {
                       )}
 
                       {/* Status-specific messages */}
-                      {app.status === "under_review" && (
-                        <div className="mt-3 p-2.5 rounded-lg bg-purple-50 border border-purple-100 text-xs text-purple-700 flex items-center gap-2">
-                          <Users className="h-3.5 w-3.5 shrink-0" />
-                          <span>{isAr ? "تراجع اللجنة طلبك حالياً." : "Your application is being reviewed by the committee."}</span>
-                        </div>
-                      )}
-                      {app.status === "pending_admin" && (
-                        <div className="mt-3 p-2.5 rounded-lg bg-yellow-50 border border-yellow-100 text-xs text-yellow-700 flex items-center gap-2">
-                          <Award className="h-3.5 w-3.5 shrink-0" />
-                          <span>{isAr ? "طلبك بانتظار تكليف المراجعين أو إصدار قرار اللجنة." : "Your application is awaiting reviewer assignment or a committee decision."}</span>
-                        </div>
+                      {applicantState(app) === "review" && (
+                        <p className="mt-3 flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 p-2.5 text-sm text-sky-950 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-100">
+                          <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                          <span>{promiseText(app.submittedAt, isAr)}</span>
+                        </p>
                       )}
                       {(app.status === "rejected" || app.status === "resubmission_required") && (
                         <div className="mt-3 p-2.5 rounded-lg bg-orange-50 border border-orange-100 text-xs text-orange-700 flex items-center gap-2">
                           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                           <span>
-                            {app.rejectionReason || (isAr ? "يحتاج طلبك إلى مراجعة." : "Your application needs revision.")}
+                            <bdi>{app.rejectionReason || (isAr ? "يحتاج طلبك إلى مراجعة." : "Your application needs revision.")}</bdi>
                           </span>
                         </div>
                       )}

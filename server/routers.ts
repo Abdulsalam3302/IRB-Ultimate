@@ -71,8 +71,10 @@ async function submissionRevision(app: import("../drizzle/schema").Application) 
 }
 
 // One viewer policy for protocols and attached files. Staff reach only their
-// own committee's applications, and never a study they are listed on. A vote or
-// an unexpired assignment cannot carry access into an appeal or a reopened draft.
+// own committee's applications, and never a study they are listed on. Any member
+// of that committee may read an open submission, because any of them may decide
+// it. That ends with the decision: a vote or an assignment carries nothing on
+// into an approval, an appeal or a reopened draft.
 export async function loadApplicationForViewer(ctx: { user: { id: number; role: string; authLevel?: string } }, applicationId: number) {
   const app = await db.getApplicationById(applicationId);
   if (!app) throw new TRPCError({ code: "NOT_FOUND", message: "Application not found" });
@@ -82,9 +84,7 @@ export async function loadApplicationForViewer(ctx: { user: { id: number; role: 
   const member = app.submittedAt ? await db.seatForApplication(ctx.user.id, app) : null;
   if (member && await db.isIndependent(ctx.user.id, applicationId)) {
     if (["under_review","pending_admin"].includes(app.status)) {
-      if (member.isSenior) return app;
-      const reviews = await db.getReviewsByApplication(applicationId, true);
-      if (reviews.some(r => r.committeeMemberId === member.id && r.status !== "expired" && r.expiresAt.getTime() > Date.now())) return app;
+      return app;
     } else if (member.isSenior && app.status === "approved" && app.humanDecisionAt && app.humanDecisionByUserId) return app;
     else if (member.isSenior && ["rejected", "permanently_rejected"].includes(app.status)
         && await canReviewAppeal(ctx.user.id, applicationId)) return app;

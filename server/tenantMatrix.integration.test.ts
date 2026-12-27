@@ -61,8 +61,9 @@ describe.skipIf(!isolated)("tenant boundary and conflict of interest at every st
       expect((await api(senior).governance.cases()).some(row => row.id === id)).toBe(desk === home);
       expect(await list(senior, id)).toBe(desk === home ? 1 : 0);
       expect(await list(member, id)).toBe(desk === home ? 1 : 0);
-      // No assignment yet, so an ordinary member never opens the whole file.
-      expect(await code(api(member).application.getById({ id }))).toBe(no);
+      // One tap from the review screen: no claim is needed to read the whole file.
+      expect(await code(api(member).application.getById({ id })), `member ${desk}`).toBe(want);
+      expect(await code(api(member).authors.getByApplication({ applicationId: id }))).toBe(want);
       expect(await code(api(member).work.act({ ...ticket, action: "review" }))).toBe(want);
       expect(await code(api(member).application.getById({ id }))).toBe(want);
       expect((await api(member).review.myPendingReviews()).some(row => row.applicationId === id)).toBe(desk === home);
@@ -117,10 +118,39 @@ describe.skipIf(!isolated)("tenant boundary and conflict of interest at every st
     expect(await api(both).decide.card({ applicationId: inB })).toMatchObject({ level: "member" });
     expect(await code(api(both).decide.card({ applicationId: main }))).toBe(no);
     expect(await code(api(both).application.getById({ id: inA }))).toBe(ok);
+    expect(await code(api(both).application.getById({ id: inB }))).toBe(ok);
     // Senior in A gives no senior reach into B.
-    expect(await code(api(both).application.getById({ id: inB }))).toBe(no);
     expect(await code(api(both).work.act({ applicationId: inB, round: 1, action: "take" }))).toBe(no);
     expect(await list(both, inB)).toBe(0);
+  });
+
+  it("lets an ordinary member read an open study without a claim, and closes it with the outcome", async () => {
+    const { loadApplicationForViewer } = await import("./routers");
+    const member = members.main;
+    // The upload route asks this same gate before it serves a file.
+    const gate = (user: schema.User, id: number) => code(loadApplicationForViewer(context(user) as { user: schema.User }, id));
+    const card = async (id: number) => ({ applicationId: id, round: 1, revision: ((await api(admin).decide.card({ applicationId: id })) as { revision: string }).revision });
+    const settle = {
+      approved: async (id: number) => api(admin).decide.act({ ...await card(id), decision: "approved" }),
+      rejected: async (id: number) => api(admin).decide.act({ ...await card(id), decision: "rejected", reason: "The data source is unclear." }),
+      changes: async (id: number) => api(admin).decide.requestChanges({ ...await card(id), reason: "Please attach the consent form." }),
+    };
+    for (const [name, end] of Object.entries(settle)) {
+      const id = await f.submitted(applicant);
+      expect(await gate(member, id), name).toBe(ok);
+      expect([await gate(members.A, id), await gate(both, id)], name).toEqual([no, no]);
+      // Taking part gives nothing that lasts beyond the outcome.
+      await api(member).decide.act({ ...await card(id), decision: "approved" });
+      expect(await gate(member, id), name).toBe(ok);
+      await end(id);
+      expect(await gate(member, id), name).toBe(no);
+      expect(await code(api(member).application.getById({ id })), name).toBe(no);
+    }
+    const draft = await (await import("./db")).createApplication({ applicantId: applicant.id, status: "stage2_pending" });
+    f.appIds.push(draft);
+    expect(await gate(member, draft)).toBe(no);
+    for (const place of [{ piEmail: member.email! }, { authorEmail: member.email! }])
+      expect(await gate(member, await f.submitted(applicant, place))).toBe(no);
   });
 
   it("closes every door when the institution is suspended and opens them again after", async () => {

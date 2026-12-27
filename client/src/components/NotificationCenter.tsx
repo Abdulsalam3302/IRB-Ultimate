@@ -133,7 +133,7 @@ export function NotificationCenter() {
                           </div>
                           <p className="text-xs text-muted-foreground leading-relaxed">{notif.message}</p>
                           {(notif.type === "review_assignment" || notif.type === "review_reminder") && (
-                            <a className="text-xs text-primary underline" href="/reviews">{isAr ? "افتح قائمة اللجنة" : "Open committee queue"}</a>
+                            <a className="text-xs text-primary underline" href={notif.applicationId ? `/review/${notif.applicationId}` : "/reviews"}>{isAr ? "راجع الآن" : "Review now"}</a>
                           )}
                           <p className="text-xs text-muted-foreground/60 mt-1">
                             {new Date(notif.createdAt).toLocaleString(isAr ? "ar-SA" : "en-US", {

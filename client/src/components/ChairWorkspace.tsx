@@ -60,13 +60,13 @@ function PrivateChairRecord() {
       ? label("Inactive · Check appointment and dates", "غير سارية · راجع التعيين والتواريخ")
       : revision
         ? label("Signing inactive", "التوقيع غير مفعّل")
-        : label("Designated · References needed", "بانتظار توثيق مراجع التعيين");
+        : label("Not set · Optional", "غير مسجّل · اختياري");
   // Removal can change the list without increasing the last signed revision.
   // Any change must dismiss stale confirmations, including the removal dialog.
   const version = [revision, active, profileId, ...profiles.map(p => p.revision)].join("-");
 
   return (
-    <details id="chair-workspace" open={!active} className="group mb-5 scroll-mt-32 rounded-2xl border bg-card text-card-foreground shadow-sm">
+    <details id="chair-workspace" className="group scroll-mt-32 rounded-2xl border bg-card text-card-foreground shadow-sm">
       <summary className="flex cursor-pointer list-none items-center gap-3 rounded-2xl p-4 focus-visible:ring-2 focus-visible:ring-ring sm:p-5">
         <PenLine aria-hidden className="size-5 shrink-0 text-primary" />
         <span className="flex flex-1 flex-wrap items-center gap-x-4 gap-y-1">
@@ -77,8 +77,8 @@ function PrivateChairRecord() {
       </summary>
       <div className="space-y-4 border-t p-4 text-sm leading-relaxed sm:p-5">
         <p>{label(
-          "Open a case to record a decision. Personally review eligible expedited cases before approving. For full board decisions and all rejections, use the signed minutes and actual vote counts.",
-          "افتح الطلب لتوثيق القرار. راجع بنفسك الطلبات المؤهلة للمسار المعجّل قبل الموافقة عليها. لقرارات اللجنة بكامل هيئتها وجميع حالات الرفض، استند إلى المحضر الموقّع وأعداد الأصوات الفعلية."
+          "Optional. The committee name from the active record is printed on certificates. You can decide studies without it.",
+          "اختياري. يظهر اسم اللجنة من السجل الساري على الشهادات. يمكنك البت في الطلبات دونه."
         )}</p>
         <SigningRecords key={version} profile={profile.data} />
       </div>

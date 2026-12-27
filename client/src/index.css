@@ -490,3 +490,6 @@ input:focus, textarea:focus, select:focus {
 .dark .irb-card {
   @apply bg-card ring-border/60;
 }
+
+/* Keep keyboard focus clear of the sticky decision bar. */
+html:has([data-decision-bar]) { scroll-padding-bottom: 14rem; }

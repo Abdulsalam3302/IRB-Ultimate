@@ -142,7 +142,7 @@ await writeFile(path.join(output, "sitemap.xml"), sitemap);
 // One group for every crawler (including AI search/answer crawlers): public
 // information is welcome; private workspace routes are not. Authentication,
 // not robots.txt, protects data.
-const disallow = ["/api/", "/uploads/", "/auth", "/admin", "/dashboard", "/apply/", "/apply-to/", "/institution$", "/application/", "/profile", "/reviews", "/chat-apply", "/registry", "/statistics", "/verify/", "/workspace.html", "/mcp", "/.well-known/mcp.json"];
+const disallow = ["/api/", "/uploads/", "/auth", "/admin", "/dashboard", "/apply/", "/apply-to/", "/institution$", "/application/", "/profile", "/review/", "/reviews", "/chat-apply", "/registry", "/statistics", "/verify/", "/workspace.html", "/mcp", "/.well-known/mcp.json"];
 const robots = origin
   ? `# ${SITE_NAME} — public guides are open to search and AI answer engines.\nUser-agent: *\nAllow: /\n${disallow.map(p => `Disallow: ${p}`).join("\n")}\n\nSitemap: ${origin}/sitemap.xml\n`
   : "User-agent: *\nDisallow: /\n";

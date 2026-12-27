@@ -1,6 +1,10 @@
 import { PrivilegedMembers } from "@/components/PrivilegedMembers";
 import { isInstitutionTicket } from "@shared/institutions";
-import { AppointmentForm, AppointmentSearch, SeniorQueues, levelLabel, type AppointmentTarget } from "@/components/Governance";
+import { AppealQueue, AppointmentForm, AppointmentSearch, levelLabel, type AppointmentTarget } from "@/components/Governance";
+import { DecisionLog } from "@/components/DecisionLog";
+import { CorrectAction, ReopenAction, WithdrawAction } from "@/components/RecordActions";
+import { WaitingList } from "@/components/WaitingList";
+import { useCommittees } from "@/lib/committees";
 import { OperationsOverview, OwnerOversight, PageNavigation, ReadError } from "@/components/OwnerOversight";
 import { StaffMfaNotice } from "@/components/StaffMfaNotice";
 import { csvCell } from "@/lib/files";
@@ -8,6 +12,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -17,24 +22,20 @@ import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
 import { trpc } from "@/lib/trpc";
 import { useLocation } from "wouter";
-import { useState, useMemo } from "react";
+import { lazy, Suspense, useState, useMemo } from "react";
 import { toast } from "sonner";
 import { useT } from "@/contexts/LanguageContext";
 import { NotificationCenter } from "@/components/NotificationCenter";
 import { LanguageToggle } from "@/components/LanguageToggle";
-import {
-  Shield, ArrowLeft, Users, FileText, BarChart3, CheckCircle, XCircle,
-  Clock, UserPlus, Eye, Loader2, Award, Activity,
-  AlertTriangle, History, Download, ArrowRight,
-  Ban, EyeOff, RotateCcw, RefreshCw, Filter, MessageSquare, LogOut
-} from "lucide-react";
+import { Shield, ArrowLeft, FileText, CheckCircle, XCircle, UserPlus, Eye, Loader2, Activity, AlertTriangle, Download, EyeOff, RefreshCw, Filter, MessageSquare, LogOut, ChevronDown } from "lucide-react";
 import { Logo } from "@/components/design/Logo";
 import { OwnerStatistics } from "@/components/OwnerStatistics";
 import { AiSwarmConsole } from "@/components/AiSwarmConsole";
 import { canEditApplication } from "@shared/applicationWorkflow";
 import { STATUS_LABELS, STATUS_COLORS } from "@shared/types";
 import type { ApplicationStatus } from "@shared/types";
-import { Bot, ChartColumnIncreasing } from "lucide-react";
+
+const InstitutionsAdmin = lazy(() => import("@/components/InstitutionsAdmin").then(module => ({ default: module.InstitutionsAdmin })));
 
 export default function AdminDashboard() {
   const { user, isAuthenticated, logout, loading } = useAuth();
@@ -43,8 +44,25 @@ export default function AdminDashboard() {
   const isAr = lang === "ar";
   const needsMfa = Boolean(user?.staffMfaRequired && user.authLevel !== "aal2");
   const isOwner = user?.isOwner === true;
-  const [section, setSection] = useState("overview");
+  const [section, setSection] = useState("now");
   const [initialFilter, setInitialFilter] = useState("all");
+  const l = (en: string, arabic: string) => isAr ? arabic : en;
+  const open = (tab: string) => { setInitialFilter("all"); setSection(tab); };
+  const main = [
+    ["now", l("Needs action", "يحتاج إلى إجراء")],
+    ["decisions", l("Decisions", "القرارات")],
+    ["applications", l("Applications", "الطلبات")],
+    ["institutions", l("Institutions", "المؤسسات")],
+    ["committee", l("Committee", "اللجنة")],
+  ];
+  const more = [
+    ["appeals", l("Appeals", "التظلمات")],
+    ["users", l("Users", "المستخدمون")],
+    ["tickets", t("admin.tickets")],
+    ["overview", l("Overview", "نظرة عامة")],
+    ...(isOwner ? [["oversight", l("Audit and safety", "التدقيق والسلامة")], ["aiswarm", l("AI Swarm", "سرب الذكاء")], ["statistics", t("nav.statistics")]] : []),
+  ];
+  const extra = more.find(([key]) => key === section);
   if (loading) return <div className="grid min-h-screen place-items-center" role="status"><Loader2 className="size-6 animate-spin"/></div>;
 
   if (!isAuthenticated || user?.role !== "admin") {
@@ -86,10 +104,10 @@ export default function AdminDashboard() {
                 <Activity className="h-4 w-4 me-1" /> {isAr ? "الخدمات" : "Services"}
               </Button>
             )}
-            <Button size="sm" onClick={() => setLocation("/reviews")}>{isAr ? "قائمة اللجنة" : "Committee queue"}</Button>
+            <Button size="sm" variant="outline" onClick={() => setLocation("/reviews")}>{isAr ? "صفحة اللجنة" : "Committee page"}</Button>
             <Button variant="outline" size="sm" onClick={() => setLocation("/admin/email")}>{isAr ? "البريد" : "Email"}</Button>
             <Button variant="ghost" size="sm" onClick={() => setLocation("/dashboard")}>
-              <ArrowLeft className="h-4 w-4 me-1" /> {isAr ? "لوحة المستخدم" : "User Dashboard"}
+              <ArrowLeft className="h-4 w-4 me-1 rtl:rotate-180" /> {isAr ? "لوحة المستخدم" : "User Dashboard"}
             </Button>
             <Separator orientation="vertical" className="h-6" />
             <NotificationCenter />
@@ -106,35 +124,66 @@ export default function AdminDashboard() {
         </div>
       </nav>
 
-      <div className="container py-8">
-        <h1 className="text-2xl font-bold mb-6">{isAr ? "لوحة الإدارة" : "Administration Panel"}</h1>
-
-        <Tabs value={section} onValueChange={tab => { setInitialFilter("all"); setSection(tab); }} dir={isAr ? "rtl" : "ltr"} className="gap-5">
-          <TabsList className={`h-auto w-full flex-wrap gap-1 p-1 [&>button]:min-h-10 ${isOwner
-            ? "grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 [&>button]:h-auto [&>button]:whitespace-normal"
-            : "[&>button]:h-10"}`}>
-            <TabsTrigger value="overview"><BarChart3 className="h-4 w-4 me-1" /> {isAr ? "نظرة عامة" : "Overview"}</TabsTrigger>
-            <TabsTrigger value="applications"><FileText className="h-4 w-4 me-1" /> {isAr ? "الطلبات" : "Applications"}</TabsTrigger>
-            <TabsTrigger value="committee"><Users className="h-4 w-4 me-1" /> {isAr ? "اللجنة" : "Committee"}</TabsTrigger>
-            <TabsTrigger value="tickets"><MessageSquare className="h-4 w-4 me-1" /> {t("admin.tickets")}</TabsTrigger>
-            {isOwner && <TabsTrigger value="oversight"><History className="h-4 w-4" /> {isAr ? "التدقيق والسلامة" : "Audit & safety"}</TabsTrigger>}
-            <TabsTrigger value="users"><Shield className="h-4 w-4 me-1" /> {isAr ? "المستخدمون" : "Users"}</TabsTrigger>
-            {isOwner && (
-              <TabsTrigger value="aiswarm"><Bot className="h-4 w-4 me-1" /> {isAr ? "سرب الذكاء" : "AI Swarm"}</TabsTrigger>
-            )}
-            {isOwner && <TabsTrigger value="statistics"><ChartColumnIncreasing className="h-4 w-4" /> {t("nav.statistics")}</TabsTrigger>}
-          </TabsList>
-
-          <TabsContent value="overview"><OperationsOverview open={setSection} filter={status => {setInitialFilter(status);setSection("applications");}} /></TabsContent>
-          <TabsContent value="applications"><ApplicationsTab initialFilter={initialFilter} /></TabsContent>
+      <main className="container py-6">
+        <h1 className="mb-4 text-2xl font-bold">{l("Administration", "الإدارة")}</h1>
+        <Tabs value={section} onValueChange={open} dir={isAr ? "rtl" : "ltr"} className="gap-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <TabsList className="h-auto w-fit max-w-full flex-wrap justify-start [&>button]:min-h-10">
+              {main.map(([key, label]) => <TabsTrigger key={key} value={key}>{label}</TabsTrigger>)}
+              {extra && <TabsTrigger value={extra[0]}>{extra[1]}</TabsTrigger>}
+            </TabsList>
+            <DropdownMenu dir={isAr ? "rtl" : "ltr"}>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" className="min-h-10" data-admin-more>{l("More", "المزيد")}<ChevronDown aria-hidden /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {more.map(([key, label]) => <DropdownMenuItem key={key} data-section={key} onSelect={() => open(key)}>{label}</DropdownMenuItem>)}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          <TabsContent value="now"><ActionNow open={open} /></TabsContent>
+          <TabsContent value="decisions"><DecisionLog /></TabsContent>
+          <TabsContent value="applications"><ApplicationsTab key={initialFilter} initialFilter={initialFilter} /></TabsContent>
+          <TabsContent value="institutions"><Suspense fallback={<Loader2 aria-hidden className="size-6 animate-spin" />}><InstitutionsAdmin /></Suspense></TabsContent>
           <TabsContent value="committee"><CommitteeTab />{!isOwner && <PrivilegedMembers />}</TabsContent>
+          <TabsContent value="appeals"><AppealQueue /></TabsContent>
+          <TabsContent value="overview"><OperationsOverview open={open} filter={status => { setInitialFilter(status); setSection("applications"); }} /></TabsContent>
           <TabsContent value="tickets"><SupportTicketsTab /></TabsContent>
           {isOwner && <TabsContent value="oversight"><OwnerOversight safety={<SafetyTab />} /></TabsContent>}
           <TabsContent value="users"><UsersTab owner={isOwner} /></TabsContent>
           {isOwner && <TabsContent value="aiswarm"><AiSwarmConsole /></TabsContent>}
           {isOwner && <TabsContent value="statistics"><OwnerStatistics /></TabsContent>}
         </Tabs>
-      </div>
+      </main>
+    </div>
+  );
+}
+
+/** First thing an administrator sees: what is waiting, and nothing else. */
+function ActionNow({ open }: { open: (section: string) => void }) {
+  const isAr = useT().lang === "ar";
+  const l = (en: string, arabic: string) => isAr ? arabic : en;
+  const work = trpc.admin.operations.useQuery(undefined, { refetchInterval: 60_000 });
+  const committees = useCommittees();
+  const joining = committees.data?.filter(row => row.status === "pending").length ?? 0;
+  const items = ([
+    ["institutions", l("Institutions asking to join", "مؤسسات تطلب الانضمام"), joining],
+    ["appeals", l("Appeals", "تظلمات"), work.data?.appeals ?? 0],
+    ["tickets", l("Support messages", "رسائل الدعم"), work.data?.tickets ?? 0],
+  ] as const).filter(([, , count]) => count > 0);
+  return (
+    <div className="mx-auto max-w-4xl space-y-5">
+      {work.isError && <ReadError retry={() => void work.refetch()} />}
+      {items.length > 0 && (
+        <ul className="flex flex-wrap gap-2" aria-label={l("Also needs you", "يحتاج إليك أيضًا")}>
+          {items.map(([key, label, count]) => (
+            <li key={key}><Button variant="outline" className="min-h-11 h-auto whitespace-normal" onClick={() => open(key)}>
+              {label}<strong className="tabular-nums text-primary">{count}</strong>
+            </Button></li>
+          ))}
+        </ul>
+      )}
+      <WaitingList admin />
     </div>
   );
 }
@@ -344,28 +393,14 @@ function ApplicationsTab({initialFilter}: {initialFilter:string}) {
     onError: (e) => toast.error(e.message),
   });
 
-  const retractApp = trpc.admin.retractApplication.useMutation({
-    onSuccess: () => { toast.success(isAr ? "تم سحب الموافقة." : "Application retracted."); refetch(); },
-    onError: (e) => toast.error(e.message),
-  });
-
   const hideApp = trpc.admin.hideApplication.useMutation({
     onSuccess: () => { toast.success(isAr ? "تم إخفاء الطلب." : "Application hidden."); refetch(); },
-    onError: (e) => toast.error(e.message),
-  });
-
-  const expireReassign = trpc.admin.expireAndReassignReviews.useMutation({
-    onSuccess: (data) => {
-      toast.success(isAr ? `انتهت ${data.expired} مراجعة، أعيد تعيين ${data.reassigned}` : `Expired ${data.expired} reviews, reassigned ${data.reassigned}`);
-      refetch();
-    },
     onError: (e) => toast.error(e.message),
   });
 
   const [statusFilter, setStatusFilter] = useState(initialFilter);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(25);
-  const [retractReason, setRetractReason] = useState("");
   const [hideReason, setHideReason] = useState("");
 
   const filteredApps = useMemo(() => {
@@ -412,9 +447,6 @@ function ApplicationsTab({initialFilter}: {initialFilter:string}) {
               <SelectItem value="hidden">{isAr ? "مخفي" : "Hidden"}</SelectItem>
             </SelectContent>
           </Select>
-          <Button size="sm" variant="outline" onClick={() => expireReassign.mutate()} disabled={expireReassign.isPending}>
-            <RotateCcw className="h-3 w-3 me-1" /> {isAr ? "انتهاء وإعادة تعيين" : "Expire & Reassign"}
-          </Button>
         </div>
       </div>
 
@@ -467,13 +499,13 @@ function ApplicationsTab({initialFilter}: {initialFilter:string}) {
                   </div>
                 )}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <Button size="sm" variant="ghost" onClick={() => setLocation(`/application/${app.id}`)}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="ghost" aria-label={`${isAr ? "عرض الطلب" : "Open application"} #${app.id}`} onClick={() => setLocation(`/application/${app.id}`)}>
                   <Eye className="h-3 w-3" />
                 </Button>
 
                 {app.awaitingDecision && ["under_review","pending_admin"].includes(app.status) && (
-                  <Button size="sm" variant="outline" onClick={()=>setLocation(`/application/${app.id}`)}>{isAr?"مراجعة القرار":"Review decision"}</Button>
+                  <Button size="sm" onClick={()=>setLocation(`/review/${app.id}`)}>{isAr?"راجع وقرّر":"Review and decide"}</Button>
                 )}
                 {app.awaitingDecision && (app.status === "under_review" || app.status === "pending_admin") && members && (
                   <Dialog onOpenChange={()=>setAssignMemberId("")}>
@@ -505,47 +537,9 @@ function ApplicationsTab({initialFilter}: {initialFilter:string}) {
                   </Dialog>
                 )}
 
-                {/* Retract: only approved apps */}
-                {app.recordedDecision === "approved" && (
-                  <Dialog onOpenChange={()=>setRetractReason("")}>
-                    <DialogTrigger asChild>
-                      <Button size="sm" variant="outline" className="text-red-600 border-red-200 hover:bg-red-50">
-                        <Ban className="h-3 w-3 me-1" /> {isAr ? "سحب" : "Retract"}
-                      </Button>
-                    </DialogTrigger>
-                    <DialogContent>
-                      <DialogHeader>
-                        <DialogTitle className="text-red-600">{isAr ? "سحب الموافقة" : "Retract Approval"}</DialogTitle>
-                      </DialogHeader>
-                      <form className="space-y-4 pt-2" onSubmit={e=>{
-                        e.preventDefault();
-                        const minutesReference=String(new FormData(e.currentTarget).get("minutes"));
-                        retractApp.mutate({ applicationId: app.id, reason: retractReason, minutesReference, independent:true });
-                      }}>
-                        <p className="text-sm text-muted-foreground">
-                          {isAr ? "سيتم سحب موافقة IRB وإصدار شهادة سحب. هذا الإجراء لا يمكن التراجع عنه." : "This will retract the IRB approval and issue a retraction certificate. This action cannot be undone."}
-                        </p>
-                        <div className="space-y-2">
-                          <Label>{isAr ? "سبب السحب *" : "Retraction Reason *"}</Label>
-                          <Textarea
-                            placeholder={isAr ? "اذكر سبب سحب الموافقة..." : "State the reason for retraction..."}
-                            maxLength={2000} value={retractReason}
-                            onChange={(e) => setRetractReason(e.target.value)}
-                          />
-                        </div>
-                        <label className="text-sm">{isAr?"مرجع قرار السحب":"Withdrawal decision reference"}<Input name="minutes" minLength={5} maxLength={200} required/></label>
-                        <label className="flex gap-2 text-sm"><input type="checkbox" required/>{isAr?"تحققت من قرار اللجنة ولا يوجد تعارض مصالح.":"I verified the committee decision and have no conflict of interest."}</label>
-                        <Button type="submit"
-                          variant="destructive" className="w-full"
-                          disabled={retractReason.trim().length<10 || retractApp.isPending}
-                        >
-                          {retractApp.isPending ? <Loader2 className="h-4 w-4 me-2 animate-spin" /> : <Ban className="h-4 w-4 me-2" />}
-                          {isAr ? "تأكيد السحب" : "Confirm Retraction"}
-                        </Button>
-                      </form>
-                    </DialogContent>
-                  </Dialog>
-                )}
+                {app.recordedDecision === "approved" && <WithdrawAction id={app.id} irbNumber={app.irbNumber} onDone={() => void refetch()} />}
+                {["approved", "retracted"].includes(app.recordedDecision) && <CorrectAction id={app.id} />}
+                {app.recordedDecision === "rejected" && <ReopenAction id={app.id} />}
 
                 {!app.submittedAt && !app.irbNumber && ["draft","declaration_pending","stage1_pending","stage1_failed","stage2_pending","stage2_failed","submitted"].includes(app.status) && (
                   <Dialog onOpenChange={()=>setHideReason("")}>
@@ -614,7 +608,6 @@ function CommitteeTab() {
     <div className="space-y-6">
       <RoleDialog person={target} close={()=>setTarget(null)} />
       <AppointmentSearch admin />
-      <SeniorQueues appealsOnly />
       <Card>
         <CardHeader>
           <CardTitle className="text-lg">{isAr ? `أعضاء اللجنة (${active.length})` : `Committee Members (${active.length})`}</CardTitle>

@@ -60,6 +60,7 @@ const STRICT_ROUTES = [
   "/api/trpc/system.aiStatus",
   "/api/trpc/admin.addCommitteeMember",
   "/api/trpc/decide.act",
+  "/api/trpc/decide.requestChanges",
   "/api/trpc/institution.register",
   "/api/trpc/institution.addMember",
   "/api/trpc/account.verifyEmailSend",

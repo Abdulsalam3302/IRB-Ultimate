@@ -72,14 +72,13 @@ describe("private chair workspace", () => {
     expect(mocks.mutation).not.toHaveBeenCalled();
   });
 
-  it("starts with an open blank form and uses the Saudi day on both inclusive date limits", () => {
+  it("starts closed and optional, with a blank form, and uses the Saudi day on both inclusive date limits", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-31T21:01:00Z"));
     const html = render();
-    expect(html).toContain('id="chair-workspace" open=""');
-    expect(html).toContain("References needed");
-    expect(html).toContain("signed minutes");
-    expect(html).toContain("eligible expedited cases");
+    expect(html).not.toContain(' open=""');
+    expect(html).toContain("Not set · Optional");
+    expect(html).toContain("You can decide studies without it.");
     expect(html).toContain('max="2027-01-01"');
     expect(html).toContain('min="2027-01-01"');
     expect(html.match(/<input[^>]*value=""/g)).toHaveLength(7);

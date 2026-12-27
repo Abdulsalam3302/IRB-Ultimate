@@ -25,9 +25,11 @@ interface NavbarProps {
   backTo?: string;
   backLabel?: string;
   beforeLeave?: () => Promise<boolean>;
+  /** Staff decision screens leave out the public notice to keep the study in view. */
+  notice?: boolean;
 }
 
-export function Navbar({ showBack, backTo = "/", backLabel, beforeLeave }: NavbarProps) {
+export function Navbar({ showBack, backTo = "/", backLabel, beforeLeave, notice = true }: NavbarProps) {
   const { isAuthenticated, logout } = useAuth();
   const [, setLocation] = useLocation();
   const { t, isRtl } = useT();
@@ -38,7 +40,7 @@ export function Navbar({ showBack, backTo = "/", backLabel, beforeLeave }: Navba
 
   return (
     <>
-      <PlatformNotice />
+      {notice && <PlatformNotice />}
       <nav className="sticky top-0 z-50 glass border-b border-forest-900/10">
       <div className="container flex h-16 items-center justify-between gap-2 sm:gap-4">
         <Link href="/" className="transition-apple shrink-0" aria-label={t("nav.home")}>

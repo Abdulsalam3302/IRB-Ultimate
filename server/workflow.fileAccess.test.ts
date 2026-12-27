@@ -112,10 +112,18 @@ describe("private downloads follow application ownership and staff authority", (
     expect((await download()).status).toBe(aal === "aal2" ? 302 : 403);
     expect(mocks.storageGet).toHaveBeenCalledTimes(aal === "aal2" ? 1 : 0);
   });
-  it.each(["unassigned", "expired"])("denies an aal2 reviewer with %s authority", async condition => {
-    login(10, "reviewer", "aal2");
+  // Any member of the committee may decide an open study, so any may read its files.
+  it.each(["unassigned", "expired"])("lets a verified reviewer with %s work read the files of an open study only", async condition => {
     mocks.committee.mockResolvedValue({ id: 50, isActive: true, appointedAt: new Date(), qualificationReference: "Synthetic appointment evidence" });
     mocks.reviews.mockResolvedValue(condition === "unassigned" ? [] : [{ committeeMemberId: 50, status: "expired", expiresAt: new Date(Date.now() - 60_000) }]);
+    login(10, "reviewer", "aal1");
+    expect((await download()).status).toBe(403);
+    expect(mocks.storageGet).not.toHaveBeenCalled();
+    login(10, "reviewer", "aal2");
+    expect((await download()).status).toBe(302);
+    mocks.storageGet.mockClear();
+    // No seat in this committee.
+    mocks.committee.mockResolvedValue(null);
     expect((await download()).status).toBe(403);
     expect(mocks.storageGet).not.toHaveBeenCalled();
   });

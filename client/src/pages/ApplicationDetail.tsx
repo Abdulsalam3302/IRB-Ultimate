@@ -1,9 +1,13 @@
-import { useEffect } from "react";
-import { toast } from "sonner";
-import { ApplicantAppeal, DecisionPanel } from "@/components/Governance";
-import { SeniorActionNotice, CommitteeWork, VerificationLink, useCommitteeRefresh } from "@/components/CommitteeWork";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
+import { useEffect, useState } from "react";
+import { ApplicantAppeal } from "@/components/Governance";
+import { VerificationLink } from "@/components/CommitteeWork";
+import { ApplicantStatus } from "@/components/ApplicantStatus";
+import { ApplicationFiles } from "@/components/ApplicationFiles";
+import { DecisionBar, type Outcome } from "@/components/DecisionBar";
+import { DecisionReceipt, NextStudy } from "@/components/DecisionReceipt";
+import { AiResult, Waited } from "@/components/DecisionSummary";
+import { CorrectAction, ReopenAction, WithdrawAction } from "@/components/RecordActions";
+import { decisionRouteLabel, effectiveCategory } from "@shared/decisionRoutes";
 import { canEditApplication } from "@shared/applicationWorkflow";
 import {
   applicationStatusLabel,
@@ -40,80 +44,6 @@ import type {
 import RelatedLiterature from "@/components/RelatedLiterature";
 import { StudyLifecycle } from "@/components/StudyLifecycle";
 import { StudyProfileSummary } from "@/components/StudyProfileSummary";
-
-function RetractionPanel({ id, senior }: { id: number; senior: boolean }) {
-  const ar = useT().lang === "ar";
-  const refresh = useCommitteeRefresh();
-  const retract = trpc.admin.retractApplication.useMutation({
-    onSuccess: result => {
-      void refresh(id);
-      if (result.retractionCertificateUrl) {
-        toast.success(ar ? "سُحبت الموافقة وأُصدر مستند السحب." : "Approval retracted and document generated.");
-      } else {
-        toast.warning(ar
-          ? "سُحبت الموافقة. تعذّر تجهيز المستند. لا تكرر السحب."
-          : "Retraction recorded. The document needs a retry. Do not retract again.");
-      }
-    },
-    onError: error => {
-      toast.error(error.message);
-      if (error.data?.code === "CONFLICT" || error.data?.code === "FORBIDDEN") void refresh(id);
-    },
-  });
-  const confirmation = `RETRACT-${id}`;
-  return (
-    <Card id="committee-retract" tabIndex={-1} className="scroll-mt-32 border-destructive/40">
-      <CardHeader>
-        <CardTitle className="text-lg">{ar ? "سحب الموافقة" : "Retract approval"}</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <form
-          className="grid gap-4 text-sm"
-          onSubmit={event => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            if (retract.isPending || retract.isSuccess || !data.has("verified") || data.get("confirm") !== confirmation) return;
-            const reason = String(data.get("reason") ?? "").trim();
-            const minutesReference = String(data.get("minutes") ?? "").trim();
-            if (reason.length < 10 || minutesReference.length < 5) {
-              toast.error(ar ? "تحقق من سبب السحب ومرجع القرار." : "Check the retraction reason and decision reference.");
-              return;
-            }
-            retract.mutate({ applicationId: id, reason, minutesReference, independent: true });
-          }}
-        >
-          {senior && <SeniorActionNotice />}
-          <p className="text-destructive">
-            {ar
-              ? "يلغي السحب سريان الموافقة ويُحفظ في سجل الطلب. لا يمكن التراجع عن هذا الإجراء."
-              : "Retraction ends this approval and becomes part of the case record. This cannot be undone."}
-          </p>
-          <label>
-            {ar ? "السبب المرسل إلى الباحث (١٠ أحرف على الأقل)" : "Reason shared with the applicant (10 characters minimum)"}
-            <Textarea name="reason" required dir="auto" minLength={10} maxLength={2000} />
-          </label>
-          <label>
-            {ar ? "مرجع قرار السحب" : "Retraction decision reference"}
-            <Input name="minutes" required dir="auto" autoComplete="off" minLength={5} maxLength={200} />
-          </label>
-          <label className="flex items-start gap-2">
-            <input type="checkbox" className="mt-1" name="verified" required />
-            {ar
-              ? "تحققت من قرار اللجنة بسحب الموافقة ولا يوجد لديّ تعارض مصالح."
-              : "I verified the committee’s decision to retract approval and have no conflict of interest."}
-          </label>
-          <label>
-            {ar ? "لتأكيد السحب اكتب" : "To confirm retraction type"} <bdi>{confirmation}</bdi>
-            <Input name="confirm" required pattern={confirmation} autoComplete="off" dir="ltr" />
-          </label>
-          <Button type="submit" variant="destructive" disabled={retract.isPending || retract.isSuccess}>
-            {ar ? "تأكيد سحب الموافقة" : "Confirm retraction"}
-          </Button>
-        </form>
-      </CardContent>
-    </Card>
-  );
-}
 
 export default function ApplicationDetail() {
   const { id } = useParams<{ id: string }>();
@@ -157,10 +87,20 @@ export default function ApplicationDetail() {
     retry: false,
   });
   const senior = profile.data?.level === "senior";
-  const editor = staffView && !applicationError && !profile.isError && (profile.data?.level === "admin" || senior);
-  const active = editor && ["pending_admin", "under_review"].includes(app.status);
-  const retractable = editor && profile.data?.appointed && app.status === "approved" &&
-    !!app.approvedAt && !!app.irbNumber && !app.retractedAt && !!app.humanDecisionAt && app.decisionVerified;
+  const admin = user?.role === "admin";
+  const editor = staffView && !applicationError && !profile.isError && (admin || senior);
+  const waiting = staffView && !applicationError && ["pending_admin", "under_review"].includes(app.status);
+  // The decision outlives the study: a senior member can lose access to it the
+  // moment it is rejected or sent back, and still needs to see that it was saved.
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const card = trpc.decide.card.useQuery({ applicationId: appId }, {
+    enabled: waiting && !outcome, retry: false, gcTime: 0, refetchInterval: 12_000,
+  });
+  const queue = trpc.decide.queue.useQuery({}, { enabled: !!outcome, retry: false, gcTime: 0 });
+  const others = queue.data?.entries.filter(entry => entry.id !== appId) ?? [];
+  const deciding = waiting && !outcome && !card.isError && card.data?.open ? card.data : null;
+  const recorded = editor && !!app.humanDecisionAt && app.decisionVerified;
+  const retractable = recorded && app.status === "approved" && !!app.approvedAt && !!app.irbNumber && !app.retractedAt;
   const backTo = user?.role === "admin" ? "/admin" : staffView ? "/reviews" : "/dashboard";
   const backLabel = user?.role === "admin"
     ? isAr ? "لوحة الإدارة" : "Admin panel"
@@ -168,11 +108,12 @@ export default function ApplicationDetail() {
     : isAr ? "لوحة التحكم" : "Dashboard";
 
   // A deep link can arrive before the permission and application queries finish.
+  const ready = !!app && !applicationError;
   useEffect(() => {
-    if (!active && !retractable) return;
+    if (!ready) return;
     const focusPanel = () => {
       const hash = window.location.hash;
-      if (hash !== "#committee-decision" && hash !== "#committee-retract") return;
+      if (!["#files", "#decision-bar"].includes(hash)) return;
       const target = document.getElementById(hash.slice(1));
       target?.scrollIntoView({ block: "start" });
       target?.focus({ preventScroll: true });
@@ -183,7 +124,7 @@ export default function ApplicationDetail() {
       cancelAnimationFrame(frame);
       window.removeEventListener("hashchange", focusPanel);
     };
-  }, [appId, active, retractable]);
+  }, [appId, ready]);
 
   if (isLoading) {
     return (
@@ -195,7 +136,19 @@ export default function ApplicationDetail() {
 
   // After a rejection or revision request, an editor can immediately lose
   // access. A failed refetch must not leave the cached protocol on screen.
+  const receipt = outcome && (
+    <div className="mb-6 space-y-4">
+      <div className="rounded-xl border bg-card p-4 sm:p-5"><DecisionReceipt id={appId} outcome={outcome} admin={admin} onWithdrawn={() => setOutcome(null)} /></div>
+      {queue.data && <NextStudy entry={others[0]} waiting={others.length} />}
+    </div>
+  );
   if (!isAuthenticated || !app || applicationError) {
+    if (isAuthenticated && receipt) return (
+      <div className="min-h-screen bg-background">
+        <Navbar showBack backTo="/reviews" backLabel={isAr ? "القائمة" : "All waiting"} />
+        <main className="container mx-auto max-w-3xl py-8">{receipt}</main>
+      </div>
+    );
     return (
       <div className="min-h-screen flex items-center justify-center">
         <Card className="max-w-md">
@@ -213,6 +166,14 @@ export default function ApplicationDetail() {
   }
 
   const screening = screeningView("screening" in app ? app.screening : null);
+  const screeningPanel = screening && (
+    <SubmissionScreeningPanel
+      screening={screening}
+      isAr={isAr}
+      refresh={() => void refetch()}
+      refreshing={isFetching}
+    />
+  );
   const stage1Review = storedReview(
     app.stage1AiFeedback,
     app.stage1AiScore,
@@ -261,7 +222,8 @@ export default function ApplicationDetail() {
               >
                 {applicationStatusLabel(app.status as ApplicationStatus, isAr)}
               </Badge>
-              {app.decisionVerified && app.humanDecisionAt &&
+              {staffView && waiting && <span className="text-sm"><Waited since={app.submittedAt} ar={isAr} /></span>}
+              {staffView && app.decisionVerified && app.humanDecisionAt &&
                 (app.status === "approved" || app.status === "retracted") && (
                   <VerificationLink number={app.irbNumber} ar={isAr} />
                 )}
@@ -282,7 +244,8 @@ export default function ApplicationDetail() {
               {isAr ? "سجل الإصدارات" : "Version History"}
             </Button>
             {["approved", "rejected", "permanently_rejected", "retracted"].includes(app.status) &&
-              (user?.id===app.applicantId || user?.role==="admin") &&
+              // An applicant with an approval gets this in the status card.
+              (admin && staffView || (user?.id===app.applicantId && ["rejected", "permanently_rejected"].includes(app.status))) &&
               (app.status!=="retracted" || !!app.retractedAt) &&
               app.decisionVerified &&
               app.humanDecisionAt && (
@@ -296,9 +259,14 @@ export default function ApplicationDetail() {
                   }
                 >
                   <Download className="h-4 w-4 me-2" />{" "}
-                  {isAr ? "تحميل الشهادة (PDF)" : "Download Certificate (PDF)"}
+                  {["rejected", "permanently_rejected"].includes(app.status)
+                    ? isAr ? "تنزيل إشعار القرار (PDF)" : "Download Decision Notice (PDF)"
+                    : isAr ? "تحميل الشهادة (PDF)" : "Download Certificate (PDF)"}
                 </Button>
               )}
+            {retractable && !outcome && <WithdrawAction id={app.id} irbNumber={app.irbNumber} />}
+            {admin && recorded && ["rejected", "permanently_rejected"].includes(app.status) && <ReopenAction id={app.id} />}
+            {admin && recorded && ["approved", "retracted"].includes(app.status) && <CorrectAction id={app.id} />}
           </div>
         </div>
 
@@ -315,7 +283,9 @@ export default function ApplicationDetail() {
                 : "This historical decision has no recorded authorized human decision provenance. Institutional revalidation is required before a certificate can be issued or downloaded, or the record relied on as ethics approval."}
             </div>
           )}
-        {active && <div className="mb-6"><CommitteeWork applicationId={app.id} /></div>}
+        {receipt}
+        {deciding && <div className="mb-6"><AiResult card={deciding} ar={isAr} /></div>}
+        {!staffView && <ApplicantStatus app={app} />}
         {app.applicantId === user?.id && app.status === "resubmission_required" && !app.humanDecisionAt && (
           <Card className="mb-6">
             <CardHeader>
@@ -333,13 +303,13 @@ export default function ApplicationDetail() {
           (app.status === "resubmission_required" ||
             (["rejected", "permanently_rejected"].includes(app.status) && !!app.decisionVerified)) &&
           <ApplicantAppeal app={app} key={app.id} />}
-        {screening && (
-          <SubmissionScreeningPanel
-            screening={screening}
-            isAr={isAr}
-            refresh={() => void refetch()}
-            refreshing={isFetching}
-          />
+        {screening && (!staffView || !!screening.outcome) && (
+          staffView && deciding ? (
+            <details className="mb-6 rounded-xl border bg-card p-4 text-sm">
+              <summary className="cursor-pointer font-medium">{isAr ? "التقرير الآلي الكامل" : "Full AI report"}</summary>
+              <div className="pt-4">{screeningPanel}</div>
+            </details>
+          ) : screeningPanel
         )}
         <div className="grid lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
@@ -356,7 +326,7 @@ export default function ApplicationDetail() {
                 )}
                 {infoRow(
                   isAr ? "فئة IRB" : "IRB Category",
-                  reviewCategoryLabel(app.irbCategory as IrbCategory, isAr)
+                  reviewCategoryLabel(effectiveCategory(app) as IrbCategory, isAr)
                 )}
                 {infoRow(
                   isAr ? "الباحث الرئيسي" : "Principal Investigator",
@@ -392,8 +362,7 @@ export default function ApplicationDetail() {
             )}
 
             {/* Research-type-specific info */}
-            {(app.questionnaireFileUrl ||
-              app.retrospectiveDataSource ||
+            {(app.retrospectiveDataSource ||
               app.clinicalTrialDetails ||
               app.labHeadName) && (
               <Card>
@@ -405,21 +374,6 @@ export default function ApplicationDetail() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
-                  {app.questionnaireFileUrl && (
-                    <div>
-                      <p className="text-sm font-medium mb-1">
-                        {isAr ? "ملف الاستبيان" : "Questionnaire File"}
-                      </p>
-                      <a
-                        href={app.questionnaireFileUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-sm text-primary hover:underline"
-                      >
-                        {isAr ? "تحميل الملف" : "Download File"}
-                      </a>
-                    </div>
-                  )}
                   {app.retrospectiveDataSource && (
                     <div>
                       <p className="text-sm font-medium mb-1">
@@ -456,6 +410,8 @@ export default function ApplicationDetail() {
                 </CardContent>
               </Card>
             )}
+
+            <ApplicationFiles app={app} />
 
             {/* Authors */}
             {authors && authors.length > 0 && (
@@ -691,6 +647,12 @@ export default function ApplicationDetail() {
                     isAr ? "تاريخ الموافقة" : "Approved",
                     new Date(app.approvedAt).toLocaleString()
                   )}
+                {app.decisionVerified && app.decisionMethod &&
+                  infoRow(isAr ? "طريقة القرار" : "How it was decided", decisionRouteLabel(app.decisionMethod, isAr))}
+                {staffView && app.decisionVerified && app.decisionSignerName &&
+                  infoRow(isAr ? "صاحب القرار" : "Decided by", app.decisionSignerName)}
+                {app.decisionVerified && app.decisionCommittee &&
+                  infoRow(isAr ? "اللجنة" : "Committee", app.decisionCommittee)}
                 {infoRow(
                   isAr ? "رقم التقديم" : "Submission #",
                   String(app.submissionCount)
@@ -699,11 +661,8 @@ export default function ApplicationDetail() {
             </Card>
           </div>
         </div>
-        <div className="mt-6">
-          {active && <DecisionPanel app={app} key={`${app.id}-${app.submissionCount}-${app.decisionRoute}`} />}
-          {retractable && <RetractionPanel id={app.id} key={app.id} senior={senior} />}
-        </div>
       </div>
+      {deciding && <DecisionBar key={`${deciding.round}-${deciding.revision}`} card={deciding} onOutcome={setOutcome} />}
     </div>
   );
 }

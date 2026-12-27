@@ -2,6 +2,7 @@ import { z } from "zod";
 import { router, staffProcedure } from "../_core/trpc";
 import { decideQuickly, decisionCard, quickDecisionInput } from "./quickDecision";
 import { announceDecision } from "./announceDecision";
+import { requestChanges, requestChangesInput } from "./requestChanges";
 
 /** Fast review. One screen, one tap. */
 export const decideRouter = router({
@@ -13,4 +14,6 @@ export const decideRouter = router({
     const announced = await announceDecision(result.app);
     return { final: true as const, votes: result.votes, needed: result.needed, ...announced };
   }),
+  requestChanges: staffProcedure.input(requestChangesInput)
+    .mutation(({ ctx, input }) => requestChanges(ctx.user.id, input)),
 });

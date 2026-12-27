@@ -48,6 +48,7 @@ const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
 const AdminEmail = lazy(() => import("./pages/AdminEmail"));
 const AdminObservability = lazy(() => import("./pages/AdminObservability"));
 const ReviewDashboard = lazy(() => import("./pages/ReviewDashboard"));
+const QuickReview = lazy(() => import("./pages/QuickReview"));
 const Profile = lazy(() => import("./pages/Profile"));
 const About = lazy(() => import("./pages/About"));
 const VersionHistory = lazy(() => import("./pages/VersionHistory"));
@@ -94,6 +95,7 @@ function Router() {
           <Route path={"/admin/email"} component={AdminEmail} />
           <Route path={"/admin/observability"} component={AdminObservability} />
           <Route path={"/reviews"} component={ReviewDashboard} />
+          <Route path={"/review/:id"} component={QuickReview} />
           <Route path={"/profile"} component={Profile} />
           <Route path={"/about"} component={About} />
           <Route path={ABOUT_PATHS.en} component={About} />

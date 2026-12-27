@@ -379,33 +379,6 @@ describe("review.myPendingReviews", () => {
   });
 });
 
-describe("review.submitReview input validation", () => {
-  it("rejects invalid decision", async () => {
-    const ctx = createUserContext();
-    const caller = appRouter.createCaller(ctx);
-    await expect(
-      caller.review.submitReview({
-        reviewId: 1,
-        decision: "maybe" as any,
-      })
-    ).rejects.toThrow();
-  });
-
-  it("accepts valid approved decision", async () => {
-    const ctx = createUserContext();
-    const caller = appRouter.createCaller(ctx);
-    try {
-      await caller.review.submitReview({
-        reviewId: 999999,
-        decision: "approved",
-        comments: "Looks good", independent: true,
-      });
-    } catch (e: any) {
-      expect(e.code).not.toBe("BAD_REQUEST");
-    }
-  });
-});
-
 // ─── Admin Router Tests ────────────────────────────────────────────────────
 
 describe("admin.allApplications", () => {
@@ -430,16 +403,14 @@ describe("admin.stats", () => {
   });
 });
 
-describe("admin.finalDecision input validation", () => {
-  it("rejects invalid decision value", async () => {
-    const ctx = createAdminContext();
-    const caller = appRouter.createCaller(ctx);
-    await expect(
-      caller.admin.finalDecision({
-        applicationId: 1,
-        decision: "maybe" as any,
-      })
-    ).rejects.toThrow();
+describe("decide.act input validation", () => {
+  const input = { applicationId: 1, round: 1, revision: "a".repeat(64) };
+  it.each([
+    { decision: "maybe" }, { decision: "rejected" }, { decision: "approved", revision: "stale" },
+    { decision: "approved", signerName: "Two\nlines" }, { decision: "approved", method: "committee_minutes" },
+  ])("rejects %j", async change => {
+    const caller = appRouter.createCaller(createAdminContext());
+    await expect(caller.decide.act({ ...input, ...change } as never)).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 });
 
@@ -570,7 +541,6 @@ describe("Email service module", () => {
     const emailService = await import("./emailService");
     expect(typeof emailService.notifyApplicationSubmitted).toBe("function");
     expect(typeof emailService.notifyCommitteeAssigned).toBe("function");
-    expect(typeof emailService.notifyReviewReceived).toBe("function");
     expect(typeof emailService.notifyAdminApproved).toBe("function");
     expect(typeof emailService.notifyAdminRejected).toBe("function");
     expect(typeof emailService.createNotification).toBe("function");

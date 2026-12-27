@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { TRPCError } from "@trpc/server";
 import type { chairAuthority } from "../../drizzle/governanceSchema";
 import type { CommitteeMember } from "../../drizzle/schema";
 
@@ -30,15 +29,6 @@ const field = (min: number, max = 200) =>
           "Enter the issued reference."
         )
     );
-
-export const recordsAssessment = z.object({
-  sourceReference: field(5).refine(value => !/@|:\/\/|^ED-\d+-R\d+$/i.test(value),
-    "Enter the private access authorization reference."),
-  scopeVerified: z.literal(true),
-  privacyVerified: z.literal(true),
-  consentWaiverGranted: z.literal(true),
-}).strict();
-export type RecordsAssessment = z.infer<typeof recordsAssessment>;
 
 export const chairRecord = z
   .object({
@@ -94,38 +84,4 @@ export function activeChair(record: Authority, seat?: CommitteeMember) {
     record.qualificationReference === seat.qualificationReference &&
     currentTerm(record)
   );
-}
-
-export function checkChair(
-  record: Authority | undefined,
-  seat: CommitteeMember,
-  pinned: boolean,
-  signing?: {
-    authorityRevision?: number;
-    issuingInstitution: string;
-    ncbeRegistrationReference: string;
-    signatoryAuthorizationReference: string;
-  }
-) {
-  // A separately appointed signatory without a chair profile documents
-  // their authority for each decision using the original process.
-  if (!record && signing?.authorityRevision == null) return;
-  if (
-    !record ||
-    !pinned ||
-    !activeChair(record, seat) ||
-    (signing &&
-      (signing.authorityRevision !== record.revision ||
-        signing.issuingInstitution !== record.issuingInstitution ||
-        signing.ncbeRegistrationReference !==
-          record.ncbeRegistrationReference ||
-        signing.signatoryAuthorizationReference !==
-          record.signatoryAuthorizationReference))
-  ) {
-    throw new TRPCError({
-      code: "CONFLICT",
-      message:
-        "Chair authority changed or expired. Check the current appointment in the review panel.",
-    });
-  }
 }

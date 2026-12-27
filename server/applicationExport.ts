@@ -215,6 +215,9 @@ ${audit ? `<h2>Audit Trail (most recent 100 events)</h2>
 </html>`;
 }
 
+// Spreadsheet applications execute formula-like CSV cells, even when quoted.
+export const csvCell = (value: string) => `"${(/^[\s]*[=+@\-\t\r]/.test(value) ? "'" + value : value).replace(/"/g, '\"\"')}"`;
+
 /**
  * Build the inspector ZIP. Streamed; the caller pipes the returned
  * stream straight to the HTTP response without buffering the whole
@@ -222,8 +225,6 @@ ${audit ? `<h2>Audit Trail (most recent 100 events)</h2>
  */
 export function buildInspectorZip(data: ExportData & { audit: NonNullable<ExportData["audit"]> }): { stream: PassThrough; filename: string } {
   const html = renderApplicationHtml(data);
-  // Spreadsheet applications execute formula-like CSV cells, even when quoted.
-  const csvCell = (value: string) => `"${(/^[\s]*[=+@\-\t\r]/.test(value) ? "'" + value : value).replace(/"/g, '\"\"')}"`;
   const auditCsv = [
     "timestamp,action,details,actor_role,internal_user_id",
     ...data.audit.map(a => {

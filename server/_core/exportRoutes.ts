@@ -34,8 +34,11 @@ function staffExportAllowed(user: { authLevel?: string }, res: Response): boolea
   catch { res.status(403).type("text/plain").send("Staff exports require multi-factor authentication"); return false; }
 }
 
-// Rendering can take seconds. Match the decision, its signer and the record
-// owner even if a replacement decision has the same status and date.
+// Rendering can take seconds. Match the decision, its signer, the record owner
+// and every printed detail, so a correction or a replacement decision made
+// meanwhile never releases the older document.
+const printed = ["researchTitle", "principalInvestigator", "piInstitution", "piDepartment", "irbCategory",
+  "decisionMethod", "decisionSignerName", "decisionCommittee"] as const;
 function sameDecision(before: CertData["app"], current: CertData["app"] | undefined): boolean {
   return !!current && hasDecisionProvenance(current) &&
     current.id === before.id && current.applicantId === before.applicantId &&
@@ -47,7 +50,8 @@ function sameDecision(before: CertData["app"], current: CertData["app"] | undefi
     current.retractedByUserId === before.retractedByUserId &&
     current.retractedAt?.getTime() === before.retractedAt?.getTime() &&
     current.retractionReason === before.retractionReason &&
-    current.rejectionReason === before.rejectionReason;
+    current.rejectionReason === before.rejectionReason &&
+    printed.every(key => current[key] === before[key]);
 }
 
 // Keep render fallbacks separate from the final database check. A failed

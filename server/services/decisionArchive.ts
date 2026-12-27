@@ -28,6 +28,13 @@ function identity(app: Application) {
     app.approvedAt,
     app.retractedAt,
     app.retractedByUserId,
+    app.decisionMethod,
+    app.decisionCommittee,
+    // A corrected record must not share a render that started before it.
+    app.researchTitle,
+    app.principalInvestigator,
+    app.piInstitution,
+    app.piDepartment,
   ]);
 }
 

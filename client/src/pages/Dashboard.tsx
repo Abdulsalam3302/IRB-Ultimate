@@ -138,8 +138,8 @@ export default function Dashboard() {
         pending_admin: "قيد المراجعة",
         approved: "تمت الموافقة",
         rejected: "مرفوض",
-        resubmission_required: "يتطلب إعادة التقديم",
-        permanently_rejected: "مرفوض نهائياً",
+        resubmission_required: "مطلوب تعديل",
+        permanently_rejected: "مرفوض",
       };
       return map[status] || status;
     }
@@ -155,8 +155,8 @@ export default function Dashboard() {
       pending_admin: "In review",
       approved: "Approved",
       rejected: "Rejected",
-      resubmission_required: "Resubmission Required",
-      permanently_rejected: "Permanently Rejected",
+      resubmission_required: "Changes requested",
+      permanently_rejected: "Rejected",
     };
     return map[status] || status;
   };
@@ -321,7 +321,7 @@ export default function Dashboard() {
         </div>}
         {/* Stats Cards */}
         {applications && applications.length > 0 && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
+          <div className="hidden sm:grid sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
             <Card>
               <CardContent className="py-4 text-center">
                 <div className="text-2xl font-bold text-primary">{stats.total}</div>
@@ -461,8 +461,8 @@ export default function Dashboard() {
                       <div className="flex flex-col sm:flex-row items-start justify-between gap-4 mb-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 mb-1 flex-wrap">
-                            <h3 dir="auto" className="min-w-0 text-start font-semibold text-base [overflow-wrap:anywhere]">
-                              {app.researchTitle || `${isAr ? "طلب" : "Application"} #${app.id}`}
+                            <h3 className="min-w-0 font-semibold text-base [overflow-wrap:anywhere]">
+                              <bdi>{app.researchTitle || `${isAr ? "طلب" : "Application"} #${app.id}`}</bdi>
                             </h3>
                             {app.recordedDecision && app.irbNumber && (
                               <Badge variant="outline" className="font-mono text-xs border-primary text-primary max-w-full whitespace-normal break-all"><bdi dir="ltr">{app.irbNumber}</bdi></Badge>
@@ -500,13 +500,13 @@ export default function Dashboard() {
                       </div>
 
                       {/* Phase Tracker */}
-                      <div className="mt-3">
+                      {!["approved", "rejected", "permanently_rejected", "retracted"].includes(app.status) && <div className="mt-3">
                         <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
                           <span className="font-medium">{unverified(app) ? (isAr ? "يرجى مراجعة الدعم" : "Contact support") : app.status === "submitted" && app.submittedAt ? (isAr ? "تم استلام الطلب" : "Application received") : getPhaseLabel(app.status)}</span>
                           <span>{unverified(app) ? 0 : getStatusProgress(app.status)}%</span>
                         </div>
                         <Progress value={unverified(app) ? 0 : getStatusProgress(app.status)} className="h-1.5" />
-                      </div>
+                      </div>}
 
                       {/* AI Scores */}
                       {(app.stage1AiScore != null || app.stage2AiScore != null) && (
@@ -543,7 +543,7 @@ export default function Dashboard() {
                         <div className="mt-3 p-2.5 rounded-lg bg-orange-50 border border-orange-100 text-xs text-orange-700 flex items-center gap-2">
                           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                           <span>
-                            {app.rejectionReason || (isAr ? "يحتاج طلبك إلى مراجعة." : "Your application needs revision.")}
+                            <bdi>{app.rejectionReason || (isAr ? "يحتاج طلبك إلى مراجعة." : "Your application needs revision.")}</bdi>
                           </span>
                         </div>
                       )}

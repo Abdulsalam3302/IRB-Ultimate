@@ -17,7 +17,7 @@ const statusAr: Record<ApplicationStatus, string> = {
   under_review: "قيد المراجعة",
   pending_admin: "قيد المراجعة",
   approved: "موافق عليه",
-  rejected: "مرفوض — متاح لإعادة التقديم",
+  rejected: "مرفوض",
   resubmission_required: "مطلوب تعديل الطلب",
   permanently_rejected: "رفض نهائي",
   retracted: "قرار مسحوب",

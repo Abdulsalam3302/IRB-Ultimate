@@ -107,10 +107,10 @@ export default function AdminDashboard() {
                 <Activity className="h-4 w-4 me-1" /> {isAr ? "الخدمات" : "Services"}
               </Button>
             )}
-            <Button size="sm" onClick={() => setLocation("/reviews")}>{isAr ? "قائمة اللجنة" : "Committee queue"}</Button>
+            <Button size="sm" variant="outline" onClick={() => setLocation("/reviews")}>{isAr ? "صفحة اللجنة" : "Committee page"}</Button>
             <Button variant="outline" size="sm" onClick={() => setLocation("/admin/email")}>{isAr ? "البريد" : "Email"}</Button>
             <Button variant="ghost" size="sm" onClick={() => setLocation("/dashboard")}>
-              <ArrowLeft className="h-4 w-4 me-1" /> {isAr ? "لوحة المستخدم" : "User Dashboard"}
+              <ArrowLeft className="h-4 w-4 me-1 rtl:rotate-180" /> {isAr ? "لوحة المستخدم" : "User Dashboard"}
             </Button>
             <Separator orientation="vertical" className="h-6" />
             <NotificationCenter />
@@ -181,7 +181,7 @@ function ActionNow({ open }: { open: (section: string) => void }) {
         <ul className="flex flex-wrap gap-2" aria-label={l("Also needs you", "يحتاج إليك أيضًا")}>
           {items.map(([key, label, count]) => (
             <li key={key}><Button variant="outline" className="min-h-11 h-auto whitespace-normal" onClick={() => open(key)}>
-              <strong className="tabular-nums text-primary">{count}</strong>{label}
+              {label}<strong className="tabular-nums text-primary">{count}</strong>
             </Button></li>
           ))}
         </ul>

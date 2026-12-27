@@ -34,12 +34,12 @@ export function SignerField({ signer, as = "approving" }: { signer: ReturnType<t
       <label htmlFor={id} className="shrink-0 text-muted-foreground">
         {{ approving: ar ? "الموافقة باسم" : "Approving as", reviewing: ar ? "المراجعة باسم" : "Reviewing as", signing: ar ? "باسم" : "Signing as" }[as]}
       </label>
-      <span className="relative min-w-0 flex-1 sm:max-w-72">
+      <span className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-dashed ps-2.5 pe-2 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 sm:max-w-72">
         <input id={id} dir="auto" maxLength={160} autoComplete="off" value={signer.value} data-signer
           placeholder={ar ? "اكتب اسمك" : "Type your name"}
           onChange={event => signer.change(event.currentTarget.value)}
-          className="h-9 w-full min-w-0 rounded-md border border-dashed bg-transparent pe-7 ps-2 text-base font-medium outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:text-sm" />
-        <PenLine aria-hidden className="pointer-events-none absolute end-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          className={`h-9 w-full min-w-0 bg-transparent text-base font-medium outline-none sm:text-sm ${ar ? "text-right" : "text-left"}`} />
+        <PenLine aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       </span>
     </div>
   );

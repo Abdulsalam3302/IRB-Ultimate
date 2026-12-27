@@ -103,14 +103,14 @@ function MyReviews() {
     <ul className="divide-y rounded-xl border bg-card">
       {mine.map(review => (
         <li key={review.id} className="space-y-1 p-4 text-sm [overflow-wrap:anywhere]">
-          <Link href={`/review/${review.applicationId}`} dir="auto" className="block text-start font-medium underline-offset-4 hover:underline">
-            {review.application?.researchTitle || `#${review.applicationId}`}
+          <Link href={`/review/${review.applicationId}`} className="block font-medium underline-offset-4 hover:underline">
+            <bdi>{review.application?.researchTitle || `#${review.applicationId}`}</bdi>
           </Link>
           <p className={`flex items-center gap-1.5 ${review.status === "approved" ? "text-emerald-800 dark:text-emerald-300" : "text-destructive"}`}>
             {review.status === "approved" ? <CheckCircle aria-hidden className="size-4" /> : <XCircle aria-hidden className="size-4" />}
             {review.status === "approved" ? l("You recommended approval", "أوصيت بالموافقة") : l("You recommended rejection", "أوصيت بالرفض")}
           </p>
-          {review.comments && <p dir="auto" className="text-start text-muted-foreground">{review.comments}</p>}
+          {review.comments && <p className="text-muted-foreground"><bdi>{review.comments}</bdi></p>}
         </li>
       ))}
     </ul>

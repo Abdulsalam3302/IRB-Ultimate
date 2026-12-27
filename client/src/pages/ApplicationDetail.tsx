@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApplicantAppeal } from "@/components/Governance";
 import { VerificationLink } from "@/components/CommitteeWork";
-import { ApplicantStatus } from "@/components/ApplicantStatus";
+import { ApplicantStatus, applicantState } from "@/components/ApplicantStatus";
 import { ApplicationFiles } from "@/components/ApplicationFiles";
 import { DecisionBar, type Outcome } from "@/components/DecisionBar";
 import { DecisionReceipt, NextStudy } from "@/components/DecisionReceipt";
@@ -210,8 +210,8 @@ export default function ApplicationDetail() {
         <div className="flex flex-wrap gap-4 items-start justify-between mb-6">
           <div className="min-w-0 [overflow-wrap:anywhere]">
             <h1 className="text-2xl font-bold">
-              {app.researchTitle ||
-                `${isAr ? "طلب" : "Application"} #${app.id}`}
+              <bdi>{app.researchTitle ||
+                `${isAr ? "طلب" : "Application"} #${app.id}`}</bdi>
             </h1>
             <div className="flex flex-wrap items-center gap-3 mt-2">
               <Badge
@@ -303,7 +303,7 @@ export default function ApplicationDetail() {
           (app.status === "resubmission_required" ||
             (["rejected", "permanently_rejected"].includes(app.status) && !!app.decisionVerified)) &&
           <ApplicantAppeal app={app} key={app.id} />}
-        {screening && (!staffView || !!screening.outcome) && (
+        {screening && (staffView ? !!screening.outcome : applicantState(app) !== "review") && (
           staffView && deciding ? (
             <details className="mb-6 rounded-xl border bg-card p-4 text-sm">
               <summary className="cursor-pointer font-medium">{isAr ? "التقرير الآلي الكامل" : "Full AI report"}</summary>
@@ -510,7 +510,7 @@ export default function ApplicationDetail() {
                       <div key={i}>
                         <p className="text-sm font-medium mb-1">{f.label}</p>
                         <p className="text-sm text-muted-foreground">
-                          {f.value}
+                          <bdi>{f.value}</bdi>
                         </p>
                       </div>
                     ))}

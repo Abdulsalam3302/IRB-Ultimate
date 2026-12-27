@@ -108,8 +108,8 @@ export function OtherWork({ admin }: { admin: boolean }) {
                 <p className="flex flex-wrap items-center gap-2 text-muted-foreground">
                   {entry.category && <CategoryChip category={entry.category as IrbCategory} ar={ar} />}<bdi>#{entry.id}</bdi>
                 </p>
-                <Link href={`/application/${entry.id}`} dir="auto" className="block text-start font-medium underline-offset-4 hover:underline">{entry.title || `#${entry.id}`}</Link>
-                {scope !== "approved" && entry.reason && <p dir="auto" className="whitespace-pre-wrap text-start text-muted-foreground">{entry.reason}</p>}
+                <Link href={`/application/${entry.id}`} className="block font-medium underline-offset-4 hover:underline"><bdi>{entry.title || `#${entry.id}`}</bdi></Link>
+                {scope !== "approved" && entry.reason && <p className="whitespace-pre-wrap text-muted-foreground"><bdi>{entry.reason}</bdi></p>}
                 {scope === "approved" && <VerificationLink number={entry.irbNumber} ar={ar} />}
               </div>
               {scope === "approved"

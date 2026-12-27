@@ -90,7 +90,7 @@ export function NextStudy({ entry, waiting }: { entry?: QueueEntry; waiting: num
       <h2 id="next-study" className="text-sm text-muted-foreground">
         {ar ? "التالي بانتظارك" : "Next one waiting"}{waiting > 1 && ` (${waiting})`}
       </h2>
-      <p dir="auto" className="font-medium text-start [overflow-wrap:anywhere]">{entry.title || `#${entry.id}`}</p>
+      <p className="font-medium [overflow-wrap:anywhere]"><bdi>{entry.title || `#${entry.id}`}</bdi></p>
       <p className="text-sm"><Waited since={entry.submittedAt} ar={ar} /></p>
       <Button asChild className="h-12 w-full text-base sm:w-auto">
         <Link href={`/review/${entry.id}`} data-next>{ar ? "افتح التالي" : "Open next"}<ArrowRight aria-hidden className="rtl:rotate-180" /></Link>

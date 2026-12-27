@@ -121,8 +121,8 @@ function LogRow({ entry, current, ar }: { entry: Entry; current: boolean; ar: bo
         <time dateTime={new Date(entry.at).toISOString()} className="text-muted-foreground">{times[ar ? "ar" : "en"].format(new Date(entry.at))}</time>
         <bdi className="text-muted-foreground">#{entry.applicationId}</bdi>
       </div>
-      <Link href={`/application/${entry.applicationId}`} dir="auto" className="block text-start font-medium underline-offset-4 hover:underline">
-        {entry.title || `#${entry.applicationId}`}
+      <Link href={`/application/${entry.applicationId}`} className="block font-medium underline-offset-4 hover:underline">
+        <bdi>{entry.title || `#${entry.applicationId}`}</bdi>
       </Link>
       <p>
         <span className="text-muted-foreground">{l("By", "بواسطة")}</span> <bdi className="font-medium">{entry.signer || entry.actorName || "?"}</bdi>
@@ -130,7 +130,7 @@ function LogRow({ entry, current, ar }: { entry: Entry; current: boolean; ar: bo
         {level && <span className="text-muted-foreground"> · {level}</span>}
       </p>
       {facts.length > 0 && <p className="text-muted-foreground">{facts.map((fact, index) => <span key={index}>{index > 0 && " · "}<bdi>{fact}</bdi></span>)}</p>}
-      {entry.reason && <p dir="auto" className="whitespace-pre-wrap text-start">{entry.reason}</p>}
+      {entry.reason && <p className="whitespace-pre-wrap"><bdi>{entry.reason}</bdi></p>}
       {(entry.action === "admin_approved" || entry.action === "admin_retracted") && <VerificationLink number={entry.irbNumber} ar={ar} />}
       {current && ["admin_approved", "admin_rejected", "admin_retracted", "appeal_upheld"].includes(entry.action) && (
         <div className="flex flex-wrap gap-2">

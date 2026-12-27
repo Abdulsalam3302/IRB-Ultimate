@@ -76,7 +76,7 @@ export function WaitingList({ admin }: { admin: boolean }) {
       <ul className="space-y-3">
         {rows.map(entry => done[entry.id]
           ? <li key={entry.id} className="space-y-2 rounded-xl border border-primary/40 bg-card p-4">
-              <p dir="auto" className="text-start text-sm text-muted-foreground [overflow-wrap:anywhere]">{entry.title || `#${entry.id}`}</p>
+              <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]"><bdi>{entry.title || `#${entry.id}`}</bdi></p>
               <DecisionReceipt id={entry.id} admin={admin} outcome={{ kind: "decided", decision: "approved", result: done[entry.id].result }}
                 onWithdrawn={() => setDone(current => { const { [entry.id]: _, ...rest } = current; return rest; })} />
             </li>
@@ -110,8 +110,8 @@ function Row({ entry, now, member, editor, saving, busy, approve }: {
             <span className="text-muted-foreground">{l(`${entry.invited} invited`, `المدعوون: ${entry.invited}`)}</span>
           )}
         </div>
-        <Link href={`/review/${entry.id}`} dir="auto" className="block text-start font-medium leading-snug underline-offset-4 hover:underline [overflow-wrap:anywhere]">
-          {title}
+        <Link href={`/review/${entry.id}`} className="block font-medium leading-snug underline-offset-4 hover:underline [overflow-wrap:anywhere]">
+          <bdi>{title}</bdi>
         </Link>
         <p className="text-xs text-muted-foreground">
           <bdi>#{entry.id}</bdi> · {entry.oneTap ? l("AI check is clear", "الفحص الآلي سليم")

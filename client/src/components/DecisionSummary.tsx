@@ -65,8 +65,8 @@ export function AiResult({ card, ar }: { card: DecisionCard; ar: boolean }) {
                   {note.serious ? (ar ? "مهم" : "Serious") : (ar ? "للتوضيح" : "To clarify")}
                 </span>{" · "}{note.title}
               </p>
-              {note.text && <p dir="auto">{note.text}</p>}
-              {note.action && <p dir="auto" className="text-foreground/80">{note.action}</p>}
+              {note.text && <p><bdi>{note.text}</bdi></p>}
+              {note.action && <p className="text-foreground/80"><bdi>{note.action}</bdi></p>}
             </li>
           ))}
         </ul>
@@ -102,8 +102,8 @@ export function StudyBrief({ card, ar }: { card: DecisionCard; ar: boolean }) {
         {rows.map(([label, value]) => (
           <div key={label} className="sm:grid sm:grid-cols-[7rem_1fr] sm:gap-3">
             <dt className="text-xs font-medium text-muted-foreground sm:pt-0.5 sm:text-sm">{label}</dt>
-            <dd dir="auto" className={`text-start [overflow-wrap:anywhere] ${full ? "whitespace-pre-wrap" : "line-clamp-3"} ${value ? "" : "text-muted-foreground"}`}>
-              {value || (ar ? "غير مذكور" : "Not stated")}
+            <dd className={`[overflow-wrap:anywhere] ${full ? "whitespace-pre-wrap" : "line-clamp-3"} ${value ? "" : "text-muted-foreground"}`}>
+              <bdi>{value || (ar ? "غير مذكور" : "Not stated")}</bdi>
             </dd>
           </div>
         ))}

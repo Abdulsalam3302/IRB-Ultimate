@@ -66,6 +66,11 @@ function Review({ id, admin }: { id: number; admin: boolean }) {
     enabled: !outcome, retry: false, gcTime: 0, refetchInterval: 12_000,
   });
   const queue = trpc.decide.queue.useQuery({}, { retry: false, gcTime: 0, refetchInterval: 30_000 });
+  // An ordinary member can open the full file only when the server allows it.
+  // Offer the links then, instead of a link that leads to a refusal.
+  const full = trpc.application.getById.useQuery({ id }, {
+    enabled: !outcome && query.data?.open === true && query.data.level === "member", retry: false, gcTime: 0, refetchOnWindowFocus: false,
+  });
   const others = queue.data?.entries.filter(entry => entry.id !== id) ?? [];
   const next = queue.data && <NextStudy entry={others[0]} waiting={others.length} />;
 
@@ -107,19 +112,20 @@ function Review({ id, admin }: { id: number; admin: boolean }) {
     </Shell>
   );
   const card = query.data;
+  const readable = card.level !== "member" || full.isSuccess;
   return (
     <Shell bar={<DecisionBar key={`${card.round}-${card.revision}`} card={card} onOutcome={setOutcome} onUnconfirmed={() => setUnconfirmed(true)} />}>
       <StudyHeader card={card} ar={ar} />
       <AiResult card={card} ar={ar} />
       <StudyBrief card={card} ar={ar} />
-      <div className="flex flex-wrap gap-2 text-sm">
+      {readable && <div className="flex flex-wrap gap-2 text-sm">
         <Button asChild variant="outline"><a href={`/application/${id}`} target="_blank" rel="noopener noreferrer">
           <ExternalLink aria-hidden />{l("Full application", "الطلب كاملًا")}
         </a></Button>
         <Button asChild variant="outline"><a href={`/application/${id}#files`} target="_blank" rel="noopener noreferrer">
           <Files aria-hidden />{l("Files", "الملفات")}
         </a></Button>
-      </div>
+      </div>}
       {card.votes.mine && next}
     </Shell>
   );
@@ -135,8 +141,8 @@ function StudyHeader({ card, ar }: { card: DecisionCard; ar: boolean }) {
         <bdi className="text-muted-foreground">#{card.id}</bdi>
         {card.round > 1 && <span className="text-muted-foreground">{ar ? "التقديم رقم" : "Submission"} {card.round}</span>}
       </div>
-      <h1 dir="auto" className="text-start text-xl font-bold leading-snug sm:text-2xl [overflow-wrap:anywhere]">
-        {study.title || (ar ? "دراسة بلا عنوان" : "Untitled study")}
+      <h1 className="text-xl font-bold leading-snug sm:text-2xl [overflow-wrap:anywhere]">
+        <bdi>{study.title || (ar ? "دراسة بلا عنوان" : "Untitled study")}</bdi>
       </h1>
       <p className="text-sm [overflow-wrap:anywhere]">
         <bdi className="font-medium">{study.investigator}</bdi>{study.institution && <> · <bdi>{study.institution}</bdi></>}

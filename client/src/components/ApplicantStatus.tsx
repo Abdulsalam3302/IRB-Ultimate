@@ -57,7 +57,7 @@ export function ApplicantStatus({ app }: { app: Mine }) {
       </>}
       {state === "rejected" && <p>{l("The reason is below. You can ask for an independent look once.", "السبب أدناه. يمكنك طلب مراجعة مستقلة مرة واحدة.")}</p>}
       {state === "withdrawn" && <p>{l("The certificate is no longer valid. Stop work that relies on it.", "لم تعد الشهادة سارية. أوقف أي عمل يعتمد عليها.")}</p>}
-      {state === "withdrawn" && app.retractionReason && <p dir="auto" className="whitespace-pre-wrap text-start">{app.retractionReason}</p>}
+      {state === "withdrawn" && app.retractionReason && <p className="whitespace-pre-wrap"><bdi>{app.retractionReason}</bdi></p>}
       {(state === "approved" || state === "withdrawn") && number && <p>{l("IRB number", "رقم الموافقة")} <bdi dir="ltr" className="select-all break-all font-mono font-medium">{number}</bdi></p>}
       {state === "approved" && decided.length > 0 && <p className="text-foreground/75">{decided.map((part, index) => <span key={index}>{index > 0 && " · "}<bdi>{part}</bdi></span>)}</p>}
       {(state === "approved" || state === "withdrawn") && <div className="flex flex-wrap gap-2">

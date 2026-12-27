@@ -349,6 +349,8 @@ async function fixture(lang, level, study = {}, options = {}) {
   const page = await context.newPage();
   page.on("pageerror", error => errors.push(error.message));
   page.setDefaultTimeout(10000);
+  // The first page compiles the whole application.
+  page.setDefaultNavigationTimeout(60000);
   const visit = async path => {
     await page.goto(base + path, { waitUntil: "networkidle" });
     expect(path + " loads without fixture or browser errors (" + errors.join(", ") + ")", !errors.length);

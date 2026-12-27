@@ -2,7 +2,7 @@ import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Router } from "wouter";
-import { CommitteeWork, VerificationLink } from "./CommitteeWork";
+import { OtherWork, VerificationLink } from "./CommitteeWork";
 
 const mocks = vi.hoisted(() => ({ queue: vi.fn(), language: vi.fn() }));
 vi.mock("@/contexts/LanguageContext", () => ({ useT: mocks.language }));
@@ -16,27 +16,11 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
-const submittedAt = new Date("2025-01-01T15:30:30Z");
-
-function renderQueue(
-  minutes: number,
-  entry = {},
-  permissions = {},
-  lang = "en"
-) {
-  mocks.language.mockReturnValue({ lang });
-  mocks.queue.mockReturnValue({
-    data: {
-      editor: true,
-      senior: false,
-      asOfMs: submittedAt.getTime() + minutes * 60_000,
-      entries: [{ id: 1, round: 2, submittedAt, claim: "open", category: "expedited", ...entry }],
-      ...permissions,
-    },
-  });
-  return renderToStaticMarkup(
-    createElement(Router, { ssrPath: "/reviews" }, createElement(CommitteeWork, {}))
-  );
+function renderWork(entry = {}, admin = true) {
+  mocks.language.mockReturnValue({ lang: "en" });
+  mocks.queue.mockReturnValue({ data: { editor: true, senior: !admin, next: null, entries: [
+    { id: 1, round: 2, title: "Synthetic study", category: "expedited", claim: "held", reason: "Waiting for a letter", ...entry }] } });
+  return renderToStaticMarkup(createElement(Router, { ssrPath: "/reviews" }, createElement(OtherWork, { admin })));
 }
 
 beforeEach(() => vi.stubGlobal("React", React));
@@ -60,62 +44,21 @@ describe("persistent decision verification", () => {
     "omits an invalid or absent number (case %#)",
     number => expect(renderToStaticMarkup(createElement(VerificationLink, { number, ar: false }))).toBe("")
   );
-
-  it("never links a stale number from an open case", () => {
-    for (const permissions of [{ editor: false }, { senior: true }, {}]) {
-      expect(renderQueue(0, { irbNumber: "SYNTHETIC-123" }, permissions)).not.toContain("SYNTHETIC-123");
-    }
-  });
 });
 
-describe("private committee timing", () => {
-  it("follows queue time from this submission until decision regardless of the device clock or case claim", () => {
-    expect(renderQueue(0.5)).toContain("Under a minute since submission");
-    expect(renderQueue(44.99)).not.toContain("Approaching one hour");
-    const near = renderQueue(45, { claim: "mine" });
-    expect(near).toContain("Approaching one hour");
-    expect(near).toContain("45 mins since submission");
-    const later = renderQueue(60, { claim: "taken" });
-    expect(later).toContain("First hour elapsed");
-    expect(later).toContain("1 hr since submission");
-    expect(renderQueue(141)).toContain("2 hrs 21 mins since submission");
-    expect(mocks.queue).toHaveBeenCalledWith(
-      { after: null }, expect.objectContaining({ refetchInterval: 12_000 })
-    );
+describe("studies outside the waiting list", () => {
+  it("opens on held studies with their reason and one way back, and no stale number", () => {
+    const html = renderWork({ irbNumber: "SYNTHETIC-123" });
+    expect(html).toContain("Waiting for a letter");
+    expect(html).toContain('data-work="resume"');
+    expect(html).not.toContain("SYNTHETIC-123");
+    expect(mocks.queue).toHaveBeenCalledWith({ held: true, before: undefined }, expect.objectContaining({ gcTime: 0, retry: false }));
   });
-
-  it.each(["full_board", "expedited", "exempt", null])(
-    "shows the private handling target regardless of category (%s)",
-    category => {
-      const html = renderQueue(45, { category });
-      expect(html).toContain("Oldest submissions first");
-      expect(html).toContain("handling each case in under 60 minutes");
-      expect(html).toContain("Allow more time for review");
-      expect(html).toContain("Approaching one hour");
-      expect(renderQueue(59.99, { category })).not.toContain("First hour elapsed");
-      expect(renderQueue(60, { category })).toContain("First hour elapsed");
-    }
-  );
-
-  it("displays the target and elapsed time for a senior member in Arabic", () => {
-    const html = renderQueue(80, { category: "exempt" }, { senior: true }, "ar");
-    expect(html).toContain("أقل من ٦٠ دقيقة");
-    expect(html).toContain("منذ التقديم");
-    expect(html).toContain("انقضت الساعة الأولى");
-    expect(html).toContain('dateTime="PT80M"');
-  });
-
-  it("keeps the target and age out of ordinary reviewer queues", () => {
-    const html = renderQueue(75, {}, { editor: false });
-    expect(html).not.toMatch(/under 60 minutes|since submission|First hour elapsed/);
-  });
-
-  it.each([{ claim: "held" }, { claim: "archived" }, { submittedAt: null }, { submittedAt: new Date(NaN) }])(
-    "suppresses the clock on inactive or undated rows (case %#)",
-    entry => expect(renderQueue(70, entry)).not.toContain("since submission")
-  );
-  it("never invents an age for future timestamps or an unavailable reference time", () => {
-    expect(renderQueue(-1)).not.toContain("since submission");
-    expect(renderQueue(60, {}, { asOfMs: null })).not.toContain("since submission");
+  it("shows no old rows when the list cannot be loaded", () => {
+    mocks.language.mockReturnValue({ lang: "en" });
+    mocks.queue.mockReturnValue({ isError: true, data: { entries: [{ id: 1, title: "Private title" }] } });
+    const html = renderToStaticMarkup(createElement(Router, { ssrPath: "/reviews" }, createElement(OtherWork, { admin: true })));
+    expect(html).toContain("Could not load the list.");
+    expect(html).not.toContain("Private title");
   });
 });

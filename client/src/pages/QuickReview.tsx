@@ -145,7 +145,7 @@ function StudyHeader({ card, ar }: { card: DecisionCard; ar: boolean }) {
       {(!card.classified || card.categoryReason) && <p className="text-sm [overflow-wrap:anywhere]">
         {card.classified
           ? <><span className="text-muted-foreground">{ar ? "سبب التصنيف الآلي" : "Why the AI chose this path"}: </span><bdi>{card.categoryReason}</bdi></>
-          : ar ? "لم يصنّف الذكاء الاصطناعي هذه الدراسة بعد. المسار الظاهر من اختيار الباحث." : "The AI has not classified this study yet. The path shown is the applicant's choice."}
+          : ar ? "لم يصنّف الذكاء الاصطناعي هذه الدراسة بعد، وقد يتغير المسار الظاهر." : "The AI has not classified this study yet, so the path shown may change."}
       </p>}
     </header>
   );

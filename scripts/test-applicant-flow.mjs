@@ -1044,6 +1044,27 @@ try {
     {
       const f = await fixture(lang);
       const { page, state } = f;
+      Object.assign(state.app, { screening: { status: "completed", audience: "applicant" }, status: "approved", aiCategory: null,
+        submittedAt: "2026-09-15T00:00:00.000Z", approvedAt: "2026-09-15T01:00:00.000Z", humanDecisionAt: "2026-09-15T01:00:00.000Z",
+        decisionVerified: true, irbNumber: "IRB-SA-2026-SYNTHETIC01" });
+      await f.navigate("/application/42");
+      await page.locator('[data-applicant-status="approved"]').waitFor();
+      check(
+        `${lang} approved study no longer says it waits for a reviewer`,
+        (await page.locator("#submission-progress-title").count()) === 0
+      );
+      Object.assign(state.app, { status: "pending_admin", humanDecisionAt: null, approvedAt: null, irbNumber: null, irbCategory: "full_board" });
+      await f.navigate("/application/42");
+      await page.locator('[data-applicant-status="review"]').waitFor();
+      check(
+        `${lang} unclassified study does not claim a full board path`,
+        (await page.getByText(isAr ? "يُحدَّد بعد التقديم" : "Set after you submit").count()) === 1
+      );
+      await f.finish("applicant status after a decision");
+    }
+    {
+      const f = await fixture(lang);
+      const { page, state } = f;
       // A stale owner response must never render findings for another session.
       state.app.status = "pending_admin";
       state.app.screening = {

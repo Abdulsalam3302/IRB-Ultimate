@@ -135,7 +135,7 @@ export function FormalSubmission({
               aria-hidden
             />
             {isAr
-              ? `أصلح ${todo.length === 1 ? "نقطة واحدة" : `${todo.length} نقاط`} قبل التقديم`
+              ? `أصلح ${todo.length === 1 ? "نقطة واحدة" : todo.length === 2 ? "نقطتين" : todo.length <= 10 ? `${todo.length} نقاط` : `${todo.length} نقطة`} قبل التقديم`
               : `Fix ${todo.length === 1 ? "one thing" : `${todo.length} things`} before you submit`}
           </h2>
           <ul className="space-y-1">

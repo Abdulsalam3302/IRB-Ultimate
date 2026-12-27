@@ -303,7 +303,8 @@ export default function ApplicationDetail() {
           (app.status === "resubmission_required" ||
             (["rejected", "permanently_rejected"].includes(app.status) && !!app.decisionVerified)) &&
           <ApplicantAppeal app={app} key={app.id} />}
-        {screening && (staffView ? !!screening.outcome : applicantState(app) !== "review") && (
+        {/* Only the owner receives findings. The status card already covers the applicant. */}
+        {screening && (staffView ? screening.audience !== "applicant" : applicantState(app) === null) && (
           staffView && deciding ? (
             <details className="mb-6 rounded-xl border bg-card p-4 text-sm">
               <summary className="cursor-pointer font-medium">{isAr ? "التقرير الآلي الكامل" : "Full AI report"}</summary>
@@ -326,7 +327,10 @@ export default function ApplicationDetail() {
                 )}
                 {infoRow(
                   isAr ? "فئة IRB" : "IRB Category",
-                  reviewCategoryLabel(effectiveCategory(app) as IrbCategory, isAr)
+                  // Until the study is classified the stored value is only a placeholder.
+                  !app.aiCategory && !app.humanDecisionAt
+                    ? isAr ? "يُحدَّد بعد التقديم" : "Set after you submit"
+                    : reviewCategoryLabel(effectiveCategory(app) as IrbCategory, isAr)
                 )}
                 {infoRow(
                   isAr ? "الباحث الرئيسي" : "Principal Investigator",

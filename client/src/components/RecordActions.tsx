@@ -81,7 +81,7 @@ export function WithdrawAction({ id, irbNumber, onDone }: { id: number; irbNumbe
           <span className="font-medium">{l("Reason, shown to the applicant", "السبب، وسيظهر للباحث")}</span>
           <Textarea name="reason" dir="auto" required minLength={10} maxLength={2000} rows={3} />
         </label>
-        <SignerField signer={signer} member={false} />
+        <SignerField signer={signer} as="signing" />
         <Submit busy={withdraw.isPending} danger>{l("Withdraw approval", "سحب الموافقة")}</Submit>
       </form>
     </Action>

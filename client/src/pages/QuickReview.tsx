@@ -45,7 +45,7 @@ function Shell({ children, bar }: { children: React.ReactNode; bar?: React.React
       {bar && <a href="#decision-bar" className="sr-only focus:not-sr-only focus:fixed focus:start-2 focus:top-2 focus:z-[60] focus:rounded-md focus:bg-background focus:p-3 focus:shadow">
         {ar ? "انتقل إلى القرار" : "Skip to the decision"}
       </a>}
-      <Navbar showBack backTo="/reviews" backLabel={ar ? "القائمة" : "All waiting"} />
+      <Navbar notice={false} showBack backTo="/reviews" backLabel={ar ? "القائمة" : "All waiting"} />
       <main className="container mx-auto w-full max-w-3xl flex-1 space-y-4 py-5">{children}</main>
       {bar}
     </div>

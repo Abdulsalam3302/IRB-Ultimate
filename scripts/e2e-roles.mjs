@@ -20,10 +20,11 @@ const sourceFiles = [
   "client/src/main.tsx",
   "client/src/App.tsx",
   "client/src/components/Governance.tsx",
-  "client/src/components/DirectApproval.tsx",
-  "client/src/components/CommitteeWork.tsx",
-  "client/src/components/OwnerOversight.tsx",
-  ...["Profile", "AdminDashboard", "ReviewDashboard", "ApplicationDetail"].map(
+  ...["CommitteeWork", "DecisionBar", "DecisionLog", "DecisionReceipt", "DecisionSummary", "RecordActions", "WaitingList", "ApplicantStatus", "ApplicationFiles", "OwnerOversight"].map(
+    name => `client/src/components/${name}.tsx`
+  ),
+  "client/src/lib/decision.ts",
+  ...["Profile", "AdminDashboard", "ReviewDashboard", "ApplicationDetail", "QuickReview", "Dashboard"].map(
     name => `client/src/pages/${name}.tsx`
   ),
   "scripts/e2e-roles.mjs",
@@ -121,10 +122,6 @@ const grounds =
   "The revised consent procedure was attached in this submission.";
 const reference = "Synthetic appointment record 123";
 const title = "Synthetic protocol";
-const clearPanel = Object.fromEntries(
-  ["methodology", "ethics", "regulatory", "advocacy", "privacy", "scientific"]
-    .map(domain => [domain, { signal: "clear", finding: "No concerns.", action: "" }])
-);
 const tab = (page, name) =>
   page.locator('[role=tab][id$="-trigger-' + name + '"]');
 const mutations = new Set([
@@ -132,334 +129,195 @@ const mutations = new Set([
   "governance.search",
   "governance.appeal",
   "governance.resolve",
-  "review.submitReview",
   "work.act",
+  "decide.act",
+  "decide.requestChanges",
   "admin.addCommitteeMember",
   "admin.removeCommitteeMember",
-  "admin.finalDecision",
   "admin.retractApplication",
+  "admin.reopenDecision",
+  "admin.correctRecord",
+  "admin.approvalRegisterCsv",
 ]);
 const lists = new Set([
   "adverseEvents.byApplication",
   "amendments.byApplication",
   "literature.searchByApplication",
-  "application.myApplications",
   "review.getByApplication",
+  "review.myAllReviews",
   "notification.myNotifications",
   "admin.allCommitteeMembers",
   "admin.allApplications",
   "admin.allUsers",
+  "admin.supportTickets",
+  "certificateRegister.list",
+  "institution.adminList",
 ]);
+const revision = "a".repeat(64);
+const irbNumber = "IRB-SA-2026-SYNTHETIC00000000042";
+const nextNumber = 43;
+const reason = "The study design cannot answer the research question.";
+const reasonAr = "تصميم الدراسة لا يجيب عن سؤال البحث.";
+const longTitle = "Knowledge of safe insulin storage among adults visiting primary care centres in Al-Ahsa: a cross-sectional survey";
 
-// Each locale gets one synthetic case carried from applicant to independent senior
-// and back. Browser contexts never share identity, local storage or query caches.
-async function fixture(lang, level, scenario, options = {}) {
+/** Each fixture is one signed-in person with their own browser context. Studies
+ * share one synthetic record so a decision is visible to the next person. */
+async function fixture(lang, level, study = {}, options = {}) {
   const ar = lang === "ar";
   const owner = options.owner === true;
-  const submissionRound = options.recordsReview ? 1 : round;
   const admin = level === "admin";
-  const appointed = level !== "user" && options.appointed !== false;
-  const id = owner
-    ? 500
-    : { user: 501, committee: 502, senior: 503, admin: 504 }[level];
+  const id = owner ? 500 : { user: 501, committee: 502, senior: 503, admin: 504 }[level];
   const user = {
-    id,
-    openId: "synthetic:" + id,
-    role: admin ? "admin" : "user",
-    name: "Synthetic " + level,
-    email: level + "@example.invalid",
-    createdAt: timestamp,
-    isOwner: owner,
-    staffMfaRequired: level !== "user",
-    authLevel: "aal2",
+    id, openId: "synthetic:" + id, role: admin ? "admin" : "user",
+    name: options.shared ? "Research Office" : { user: "Dr. Sara Example", committee: "Dr. Omar Example", senior: "Dr. Huda Example", admin: "Dr. Ali Example" }[level],
+    email: level + "@example.invalid", createdAt: timestamp, isOwner: owner, staffMfaRequired: level !== "user", authLevel: "aal2",
   };
   const profile = {
-    level,
-    appointed,
-    appointmentKey: appointed ? "fixture-" + id : null,
-    chairWorkspace: owner,
-    issuanceEnabled: options.issuanceEnabled !== false,
-    memberNumber: owner ? 1 : id - 499,
-    phone: null,
+    level, appointed: level !== "user", appointmentKey: level === "user" ? null : "fixture-" + id,
+    chairWorkspace: owner, issuanceEnabled: true, memberNumber: owner ? 1 : id - 499, phone: null,
   };
   const calls = [];
-  let member = {
-    ...candidate,
-    level: "user",
-    createdAt: timestamp,
-    lastSignedIn: timestamp,
-  };
   const errors = [];
-  const label = lang + " " + (owner ? "owner" : level) + " ";
+  let member = { ...candidate, level: "user", createdAt: timestamp, lastSignedIn: timestamp };
+  const label = `${lang} ${owner ? "owner" : level} `;
   const expect = (name, condition) => check(label + name, condition);
-  const inputs = name =>
-    calls.filter(call => call.name === name).map(call => call.input);
-  const context = await browser.newContext({
-    viewport: { width: 390, height: 844 },
-    serviceWorkers: "block",
+  const inputs = name => calls.filter(call => call.name === name).map(call => call.input);
+  const context = await browser.newContext({ viewport: { width: options.width ?? 390, height: options.width ? 900 : 844 }, serviceWorkers: "block", acceptDownloads: true });
+  await context.addInitScript(language => localStorage.setItem("irb-lang", language), lang);
+  study.votes ??= { approved: 0, rejected: 0 };
+  study.status ??= "pending_admin";
+  const waited = new Date(Date.now() - (study.minutes ?? 21) * 60_000).toISOString();
+  const open = () => ["pending_admin", "under_review"].includes(study.status) && !study.held;
+  const entry = (number, extra = {}) => ({
+    id: number, round, title: number === requestNumber ? longTitle : "Second waiting study", type: "survey_questionnaire",
+    category: study.category ?? "exempt", classified: true, committee: "Main research ethics committee", institutionId: null,
+    submittedAt: number === requestNumber ? waited : new Date(Date.now() - 5 * 60_000).toISOString(),
+    oneTap: (study.route ?? "standard") === "standard" && (study.category ?? "exempt") !== "full_board",
+    route: study.route ?? "standard", revision, votes: { ...study.votes, needed: 2, mine: null }, invited: 0, ...extra,
   });
-  await context.addInitScript(
-    language => localStorage.setItem("irb-lang", language),
-    lang
-  );
-  const app = id => {
-    const closed = id === appealNumber;
-    const status = closed
-      ? scenario.appeal?.outcome === "reopened"
-        ? "resubmission_required"
-        : "rejected"
-      : scenario.decision || "pending_admin";
+  const card = number => ({
+    open: true, id: number, round, revision, intact: study.intact !== false,
+    level: admin ? "administrator" : level === "senior" ? "senior" : "member", accountName: user.name,
+    submittedAt: entry(number).submittedAt, institutionId: null, committee: entry(number).committee,
+    category: entry(number).category, classified: true, categoryReason: "Anonymous adult survey with no sensitive questions and no intervention.",
+    route: entry(number).route, oneTap: entry(number).oneTap,
+    attention: study.notes ? [{ id: "no_placeholders", titleEn: "Some text looks unfinished", titleAr: "بعض النصوص تبدو غير مكتملة" }] : [],
+    concerns: study.notes ? [
+      { pass: "standards", domain: "privacy", signal: "red_flag", finding: "Phone numbers are collected with answers.", action: "Remove phone numbers or explain why they are needed." },
+      { pass: "integrity", domain: "methodology", signal: "clarify", finding: "The sample size has no source.", action: "Explain how the sample size was chosen." },
+    ] : [],
+    votes: { ...study.votes, needed: 2, mine: level === "committee" ? study.mine ?? null : null },
+    study: {
+      title: entry(number).title, type: "survey_questionnaire", investigator: "Dr. Sara Example", institution: "Example University",
+      objectives: "To measure how many adults store insulin correctly at home, and which groups need better advice.",
+      methodology: "A ten minute anonymous paper questionnaire handed out in waiting rooms of four centres. No intervention, no follow-up and no change to usual care. Answers are entered twice and compared.",
+      population: "Adults who use insulin", sample: "380", consent: "A short information sheet. Returning the form is consent.",
+      risk: "No more than daily life.", privacy: "No names or numbers. Forms are kept in a locked cabinet and shredded after two years.",
+    },
+  });
+  const app = number => {
+    const appeal = number === appealNumber;
+    const status = appeal ? (study.appeal?.outcome === "reopened" ? "resubmission_required" : "rejected") : study.status;
+    const decided = appeal || ["approved", "rejected", "retracted"].includes(status);
     return {
-      id,
-      applicantId: 501,
-      submissionCount: submissionRound,
-      status,
-      createdAt: timestamp,
-      submittedAt: timestamp,
-      researchTitle: title + " " + id,
-      researchType: options.recordsReview ? "retrospective" : "observational",
-      irbCategory: options.expedited ? "expedited" : "full_board",
-      decisionRoute: options.expedited ? "standard" : "attention",
-      ...(options.direct && { approvalPlan: { mayExpedite: !!options.expedited, recordsReview: !!options.recordsReview } }),
-      ...(options.recordsReview && {
-        retrospectiveDataSource: "Synthetic hospital, anonymous aggregate records only.",
-        screening: {
-          status: "escalated", outcome: "human_review_required",
-          stage1: { score: 90 }, stage2: { score: 86, feedback: "Verify the data release." },
-          swarm: {
-            integrity: clearPanel,
-            standards: { ...clearPanel, privacy: { signal: "clarify", finding: "Confirm anonymity.", action: "Check the export." } },
-          },
-        },
-      }),
-      irbNumber: status === "approved" ? "SYNTHETIC-IRB-42" : null,
-      approvedAt: status === "approved" ? timestamp : null,
-      retractedAt: status === "retracted" ? timestamp : null,
-      principalInvestigator: "Synthetic user",
-      piInstitution: "Example University",
-      authors: [],
-      decisionVerified: Boolean(closed || scenario.decision),
-      humanDecisionAt: closed || scenario.decision ? timestamp : null,
-      rejectionReason: closed ? "Consent documentation missing." : null,
+      id: number, applicantId: 501, submissionCount: round, status, createdAt: timestamp, submittedAt: appeal ? timestamp : waited,
+      researchTitle: appeal ? title + " 41" : longTitle, researchType: "survey_questionnaire", irbCategory: "exempt", aiCategory: "exempt",
+      irbNumber: ["approved", "retracted"].includes(status) ? irbNumber : null, approvedAt: ["approved", "retracted"].includes(status) ? timestamp : null,
+      retractedAt: status === "retracted" ? timestamp : null, retractionReason: status === "retracted" ? "Synthetic withdrawal reason." : null,
+      principalInvestigator: "Dr. Sara Example", piInstitution: "Example University", piDepartment: "Family medicine", piEmail: "sara@example.invalid",
+      researchObjectives: card(number).study.objectives, methodology: card(number).study.methodology,
+      questionnaireFileUrl: "/uploads/501/questionnaire.pdf", supplementaryFilesJson: JSON.stringify([{ name: "Information sheet.pdf", url: "/uploads/501/sheet.pdf" }, { name: "Bad", url: "javascript:alert(1)" }]),
+      authors: [], decisionVerified: decided, recordedDecision: decided ? status : null, humanDecisionAt: decided ? timestamp : null,
+      decisionMethod: decided ? "senior" : null, decisionSignerName: decided ? "Dr. Huda Example" : null, decisionCommittee: decided ? "Main research ethics committee" : null,
+      rejectionReason: appeal ? "Consent documentation missing." : study.reason ?? null,
+      ...(level === "user" ? {} : { decisionRoute: "standard" }),
+      screening: level === "user" && !decided ? { audience: "applicant", status: "completed" } : null,
     };
   };
-  let claim = options.claim ?? "open";
-  let assigned = false;
-  let resolved = false;
-  const editor = admin || level === "senior";
+  const logEntry = (number, action, extra = {}) => ({
+    id: number, applicationId: number === 9 ? appealNumber : requestNumber, at: timestamp, actorName: "Research Office", actorLevel: "administrator",
+    signer: "Dr. Huda Example", action, method: "administrator", committee: "Main research ethics committee", title: number === 9 ? title + " 41" : longTitle,
+    category: "exempt", irbNumber: number === 9 ? null : irbNumber, reason: null, ...extra,
+  });
   function respond(name, input) {
     switch (name) {
-      case "memberStatistics.directory":
-        return { entries: [], next: null };
+      case "auth.me": return user;
+      case "notification.unreadCount": return 0;
+      case "aiSwarm.amOwner": return { isOwner: owner };
+      case "memberStatistics.directory": return { entries: [], next: null };
+      case "governance.profile": return profile;
+      case "governance.setPhone": profile.phone = input.phone || null; break;
+      case "governance.search": return [member];
+      case "decide.queue":
+        return { level: card(requestNumber).level, entries: [...(open() && !(level === "committee" && study.mine) ? [entry(requestNumber)] : []),
+          ...(options.alone ? [] : [entry(nextNumber)])] };
+      case "decide.card":
+        if (options.refused) return { fail: { code: -32003, message: "Independent committee access required.", data: { code: "FORBIDDEN", httpStatus: 403 } } };
+        return input.applicationId === requestNumber && !open() ? { open: false, id: requestNumber } : card(input.applicationId);
+      case "decide.act": {
+        if (options.conflict) { study.status = "approved"; return { fail: { code: -32009, message: "This work item changed or was taken. Refresh the queue.", data: { code: "CONFLICT", httpStatus: 409 } } }; }
+        const approved = input.decision === "approved";
+        if (level === "committee") {
+          study.mine = input.decision;
+          study.votes[input.decision]++;
+          if (study.votes[input.decision] < 2) return { final: false, votes: study.votes[input.decision], needed: 2 };
+        }
+        study.status = input.decision;
+        study.reason = input.reason;
+        return { final: true, votes: study.votes[input.decision], needed: 2, success: true, irbNumber: approved ? irbNumber : null,
+          certificateUrl: approved ? "/synthetic" : null, certificatePending: options.pendingFile === true };
+      }
+      case "decide.requestChanges": study.status = "resubmission_required"; study.reason = input.reason; break;
       case "work.list": {
-        const approved = input.approved && editor && scenario.decision === "approved";
-        const visible = approved || (!input.approved && (editor || !assigned) && !resolved && !scenario.decision &&
-          (input.applicationId ? input.applicationId === requestNumber :
-           input.held ? claim === "held" : input.archived ? claim === "archived" :
-           claim !== "held" && claim !== "archived"));
-        const entries = visible ? [{
-          id: requestNumber,
-          round: submissionRound,
-          title: editor ? title + " " + requestNumber : null,
-          category: app(requestNumber).irbCategory,
-          submittedAt: timestamp,
-          claim: approved ? "open" : claim,
-          irbNumber: approved ? "SYNTHETIC-IRB-42" : null,
-          claimToken: claim === "taken" || claim === "mine" ? "synthetic-claim" : null,
-          canReview: !editor && !assigned,
-          assigned,
-          reviewed: assigned && !!scenario.recommendation,
-          reviewCount: Number(!!scenario.recommendation),
-          slots: options.expedited ? 1 : 5,
-          expiresAt: null,
-          holder: claim === "taken" && admin ? "Synthetic editor" : null,
-          reason: null,
-        }] : [];
-        return { entries, editor, senior: level === "senior", next: null,
-          asOfMs: editor && !input.approved && !input.held && !input.archived
-            ? Date.parse(timestamp) + 48 * 60_000 : null };
+        const paused = study.held && (input.held || input.archived || input.applicationId);
+        const approved = input.approved && study.status === "approved";
+        return { editor: level !== "committee", senior: level === "senior", next: null, asOfMs: null,
+          entries: paused || approved || (input.applicationId && open()) ? [{ ...entry(requestNumber), claim: study.held ? "held" : "open", reason: study.held || null, irbNumber: approved ? irbNumber : null }] : [] };
       }
-      case "work.plan":
-        return { draft: "Please clarify how participants will be informed." };
-      case "work.reviewers":
-        return [{ id: 918, name: candidate.name }];
       case "work.act":
-        if (input.action === "review") assigned = true;
-        if (input.action === "revise") resolved = true;
-        claim = { take: "mine", hold: "held", archive: "archived",
-          resume: "open", restore: "open", release: "open" }[input.action] ?? claim;
+        if (input.action === "hold") study.held = input.reason;
+        if (input.action === "resume") study.held = null;
         break;
-      case "auth.me":
-        return user;
-      case "notification.unreadCount":
-        return 0;
-      case "aiSwarm.amOwner":
-        return { isOwner: owner };
-      case "admin.operations":
-        return {
-          pendingReview: 0,
-          pendingAdmin: 0,
-          overdue: 0,
-          tickets: 0,
-          institutions: 0,
-          accounts: 2,
-          appeals: 0,
-          team: {
-            appointed: member.seat ? 1 : 0,
-            senior: member.isSenior ? 1 : 0,
-          },
-          scope: {
-            intake: "preparation",
-            formalSubmission: false,
-            certificateIssuance: false,
-          },
-          supervision: owner
-            ? { visits: 3, views: 6, mailIssues: 0, escalated: 0, receipts: 1 }
-            : null,
-          queue: [],
-        };
-      case "admin.stats":
-        return {
-          total: 1,
-          drafts: 1,
-          revisions: 0,
-          archived: 0,
-          unverifiedDecisions: 0,
-          approved: 0,
-          pending: 0,
-          rejected: 0,
-          retracted: 0,
-          submissions: 0,
-          chatbot: 0,
-          traditional: 1,
-          avgProcessingDays: null,
-        };
-      case "governance.profile":
-        return profile;
-      case "governance.setPhone":
-        profile.phone = input.phone || null;
-        break;
-      case "governance.search":
-        return [member];
-      case "admin.allUsers":
-        return [
-          { ...user, level: "admin", memberNumber: 1, lastSignedIn: timestamp },
-          member,
+      case "admin.decisionLog": {
+        const entries = [
+          ...(study.corrected ? [logEntry(12, "record_corrected", { reason: study.corrected.reason, method: null })] : []),
+          ...(study.status === "retracted" ? [logEntry(11, "admin_retracted", { reason: study.withdrawn })] : []),
+          logEntry(10, "admin_approved"), logEntry(9, "admin_rejected", { method: "two_members", actorName: "Dr. Omar Example", signer: "Dr. Omar Example", actorLevel: "member", reason: "Consent documentation missing." }),
         ];
-      case "admin.allCommitteeMembers":
-        return member.seat
-          ? [
-              {
-                id: member.seat,
-                userId: member.id,
-                userName: member.name,
-                userEmail: member.email,
-                userRole: "user",
-                isActive: true,
-                isSenior: member.isSenior,
-                isQualified: true,
-                totalAssignments: 0,
-                totalResponses: 0,
-                totalApprovals: 0,
-                totalRejections: 0,
-              },
-            ]
-          : [];
-      case "admin.addCommitteeMember":
-        member = {
-          ...member,
-          seat: 918,
-          isSenior: input.isSenior,
-          isQualified: true,
-          level: input.isSenior ? "senior" : "committee",
-        };
-        break;
-      case "admin.removeCommitteeMember":
-        member = {
-          ...member,
-          seat: null,
-          isSenior: null,
-          isQualified: false,
-          level: "user",
-        };
-        break;
-      case "application.getById":
-        return app(input.id);
-      case "chair.profile": {
-        if (!owner || !options.recordsReview) errors.push("Unexpected chair profile request");
-        const record = {
-          issuingInstitution: "Example University", committeeName: "Synthetic committee",
-          ncbeRegistrationReference: "Example registration", signatoryAuthorizationReference: "Example appointment",
-          qualificationReference: "Example qualification", validFrom: "2025-01-01", validUntil: null,
-        };
-        return { active: true, revision: 3, profileId: 1, record, profiles: [{ id: 1, revision: 3, record }] };
+        return { entries: input.institutionId === undefined || input.institutionId === null ? entries : [], next: null };
       }
-      case "admin.signingDefaults":
-        if (!options.direct) return {
-          issuingInstitution: "", ncbeRegistrationReference: "", signatoryAuthorizationReference: "",
-        };
-        return {
-          issuingInstitution: "Example University",
-          ncbeRegistrationReference: "Example registration",
-          signatoryAuthorizationReference: "Example appointment",
-        };
-      case "governance.myAppeal":
-        return scenario.appeal;
+      case "admin.approvalRegisterCsv": return { filename: "approval-register.csv", csv: "\uFEFFIRB number\r\n" + irbNumber + "\r\n" };
+      case "admin.retractApplication": study.status = "retracted"; study.withdrawn = input.reason; return { success: true, retractionCertificateUrl: null };
+      case "admin.reopenDecision": break;
+      case "admin.correctRecord": study.corrected = input; break;
+      case "admin.operations":
+        return { pendingReview: 0, pendingAdmin: 1, overdue: 0, tickets: 3, institutions: 0, accounts: 2, appeals: 1, team: { appointed: member.seat ? 1 : 0, senior: member.isSenior ? 1 : 0 },
+          scope: { intake: "open", formalSubmission: true, certificateIssuance: true }, supervision: owner ? { visits: 3, views: 6, mailIssues: 0, escalated: 0, receipts: 1 } : null, queue: [] };
+      case "admin.stats":
+        return { total: 1, drafts: 1, revisions: 0, archived: 0, unverifiedDecisions: 0, approved: 0, pending: 0, rejected: 0, retracted: 0, submissions: 0, chatbot: 0, traditional: 1, avgProcessingDays: null };
+      case "admin.allUsers": return [{ ...user, level: "admin", memberNumber: 1, lastSignedIn: timestamp }, member];
+      case "admin.allCommitteeMembers":
+        return member.seat ? [{ id: member.seat, userId: member.id, userName: member.name, userEmail: member.email, userRole: "user", isActive: true, isSenior: member.isSenior,
+          isQualified: true, totalAssignments: 0, totalResponses: 0, totalApprovals: 0, totalRejections: 0 }] : [];
+      case "admin.addCommitteeMember":
+        member = { ...member, seat: 918, isSenior: input.isSenior, isQualified: true, level: input.isSenior ? "senior" : "committee" }; break;
+      case "admin.removeCommitteeMember":
+        member = { ...member, seat: null, isSenior: null, isQualified: false, level: "user" }; break;
+      case "admin.allApplications":
+        return [{ ...app(requestNumber), awaitingDecision: open(), applicantName: "Dr. Sara Example", applicantEmail: "sara@example.invalid", stage1AiScore: 91, stage2AiScore: 88 }];
+      case "application.myApplications": return level === "user" ? [app(requestNumber), app(appealNumber)] : [];
+      case "application.getById":
+        // A senior member keeps no access to a study that was rejected or sent back.
+        if (level === "senior" && ["rejected", "resubmission_required"].includes(study.status) && input.id === requestNumber)
+          return { fail: { code: -32003, message: "FORBIDDEN", data: { code: "FORBIDDEN", httpStatus: 403 } } };
+        return app(input.id);
+      case "certificateRegister.list": return { entries: [], next: null };
+      case "chair.profile": return { active: false, revision: 0, profileId: null, record: null, profiles: [] };
+      case "governance.myAppeal": return study.appeal ?? null;
       case "governance.appeal":
-        scenario.appeal = {
-          id: 91,
-          applicationId: input.applicationId,
-          submissionCount: input.round,
-          grounds: input.grounds,
-          outcome: "pending",
-          resolution: null,
-          originalReason: app(input.applicationId).rejectionReason,
-        };
-        break;
-      case "governance.pending":
-        return scenario.appeal?.outcome === "pending" ? [scenario.appeal] : [];
-      case "governance.resolve":
-        Object.assign(scenario.appeal, {
-          outcome: input.outcome,
-          resolution: input.resolution,
-        });
-        break;
-      case "governance.cases":
-        return scenario.decision ? [] : [{ id: requestNumber, title, round: submissionRound }];
-      case "admin.retractApplication":
-        scenario.decision = "retracted";
-        break;
-      case "admin.finalDecision":
-        scenario.decision = input.decision;
-        return { success: true, irbNumber: input.decision === "approved" ? "SYNTHETIC-IRB-42" : null };
-      case "review.myAllReviews":
-        return level === "committee" && scenario.recommendation
-          ? [scenario.recommendation]
-          : [];
-      case "review.myPendingReviews":
-        return level === "committee" && assigned && !scenario.recommendation
-          ? [
-              {
-                id: 81,
-                applicationId: requestNumber,
-                application: app(requestNumber),
-                status: "pending",
-                expiresAt: new Date(Date.now() + 3600000).toISOString(),
-              },
-            ]
-          : [];
-      case "review.submitReview":
-        scenario.recommendation = {
-          id: input.reviewId,
-          status: input.decision,
-          comments: input.comments,
-          application: app(requestNumber),
-        };
-        return {
-          success: true,
-          approvals: +(input.decision === "approved"),
-          rejections: +(input.decision === "rejected"),
-        };
+        study.appeal = { id: 91, applicationId: input.applicationId, submissionCount: input.round, grounds: input.grounds, outcome: "pending", resolution: null, originalReason: "Consent documentation missing." }; break;
+      case "governance.pending": return study.appeal?.outcome === "pending" ? [study.appeal] : [];
+      case "governance.resolve": Object.assign(study.appeal, { outcome: input.outcome, resolution: input.resolution }); break;
       default:
         if (!lists.has(name)) errors.push("Unexpected procedure " + name);
         return [];
@@ -469,37 +327,23 @@ async function fixture(lang, level, scenario, options = {}) {
   await context.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
-    if (
-      url.origin !== base ||
-      (url.pathname.startsWith("/api/") &&
-        !url.pathname.startsWith("/api/trpc/"))
-    ) {
+    if (url.origin !== base || (url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/trpc/"))) {
       errors.push("Blocked unexpected origin or endpoint " + url.pathname);
       return route.abort();
     }
     if (!url.pathname.startsWith("/api/trpc/")) return route.continue();
     const post = request.method() === "POST";
-    const data = post
-      ? request.postDataJSON()
-      : JSON.parse(url.searchParams.get("input") || "{}");
+    const data = post ? request.postDataJSON() : JSON.parse(url.searchParams.get("input") || "{}");
     const batch = url.searchParams.get("batch") === "1";
-    const responses = url.pathname
-      .slice("/api/trpc/".length)
-      .split(",")
-      .map((name, index) => {
-        const input = (batch ? data[index] : data)?.json;
-        if (
-          post !== mutations.has(name) ||
-          (post && url.searchParams.has("input"))
-        )
-          errors.push("Unexpected transport " + name);
-        calls.push({ name, input });
-        return { result: { data: { json: respond(name, input) } } };
-      });
-    if (options.lostResponse && post && url.pathname.includes("admin.finalDecision")) {
-      // The mock committed the decision before the gateway dropped the receipt.
-      return route.fulfill({ status: 504, body: "Synthetic response lost" });
-    }
+    const responses = url.pathname.slice("/api/trpc/".length).split(",").map((name, index) => {
+      const input = (batch ? data[index] : data)?.json;
+      if (post !== mutations.has(name) || (post && url.searchParams.has("input"))) errors.push("Unexpected transport " + name);
+      calls.push({ name, input });
+      const value = respond(name, input ?? {});
+      return value?.fail ? { error: { json: value.fail } } : { result: { data: { json: value } } };
+    });
+    // The server saved the decision, then the gateway dropped the reply.
+    if (options.lostResponse && post && url.pathname.includes("decide.act")) return route.fulfill({ status: 504, body: "Synthetic response lost" });
     await route.fulfill({ json: batch ? responses : responses[0] });
   });
   const page = await context.newPage();
@@ -507,72 +351,224 @@ async function fixture(lang, level, scenario, options = {}) {
   page.setDefaultTimeout(10000);
   const visit = async path => {
     await page.goto(base + path, { waitUntil: "networkidle" });
-    expect(
-      path +
-        " loads without fixture or browser errors (" +
-        errors.join(", ") +
-        ")",
-      !errors.length
-    );
+    expect(path + " loads without fixture or browser errors (" + errors.join(", ") + ")", !errors.length);
   };
   const snapshot = async name => {
-    // A mobile button can sit under the new toast. Hovering the notification
-    // pauses its accessible dismissal timer until the pointer leaves.
     await page.mouse.move(1, 1);
-    await page
-      .locator("[data-sonner-toast]")
-      .first()
-      .waitFor({ state: "hidden" });
-    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
-    expect(
-      name + " fits mobile viewport",
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= innerWidth + 1
-      )
-    );
-    await page.screenshot({
-      path: path.join(output, lang + "-" + name + ".png"),
-      fullPage: true,
-      animations: "disabled",
-    });
+    await page.locator("[data-sonner-toast]").first().waitFor({ state: "hidden" });
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+      expect(`${name} fits ${width}px`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      await page.screenshot({ path: path.join(output, `${lang}-${width}-${name}.png`), fullPage: options.viewportOnly !== true, animations: "disabled" });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
   };
   const finish = async allowed => {
-    const posted = calls
-      .filter(call => mutations.has(call.name))
-      .map(call => call.name);
-    expect(
-      "only intended mutations occurred",
-      JSON.stringify(posted) === JSON.stringify(allowed)
-    );
-    expect(
-      "no uncaught errors or unexpected provider/API requests (" +
-        errors.join(", ") +
-        ")",
-      !errors.length
-    );
+    const posted = calls.filter(call => mutations.has(call.name)).map(call => call.name);
+    expect("only intended mutations occurred", JSON.stringify(posted) === JSON.stringify(allowed));
+    expect("no uncaught errors or unexpected provider/API requests (" + errors.join(", ") + ")", !errors.length);
     await context.close();
   };
-  return { page, visit, snapshot, expect, inputs, finish, ar, admin };
+  // Count what a person actually has to tap.
+  let taps = 0;
+  const tap = async target => { taps++; await target.click(); };
+  return { page, visit, snapshot, expect, inputs, finish, ar, admin, tap, taps: () => taps, study };
 }
 
-async function applicant(f) {
+const target = { applicationId: requestNumber, round, revision };
+const receiptOf = (page, kind) => page.locator(`[data-receipt="${kind}"]`);
+
+/** A clean exempt or expedited study: open the link, tap once, done. */
+async function oneTap(f, signer) {
+  const { page, visit, snapshot, expect, inputs, ar, admin, tap, taps } = f;
+  await visit("/review/42");
+  const approve = page.locator('[data-decide="approve"]');
+  await approve.waitFor();
+  expect("the button is in reach without scrolling", await approve.evaluate(el => { const box = el.getBoundingClientRect(); return box.bottom <= innerHeight && box.height >= 44; }));
+  expect("a clear check needs no warning on the button", (await approve.innerText()).startsWith(ar ? "موافقة\n" : "Approve\n"));
+  expect("no checkbox, dialog or extra form", !(await page.locator("input[type=checkbox], [role=dialog], [role=alertdialog]").count()));
+  expect("the name on the record is prefilled", (await page.locator("[data-signer]").inputValue()) === signer);
+  await snapshot("review-clear");
+  const started = Date.now();
+  await tap(approve);
+  await receiptOf(page, "approved").waitFor();
+  expect(`approve takes one tap (${Date.now() - started} ms in the fixture)`, taps() === 1);
+  assert.deepEqual(inputs("decide.act"), [{ ...target, decision: "approved", signerName: signer }]);
+  const receipt = receiptOf(page, "approved");
+  expect("receipt shows the number, the certificate and the public check",
+    (await receipt.locator("[data-irb-number]").innerText()) === irbNumber &&
+    await receipt.locator(`a[data-verify][href="/verify?n=${irbNumber}"]`).isVisible() &&
+    await receipt.locator(admin ? 'a[data-certificate][href="/api/export/certificate/42"]' : `a[data-certificate][href="/api/export/public-certificate/${irbNumber}"]`).isVisible());
+  expect("only an administrator is offered Withdraw", (await receipt.locator('[data-record="withdraw"]').count()) === Number(admin));
+  expect("focus moves to the result", await receipt.locator("h2").evaluate(el => el === document.activeElement));
+  await page.locator("a[data-next]").waitFor();
+  expect("the next waiting study is offered", await page.locator('a[data-next][href="/review/43"]').isVisible());
+  await snapshot("review-approved");
+  await page.locator("a[data-next]").click();
+  await page.getByText("Second waiting study").waitFor();
+  expect("the next study opens fresh", inputs("decide.act").length === 1);
+  await f.finish(["decide.act"]);
+}
+
+/** Open notes are listed and named on the button. Still one tap. */
+async function withNotes(f) {
+  const { page, visit, snapshot, expect, inputs, ar, tap } = f;
+  await visit("/review/42");
+  const approve = page.locator('[data-decide="approve"]');
+  expect("the button says how many notes are open", (await approve.innerText()).includes(ar ? "موافقة مع 3 ملاحظات آلية" : "Approve with 3 open AI notes"));
+  const notes = page.locator("[data-ai-result=notes] li");
+  expect("every note is on screen, the serious one first", (await notes.count()) === 3 && (await notes.first().innerText()).startsWith(ar ? "مهم" : "Serious"));
+  await snapshot("review-notes");
+  await page.locator("[data-signer]").fill("Dr. Mona Example");
+  await tap(approve);
+  await receiptOf(page, "approved").waitFor();
+  assert.deepEqual(inputs("decide.act"), [{ ...target, decision: "approved", acknowledged: true, signerName: "Dr. Mona Example" }]);
+  await visit("/review/43");
+  expect("the last name used on this device is remembered", (await page.locator("[data-signer]").inputValue()) === "Dr. Mona Example");
+  await f.finish(["decide.act"]);
+}
+
+async function twoMembers(lang, study) {
+  const first = await fixture(lang, "committee", study);
+  await first.visit("/review/42");
+  await first.page.locator("[data-decision-bar]").waitFor();
+  const approve = first.page.locator('[data-decide="approve"]');
+  first.expect("a member recommends and sees 1 of 2", /1 (of|من) 2/.test(await approve.innerText()) && (await approve.innerText()).includes(first.ar ? "أوصي بالموافقة" : "Recommend approval"));
+  first.expect("a member cannot send a study back", !(await first.page.locator('[data-decide="changes"]').count()));
+  await first.snapshot("member-review");
+  await first.tap(approve);
+  await receiptOf(first.page, "vote").waitFor();
+  first.expect("a first vote issues nothing", !(await first.page.locator("[data-irb-number]").count()));
+  await first.snapshot("member-vote");
+  await first.visit("/reviews");
+  first.expect("a voted study leaves this member's list", !(await first.page.locator('[data-waiting="42"]').count()));
+  await first.finish(["decide.act"]);
+  delete study.mine;
+  const second = await fixture(lang, "committee", study);
+  await second.visit("/review/42");
+  const settle = second.page.locator('[data-decide="approve"]');
+  second.expect("the second member is told this settles it", (await settle.innerText()).includes(second.ar ? "2 من 2" : "2 of 2. This issues the certificate"));
+  await second.tap(settle);
+  await receiptOf(second.page, "approved").waitFor();
+  await second.finish(["decide.act"]);
+}
+
+/** Reject and Ask for changes open one text box with ready reasons. */
+async function withReason(f, kind) {
+  const { page, visit, snapshot, expect, inputs, ar, tap } = f;
+  await visit("/application/42");
+  const decide = page.locator(`[data-decide="${kind}"]`);
+  await decide.waitFor();
+  expect("the application page uses the same bar", await page.locator("[data-decision-bar]").isVisible() && !(await page.locator("input[type=checkbox]").count()));
+  await snapshot(`application-staff-${kind}`);
+  await tap(decide);
+  const box = page.locator("#decision-reason");
+  const send = page.locator("[data-send-reason]");
+  expect("the box has focus and an empty reason cannot be sent", await box.evaluate(el => el === document.activeElement) && await send.isDisabled());
+  const chips = page.locator("[data-decision-bar] form [role=group] button");
+  expect("ready reasons are offered", (await chips.count()) >= 5);
+  await tap(kind === "changes" ? page.locator("[data-ai-reasons]") : chips.nth(2));
+  const text = await box.inputValue();
+  expect("a chip fills the box", kind === "changes" ? text.includes("phone numbers") && text.includes("sample size") : text === (ar ? reasonAr : reason));
+  await page.screenshot({ path: path.join(output, `${ar ? "ar" : "en"}-390-reason-${kind}.png`) });
+  await tap(send);
+  await receiptOf(page, kind === "changes" ? "changes" : "rejected").waitFor();
+  expect("three taps with no typing", f.taps() === 3);
+  if (kind === "changes") assert.deepEqual(inputs("decide.requestChanges"), [{ ...target, reason: text, signerName: "Dr. Huda Example" }]);
+  else assert.deepEqual(inputs("decide.act"), [{ ...target, decision: "rejected", reason: text, signerName: "Dr. Huda Example" }]);
+  // The senior member just lost access to the study. The receipt must stay.
+  await page.waitForTimeout(300);
+  expect("the result stays on screen after access ends", await receiptOf(page, kind === "changes" ? "changes" : "rejected").isVisible() && !(await page.getByText(longTitle).count()));
+  await f.finish([kind === "changes" ? "decide.requestChanges" : "decide.act"]);
+}
+
+async function unsettled(lang) {
+  const lost = await fixture(lang, "senior", {}, { lostResponse: true });
+  await lost.visit("/review/42");
+  await lost.tap(lost.page.locator('[data-decide="approve"]'));
+  await lost.page.locator("[data-settled]").waitFor();
+  lost.expect("after a lost reply the saved result shows and nothing is sent twice",
+    lost.inputs("decide.act").length === 1 && (await lost.page.locator("[data-settled]").innerText()).includes(lost.ar ? "لا داعي لتكرار القرار" : "no need to repeat"));
+  await lost.finish(["decide.act"]);
+  const late = await fixture(lang, "admin", {}, { conflict: true });
+  await late.visit("/review/42");
+  await late.tap(late.page.locator('[data-decide="approve"]'));
+  await late.page.locator("a[data-next]").waitFor();
+  late.expect("a colleague got there first: said kindly, with the next one",
+    (await late.page.locator("[data-settled]").innerText()).includes(late.ar ? "تولّى زميل" : "already taken care of") && await late.page.locator("a[data-next]").isVisible());
+  await late.snapshot("review-settled");
+  await late.finish(["decide.act"]);
+  const refused = await fixture(lang, "senior", {}, { refused: true });
+  await refused.visit("/review/42");
+  await refused.page.getByRole("alert").waitFor();
+  refused.expect("no study text without access", !(await refused.page.getByText(longTitle).count()) && await refused.page.getByRole("alert").isVisible());
+  await refused.finish([]);
+  const broken = await fixture(lang, "senior", { intact: false });
+  await broken.visit("/review/42");
+  await broken.page.locator('[data-decide="changes"]').waitFor();
+  broken.expect("an unverified copy can only be sent back", !(await broken.page.locator('[data-decide="approve"], [data-decide="reject"]').count()) && await broken.page.locator('[data-decide="changes"]').isVisible());
+  await broken.finish([]);
+}
+
+/** Approve from the list. The row stays put so a second tap cannot hit the next study. */
+async function waitingList(f) {
+  const { page, visit, snapshot, expect, inputs, tap } = f;
+  await visit("/reviews");
+  const row = page.locator('[data-waiting="42"]');
+  await row.waitFor();
+  expect("oldest first", (await page.locator("[data-waiting]").first().getAttribute("data-waiting")) === "42");
+  expect("one list, no claims, slots or setup", !(await page.locator("[data-work], #chair-workspace").count()));
+  await snapshot("list");
+  await tap(row.locator('[data-decide="approve"]'));
+  await receiptOf(page, "approved").waitFor();
+  expect("one tap from the list, and the row keeps its place",
+    f.taps() === 1 && (await page.locator("[data-waiting-list] ul > li").first().locator("[data-receipt]").count()) === 1);
+  assert.deepEqual(inputs("decide.act"), [{ ...target, decision: "approved", signerName: "Dr. Huda Example" }]);
+  await snapshot("list-approved");
+  await visit("/reviews");
+  await page.locator('[data-waiting="43"]').waitFor();
+  expect("a decided study is gone from the list", !(await row.count()));
+  await tab(page, "other").click();
+  await page.locator('[data-scope="approved"]').click();
+  await page.locator('[data-work-case="42"] a[data-verification-link]').waitFor();
+  expect("approvals keep their public number", true);
+  await f.finish(["decide.act"]);
+}
+async function openOnly(f) {
+  await f.visit("/reviews");
+  const row = f.page.locator('[data-waiting="42"]');
+  await row.waitFor();
+  f.expect("a study that needs reading has no list approval", !(await row.locator('[data-decide="approve"]').count()) && await row.locator("a[data-open]").isVisible());
+  await f.snapshot("list-full-board");
+  await f.finish([]);
+}
+async function holding(f) {
+  const { page, visit, expect, inputs } = f;
+  await visit("/reviews");
+  await page.locator('[data-waiting="42"] [data-more]').click();
+  await page.locator('[data-pause="hold"]').click();
+  const save = page.locator("[data-pause-confirm]");
+  expect("a hold needs a reason", await save.isDisabled());
+  await page.getByRole("dialog").locator("textarea").fill("Waiting for a site letter.");
+  await save.click();
+  await page.locator('[data-waiting="42"]').waitFor({ state: "detached" });
+  await tab(page, "other").click();
+  await page.locator('[data-work="resume"]').click();
+  await page.locator('[data-work-case="42"]').waitFor({ state: "detached" });
+  const base = { applicationId: requestNumber, round };
+  assert.deepEqual(inputs("work.act"), [{ ...base, action: "take" }, { ...base, action: "hold", reason: "Waiting for a site letter." }, { ...base, action: "resume" }]);
+  await f.finish(["work.act", "work.act", "work.act"]);
+}
+
+async function applicant(lang, study) {
+  const f = await fixture(lang, "user", study);
   const { page, visit, ar, expect, inputs, snapshot } = f;
   await visit("/admin");
-  await page
-    .getByText(ar ? "يتطلب صلاحية المسؤول." : "Admin access required.")
-    .waitFor();
+  await page.getByText(ar ? "يتطلب صلاحية المسؤول." : "Admin access required.").waitFor();
   await visit("/reviews");
-  await page
-    .getByText(
-      ar
-        ? "يلزم تعيين ساري المفعول في اللجنة."
-        : "An active committee appointment is required."
-    )
-    .waitFor();
-  expect(
-    "restricted pages never fetch queues or admin data",
-    !inputs("review.myPendingReviews").length && !inputs("admin.stats").length
-  );
+  await page.getByText(ar ? "يلزم تعيين ساري المفعول في اللجنة." : "An active committee appointment is required.").waitFor();
+  expect("restricted pages never fetch queues or admin data", !inputs("decide.queue").length && !inputs("admin.operations").length && !inputs("admin.decisionLog").length);
   await visit("/profile");
   await tab(page, "activity").click();
   const phone = page.locator('input[type="tel"]');
@@ -580,396 +576,41 @@ async function applicant(f) {
   for (const value of [contact, ""]) {
     await phone.fill(value);
     await save.click();
-    await page
-      .getByText(ar ? "حُفظ رقم الاتصال" : "Contact updated")
-      .first()
-      .waitFor();
+    await page.getByText(ar ? "حُفظ رقم الاتصال" : "Contact updated").first().waitFor();
     await page.locator('form:has(input[type="tel"]) button:disabled').waitFor();
-    expect(
-      value ? "contact saved" : "contact removed",
-      inputs("governance.setPhone").at(-1)?.phone === value &&
-        (await phone.inputValue()) === value
-    );
+    expect(value ? "contact saved" : "contact removed", inputs("governance.setPhone").at(-1)?.phone === value && (await phone.inputValue()) === value);
   }
+  await visit("/dashboard");
+  await snapshot("dashboard");
+  await visit("/application/42");
+  const status = page.locator("[data-applicant-status]");
+  await status.waitFor();
+  expect("an applicant reads a plain status and the 24-hour promise",
+    (await status.getAttribute("data-applicant-status")) === "review" && (await status.innerText()).includes(ar ? "٢٤ ساعة" : "24 hours"));
+  expect("an applicant never asks for the decision card", !inputs("decide.card").length && !(await page.locator("[data-decision-bar]").count()));
+  expect("only safe files are linked", (await page.locator("#files a").count()) === 2);
+  await snapshot("application-applicant");
   await visit("/application/" + appealNumber);
   const appeal = page.locator('form:has(textarea[name="grounds"])');
   await appeal.locator("textarea").fill("short");
   await appeal.locator("button").click();
-  expect(
-    "short appeal cannot be sent",
-    !inputs("governance.appeal").length &&
-      (await appeal.locator("textarea:invalid").count()) === 1
-  );
+  expect("short appeal cannot be sent", !inputs("governance.appeal").length && (await appeal.locator("textarea:invalid").count()) === 1);
   await appeal.locator("textarea").fill(grounds);
   await snapshot("appeal");
   await appeal.locator("button").click();
-  await page
-    .getByText(ar ? "بانتظار مراجعة مستقلة" : "Waiting for independent review")
-    .waitFor();
-  assert.deepEqual(inputs("governance.appeal"), [
-    { applicationId: appealNumber, round, grounds },
-  ]);
+  await page.getByText(ar ? "بانتظار مراجعة مستقلة" : "Waiting for independent review").waitFor();
+  assert.deepEqual(inputs("governance.appeal"), [{ applicationId: appealNumber, round, grounds }]);
   expect("pending appeal cannot be filed twice", !(await appeal.count()));
-  await f.finish([
-    "governance.setPhone",
-    "governance.setPhone",
-    "governance.appeal",
-  ]);
+  await f.finish(["governance.setPhone", "governance.setPhone", "governance.appeal"]);
 }
-
-async function committee(f) {
-  const { page, visit, ar, expect, inputs, snapshot } = f;
-  await visit("/reviews");
-  const claimReview = page.locator('[data-work="review"]');
-  await claimReview.waitFor();
-  expect("unassigned reviewer sees no title or editor actions",
-    !(await page.getByText(title, { exact: false }).count()) &&
-    !(await page.locator('[data-work="take"]').count()));
-  await claimReview.click();
-  const review = page.getByRole("button", {
-    name: ar ? "مراجعة" : "Review",
-    exact: true,
-  });
-  await review.waitFor();
-  await claimReview.waitFor({ state: "detached" });
-  await page.locator("#assignment-42:focus").waitFor();
-  expect("assignment scroll targets the claimed protocol", await page.locator("#assignment-42").isVisible());
-  assert.deepEqual(inputs("work.act"), [{ action: "review", applicationId: requestNumber, round }]);
-  expect(
-    "no appointment or appeals authority",
-    !(await tab(page, "appointment").count()) &&
-      !(await tab(page, "decisions").count())
-  );
-  await snapshot("committee");
-  await review.click();
-  const dialog = page.getByRole("dialog");
-  const approve = dialog.getByRole("button", {
-    name: ar ? "أوصي بالقبول" : "Recommend approval",
-  });
-  const reject = dialog.getByRole("button", {
-    name: ar ? "أوصي بالرفض" : "Recommend rejection",
-  });
-  expect(
-    "both actions require reasons",
-    (await approve.isDisabled()) && (await reject.isDisabled())
-  );
-  const comments = "Synthetic independent recommendation.";
-  await dialog.locator("textarea").fill(comments);
-  expect(
-    "both actions require conflict declaration",
-    (await approve.isDisabled()) && (await reject.isDisabled())
-  );
-  await dialog.locator("input[type=checkbox]").check();
-  await (ar ? reject : approve).click();
-  await dialog.waitFor({ state: "detached" });
-  assert.deepEqual(inputs("review.submitReview"), [
-    {
-      reviewId: 81,
-      comments,
-      decision: ar ? "rejected" : "approved",
-      independent: true,
-    },
-  ]);
-  await tab(page, "history").click();
-  await page.getByText(comments).waitFor();
-  await visit("/application/" + requestNumber);
-  await page
-    .getByText(title + " " + requestNumber)
-    .first()
-    .waitFor();
-  expect(
-    "recommendation grants no final decision form",
-    !(await page.locator('[name="decision"]').count())
-  );
-  await f.finish(["work.act", "review.submitReview"]);
-}
-
-async function queue(f) {
-  const { page, visit, inputs, ar, admin, expect, snapshot } = f;
-  const row = page.locator('[data-work-case="' + requestNumber + '"]');
-  const act = action => row.locator('[data-work="' + action + '"]');
-  const filter = scope => page.locator('[data-scope="' + scope + '"]').click();
-  const dialog = page.getByRole("dialog");
-  const confirm = action => dialog.locator('[data-confirm-work="' + action + '"]');
-  await visit("/reviews");
-  if (admin) {
-    await act("release").click();
-    await confirm("release").click();
-  } else {
-    await page.getByText(ar ? "يُشعر المسؤولين" : "Administrators will be notified", { exact: false }).waitFor();
-  }
-  await act("take").click();
-  await act("assign").waitFor();
-  expect("editor can open case for decision after taking it", await row.locator('a[href="/application/42#committee-decision"]').isVisible());
-  expect("first-hour prompt on full-board cases", await row.getByText(ar ? "قاربت الساعة الأولى" : "Approaching one hour", { exact: false }).isVisible());
-  await snapshot(admin ? "admin-queue" : "senior-queue");
-  await act("assign").click();
-  expect("requires a reviewer", await confirm("assign").isDisabled());
-  await dialog.locator("select").selectOption("918");
-  await confirm("assign").click();
-  await dialog.waitFor({ state: "detached" });
-  const reason = "Synthetic reason for internal record.";
-  for (const [action, scope, restore] of [["hold", "held", "resume"], ["archive", "archived", "restore"]]) {
-    await act(action).click();
-    expect(action + " needs an internal reason", await confirm(action).isDisabled());
-    await dialog.locator("textarea").fill(reason);
-    await confirm(action).click();
-    await row.waitFor({ state: "detached" });
-    await filter(scope);
-    await act(restore).click();
-    await row.waitFor({ state: "detached" });
-    await filter("active");
-    await act("take").click();
-  }
-  await act("revise").click();
-  const field = dialog.locator("textarea");
-  await dialog.locator("input[type=checkbox]:enabled").waitFor();
-  expect("suggestion needs explicit review", (await field.inputValue()).includes("participants") && await confirm("revise").isDisabled());
-  await dialog.locator("input").check();
-  const revision = "Please describe your process for consent.";
-  await field.fill(revision);
-  expect("editing the text resets verification", await confirm("revise").isDisabled());
-  await dialog.locator("input").check();
-  await confirm("revise").click();
-  await row.waitFor({ state: "detached" });
-  await filter("approved");
-  await page.locator('[data-scope="approved"][aria-pressed="true"]').waitFor();
-  expect("revision request never places a case among approvals", !(await row.count()));
-  const expected = [
-    ...(admin ? [{ action: "release", expectedClaim: "synthetic-claim" }] : []), { action: "take" },
-    { action: "assign", committeeMemberId: 918 },
-    { action: "hold", reason }, { action: "resume" }, { action: "take" },
-    { action: "archive", reason }, { action: "restore" }, { action: "take" },
-    { action: "revise", reason: revision },
-  ];
-  assert.deepEqual(inputs("work.act"), expected.map(cmd => ({ ...cmd, applicationId: requestNumber, round })));
-  expect("sends only the reviewed text, scoped to the current round", inputs("work.plan").length === 1);
-  await f.finish(expected.map(() => "work.act"));
-}
-
-
-async function directApproval(f, lostResponse = false) {
-  const { page, visit, inputs, expect, ar, admin } = f;
-  await visit("/reviews");
-  await page.locator('[data-work="decide"]').click();
-  const form = page.locator('[role="dialog"] #committee-decision form');
-  const field = name => form.locator('[name="' + name + '"]');
-  await field("verified").waitFor();
-  expect("private signing details prefill for the current signer",
-    await field("signatoryAuthorizationReference").inputValue() === "Example appointment");
-  expect("no count, confirmation code or invented consent",
-    !await field("roster").count() && !await field("confirm").count() && !await field("verified").isChecked());
-  const approve = form.locator('button[type="submit"]');
-  await approve.click();
-  expect("never signs an unconfirmed decision", !inputs("admin.finalDecision").length);
-  await field("verified").check();
-  await field("signatoryAuthorizationReference").fill("Updated appointment");
-  expect("editing authority requires a fresh sign-off", !await field("verified").isChecked());
-  if (admin) {
-    expect("minutes and concern resolution begin empty",
-      !await field("reference").inputValue() && !await field("resolution").inputValue());
-    await field("reference").fill("TEST-BOARD");
-    await field("resolution").fill("Synthetic safeguards confirmed by the full committee.");
-    await field("verified").check();
-    await form.getByText(ar ? "الرفض أو القرار المفصّل" : "Reject or record details").click();
-    expect("review path filled from the submitted case", await field("category").inputValue() === "full_board");
-    await field("decision").selectOption("approved");
-    expect("approval edit survives switching forms without carrying attestations",
-      await field("reference").inputValue() === "TEST-BOARD" &&
-      (await field("resolution").inputValue()).includes("Synthetic safeguards") &&
-      await field("signatoryAuthorizationReference").inputValue() === "Updated appointment" &&
-      !await field("verified").isChecked() && !await field("packet").isChecked());
-    await field("reference").fill("TEST-BOARD-UPDATED");
-    await field("decision").selectOption("rejected");
-    expect("rejection starts without any approval edits or private rationale",
-      !await field("reference").inputValue() && !await field("resolution").inputValue() &&
-      !await field("reason").inputValue() &&
-      await field("signatoryAuthorizationReference").inputValue() === "Example appointment");
-    await field("reference").fill("REJECTION-ONLY");
-    await field("resolution").fill("Synthetic private rejection resolution.");
-    await form.getByText(ar ? "العودة للموافقة المباشرة" : "Back to direct approval").click();
-    expect("only this approval's draft is restored",
-      !await field("verified").isChecked() && await field("reference").inputValue() === "TEST-BOARD-UPDATED" &&
-      (await field("resolution").inputValue()).includes("Synthetic safeguards"));
-  } else {
-    expect("no minutes requested on expedited path", !await field("reference").count());
-    await field("verified").check();
-    await form.getByText(ar ? "استخدام محضر اللجنة الموقّع" : "Use signed committee minutes").click();
-    expect("changing the decision basis clears consent", !await field("verified").isChecked());
-    await field("reference").fill("DRAFT-MINUTES");
-    await form.getByText(ar ? "العودة للتقييم المعجّل" : "Use expedited review").click();
-    await form.getByText(ar ? "استخدام محضر اللجنة الموقّع" : "Use signed committee minutes").click();
-    expect("draft minutes survive returning to the signed route", await field("reference").inputValue() === "DRAFT-MINUTES");
-    await form.getByText(ar ? "العودة للتقييم المعجّل" : "Use expedited review").click();
-  }
-  await field("verified").check();
-  await approve.click();
-  await form.waitFor({ state: "detached" });
-  const receipt = page.locator('[data-sonner-toast]').filter({ has: page.locator('a[href="/verify?n=SYNTHETIC-IRB-42"]') });
-  await receipt.waitFor();
-  if (lostResponse) {
-    expect("after a lost receipt, the saved decision is checked without signing twice",
-      (await receipt.innerText()).includes(ar ? "الموافقة مسجّلة" : "Approval already recorded") &&
-      inputs("admin.finalDecision").length === 1 && inputs("application.getById").length >= 2);
-  }
-  expect("number verification receipt keeps the decision document private",
-    await receipt.locator('a[href^="/api/export/certificate/"]').count() === Number(admin));
-  const [record] = inputs("admin.finalDecision");
-  assert.equal(record.signatoryAuthorizationReference, "Updated appointment");
-  assert.equal(record.applicationId, requestNumber);
-  assert.equal(record.round, round);
-  assert.equal(record.decision, "approved");
-  assert.equal(record.decisionBasis, admin ? "signed_minutes" : "expedited_review");
-  assert.equal(record.committeeVote, undefined);
-  assert.equal(record.signedMinutesVerified, admin || undefined);
-  assert.equal(record.expeditedEligibilityVerified, !admin || undefined);
-  assert.equal(record.minutesReference, admin ? "TEST-BOARD-UPDATED" : "ED-" + requestNumber + "-R" + round);
-  await f.finish(["admin.finalDecision"]);
-}
-
-async function recordsApproval(f) {
-  const { page, visit, inputs, expect, ar } = f;
-  await visit("/reviews");
-  await page.locator('[data-work="decide"]').click();
-  const dialog = page.locator('[role="dialog"]');
-  const form = dialog.locator("#committee-decision form");
-  const field = name => form.locator('[name="' + name + '"]');
-  await field("reference").waitFor();
-  expect("chair sees a clarification and starts on the signed minutes route",
-    (await dialog.innerText()).includes(ar ? "استيضاحات 1" : "Clarifications 1") &&
-    !await field("sourceReference").count());
-  await field("verified").check();
-  await form.locator("button[data-records-review]").click();
-  const checks = ["scopeVerified", "privacyVerified", "consentWaiverGranted", "verified"];
-  const approve = form.getByRole("button", { name: ar ? "اعتماد وإصدار الشهادة" : "Approve & issue certificate" });
-  const sourceReference = "Synthetic hospital release 2025-017 and data dictionary v2";
-  const resolution = "The custodian verified irreversible anonymisation before release and suppression of small cells.";
-  expect("records review starts with no minutes, evidence or attestations",
-    !await field("reference").count() && !await field("sourceReference").inputValue() &&
-    !await field("resolution").inputValue() && !await form.locator("input:checked").count());
-  for (const name of checks) await field(name).check();
-  await approve.click();
-  expect("no submission without evidence", !inputs("admin.finalDecision").length && await field("sourceReference").evaluate(el => !el.validity.valid));
-  await field("sourceReference").fill(sourceReference);
-  expect("new evidence clears all four confirmations", !await form.locator("input:checked").count());
-  for (const name of checks) await field(name).check();
-  await approve.click();
-  expect("screening concerns require a resolution", !inputs("admin.finalDecision").length && await field("resolution").evaluate(el => !el.validity.valid));
-  await field("resolution").fill(resolution);
-  expect("resolution requires fresh sign-off", !await field("verified").isChecked());
-  for (const name of checks) {
-    await field(name).uncheck();
-    if (name !== "verified") await field("verified").check();
-    await approve.click();
-    expect("blocks missing " + name, !inputs("admin.finalDecision").length && await field(name).evaluate(el => !el.validity.valid));
-    await field(name).check();
-  }
-  await approve.click();
-  await form.waitFor({ state: "detached" });
-  await page.locator('[data-sonner-toast] a[href="/verify?n=SYNTHETIC-IRB-42"]').waitFor();
-  const [record] = inputs("admin.finalDecision");
-  assert.equal(record.applicationId, requestNumber);
-  assert.equal(record.round, 1);
-  assert.equal(record.authorityRevision, 3);
-  assert.equal(record.decision, "approved");
-  assert.equal(record.decisionBasis, "expedited_review");
-  assert.equal(record.minutesReference, "ED-" + requestNumber + "-R1");
-  assert.equal(record.expeditedEligibilityVerified, true);
-  assert.equal(record.escalationResolution, resolution);
-  assert.deepEqual(record.recordsReview, { sourceReference, scopeVerified: true, privacyVerified: true, consentWaiverGranted: true });
-  assert.equal(record.committeeVote, undefined);
-  assert.equal(record.signedMinutesVerified, undefined);
-  assert.doesNotMatch(record.notes, /signed minutes|quorum/i);
-  await f.finish(["admin.finalDecision"]);
-}
-
-async function delegatedDecision(f) {
-  const { page, visit, inputs, expect, ar } = f;
-  await visit("/reviews");
-  await page.locator('a[href="/application/42#committee-decision"]').click();
-  const panel = page.locator("#committee-decision");
-  const field = name => panel.locator('[name="' + name + '"]');
-  await field("category").selectOption("expedited");
-  await field("decision").selectOption("rejected");
-  expect("expedited rejection still requires a committee vote",
-    await field("roster").isVisible() && await field("decisionBasis").getAttribute("value") === "minutes");
-  await field("decision").selectOption("approved");
-  expect("delegation requires an explicit election",
-    !await field("decisionBasis").isChecked() && await field("decisionBasis").getAttribute("value") === "delegated");
-  await field("approvalSource").selectOption("minutes");
-  await field("decisionBasis").check();
-  expect("referral to the full committee requires vote counts",
-    await field("roster").isVisible() && await field("decisionBasis").getAttribute("value") === "minutes");
-  await field("approvalSource").selectOption("delegated");
-  expect("delegation after referral needs a fresh attestation", !await field("decisionBasis").isChecked() && !await field("roster").count());
-  await field("reason").fill("Private rationale for the approved protocol.");
-  await field("reference").fill("Private approval record");
-  await field("verified").check();
-  await field("confirm").fill("DECIDE-42");
-  expect("the approval rationale is clearly private", (await panel.innerText()).includes(ar ? "مبررات الموافقة الداخلية" : "Private approval rationale"));
-  await field("decision").selectOption("rejected");
-  expect("switching to rejection clears private notes, the decision reference and confirmation",
-    !await field("reason").inputValue() && !await field("reference").inputValue() &&
-    !await field("verified").isChecked() && !await field("confirm").inputValue() &&
-    (await panel.innerText()).includes(ar ? "أسباب الرفض التي سيقرؤها الباحث" : "Rejection reasons shown to the applicant"));
-  await field("decision").selectOption("approved");
-  await field("decisionBasis").check();
-  const values = {
-    reference: "Synthetic decision record",
-    issuingInstitution: "Synthetic institution",
-    ncbeRegistrationReference: "Synthetic registration record",
-    signatoryAuthorizationReference: "Synthetic authorization record",
-    reason: "Synthetic review recorded for the current version.",
-    confirm: "DECIDE-42",
-  };
-  for (const [name, value] of Object.entries(values)) await field(name).fill(value);
-  await field("verified").check();
-  await field("packet").check();
-  await panel.locator("form button").click();
-  await panel.waitFor({ state: "detached" });
-  assert.deepEqual(inputs("admin.finalDecision"), [{
-    applicationId: requestNumber,
-    round,
-    decision: "approved",
-    decisionBasis: "delegated",
-    assessedCategory: "expedited",
-    notes: values.reason,
-    issuingInstitution: values.issuingInstitution,
-    ncbeRegistrationReference: values.ncbeRegistrationReference,
-    signatoryAuthorizationReference: values.signatoryAuthorizationReference,
-    minutesReference: values.reference,
-    independent: true,
-    signatoryVerified: true,
-    approvalPacketVerified: true,
-    confirm: values.confirm,
-  }]);
-  await visit("/reviews");
-  expect("resolved case removed from active work", !(await page.locator("[data-work-case]").count()));
-  await page.locator('[data-scope="approved"]').click();
-  await page.locator('a[href="/application/42#committee-retract"]').waitFor();
-  const verify = 'a[data-verification-link][href="/verify?n=SYNTHETIC-IRB-42"]';
-  expect("approved queue links the registered number to verification", await page.locator('[data-work-case="42"]').locator(verify).isVisible());
-  expect("the admin-only approval extract link respects the signed-in role",
-    (await page.locator('a[href="/api/export/certificate/42"][rel="noopener noreferrer"]').count()) === (ar ? 0 : 1));
-  await page.locator('a[href="/application/42#committee-retract"]').click();
-  const retract = page.locator("#committee-retract form");
-  await retract.waitFor();
-  expect("approved application links the registered number to verification", await page.locator(verify).isVisible());
-  const reason = "Synthetic withdrawal record.";
-  const minutesReference = "Synthetic minutes 42";
-  await retract.locator('[name=reason]').fill(reason);
-  await retract.locator('[name=minutes]').fill(minutesReference);
-  await retract.locator('[name=verified]').check();
-  await retract.locator('[name=confirm]').fill("RETRACT-41");
-  await retract.locator("button").click();
-  expect("retraction confirmation matches the selected case", !inputs("admin.retractApplication").length);
-  await retract.locator('[name=confirm]').fill("RETRACT-42");
-  await retract.locator("button").click();
-  await retract.waitFor({ state: "detached" });
-  assert.deepEqual(inputs("admin.retractApplication"), [{
-    applicationId: requestNumber, reason, minutesReference, independent: true,
-  }]);
-  await f.finish(["admin.finalDecision", "admin.retractApplication"]);
+async function approvedApplicant(f) {
+  await f.visit("/application/42");
+  const status = f.page.locator('[data-applicant-status="approved"]');
+  await status.waitFor();
+  f.expect("an approved applicant gets the certificate and the public link",
+    await status.locator('a[data-certificate][href="/api/export/certificate/42"]').isVisible() && await status.locator(`a[data-verification-link][href="/verify?n=${irbNumber}"]`).isVisible());
+  await f.snapshot("application-approved");
+  await f.finish([]);
 }
 
 async function appointment(f) {
@@ -1038,12 +679,13 @@ const appointmentCalls = [
   ...Array(3).fill("governance.search"),
   "admin.addCommitteeMember",
 ];
+
 async function senior(f) {
   const { page, visit, ar, expect, inputs, snapshot } = f;
   await visit("/reviews");
-  await tab(page, "appointment").click();
+  await tab(page, "team").click();
   await appointment(f);
-  await tab(page, "decisions").click();
+  await tab(page, "appeals").click();
   const appeal = page.locator('form:has(select[name="outcome"])');
   await appeal.getByText(grounds, { exact: false }).waitFor();
   const outcome = ar ? "upheld" : "reopened";
@@ -1051,97 +693,65 @@ async function senior(f) {
   await appeal.locator("select").selectOption(outcome);
   await appeal.locator("textarea").fill(resolution);
   await appeal.locator("button").click();
-  expect(
-    "appeal requires independent reviewer declaration",
-    !inputs("governance.resolve").length &&
-      (await appeal.locator("input:invalid").count()) === 1
-  );
+  expect("appeal requires independent reviewer declaration", !inputs("governance.resolve").length && (await appeal.locator("input:invalid").count()) === 1);
   await appeal.locator("input[type=checkbox]").check();
   await snapshot("senior-appeal");
   await appeal.locator("button").click();
   await appeal.waitFor({ state: "detached" });
-  assert.deepEqual(inputs("governance.resolve"), [
-    {
-      appealId: 91,
-      applicationId: appealNumber,
-      resolution,
-      outcome,
-      independent: true,
-    },
-  ]);
-  await page.locator('a[href="/application/' + requestNumber + '"]').click();
-  const form = page.locator('form:has(select[name="decision"])');
-  const decision = ar ? "rejected" : "approved";
-  const notes = "Synthetic committee decision with recorded rationale.";
-  const minutesReference = "Synthetic minutes 123";
-  const authority = {
-    issuingInstitution: ar ? "مؤسسة اختبار افتراضية" : "Synthetic test institution",
-    ncbeRegistrationReference: "Synthetic registration fixture",
-    signatoryAuthorizationReference: "Synthetic signatory fixture",
-  };
-  const confirm = "DECIDE-" + requestNumber;
-  await form.locator('[name="category"]').selectOption("full_board");
-  await form.locator('[name="decision"]').selectOption(decision);
-  if (ar) await form.locator('[name="decisionBasis"][value="minutes"]').check();
-  const escalationResolution = "Committee follow-up recorded in the synthetic minutes.";
-  const committeeVote = { roster:5, attending:4, supporting:3, chairOrDelegatePresent:true, castingVoteForDecision:false };
-  for(const name of ["roster","attending","supporting"]) await form.locator('[name="' + name + '"]').fill(String(committeeVote[name]));
-  await form.locator('[name="chair"]').check();
-  if (decision === "approved") await form.locator('[name="packet"]').check();
-  await form.locator('[name="resolution"]').fill(escalationResolution);
-  await form.locator('[name="reference"]').fill(minutesReference);
-  await form.locator('[name="reason"]').fill(notes);
-  await form.locator('[name="confirm"]').fill(confirm);
-  await form.locator("button").click();
-  expect(
-    "institution, registration and signing authority are required",
-    !inputs("admin.finalDecision").length &&
-      (await form.locator("input[name=issuingInstitution]:invalid, input[name=ncbeRegistrationReference]:invalid, input[name=signatoryAuthorizationReference]:invalid").count()) === 3
-  );
-  for (const [field, value] of Object.entries(authority)) {
-    await form.locator('[name="' + field + '"]').fill(value);
-  }
-  await form.locator("button").click();
-  expect(
-    "signatory authority must be attested",
-    !inputs("admin.finalDecision").length &&
-      (await form.locator('[name="verified"]:invalid').count()) === 1
-  );
-  await form.locator('[name="confirm"]').fill("DECIDE-" + appealNumber);
-  await form.locator('[name="verified"]').check();
-  await form.locator("button").click();
-  expect(
-    "confirmation bound to application",
-    !inputs("admin.finalDecision").length &&
-      (await form.locator('[name="confirm"]:invalid').count()) === 1
-  );
-  await form.locator('[name="confirm"]').fill(confirm);
-  await snapshot("decision");
-  await form.locator("button").click();
-  await form.waitFor({ state: "detached" });
-  assert.deepEqual(inputs("admin.finalDecision"), [
-    {
-      applicationId: requestNumber,
-      round,
-      decision,
-      ...(ar ? { decisionBasis: "minutes" } : {}),
-      assessedCategory: "full_board",
-      notes,
-      minutesReference,
-      ...authority,
-      independent: true,
-      signatoryVerified: true,
-      ...(decision === "approved" && { approvalPacketVerified:true }),
-      escalationResolution,
-      committeeVote,
-      confirm,
-    },
-  ]);
-  await f.finish([
-    ...appointmentCalls,
-    "governance.resolve",
-    "admin.finalDecision",
-  ]);
+  assert.deepEqual(inputs("governance.resolve"), [{ appealId: 91, applicationId: appealNumber, resolution, outcome, independent: true }]);
+  await f.finish([...appointmentCalls, "governance.resolve"]);
+}
+
+/** Administrators open on what is waiting, then read and correct the log. */
+async function admin(f) {
+  const { page, visit, expect, inputs, snapshot, ar } = f;
+  await visit("/admin");
+  await page.locator('[data-waiting="43"]').waitFor();
+  expect("the first thing shown is what needs action", (await tab(page, "now").getAttribute("aria-selected")) === "true");
+  await snapshot("admin-now");
+  await page.locator("[data-admin-more]").click();
+  expect("nonowner admin cannot reach owner sections", !(await page.locator('[data-section="oversight"], [data-section="aiswarm"], [data-section="statistics"]').count()));
+  await page.keyboard.press("Escape");
+  await page.locator('[role="menu"]').waitFor({ state: "detached" });
+  await tab(page, "decisions").click();
+  const approved = page.locator('[data-log="10"]');
+  await approved.waitFor();
+  expect("the log says who, how and for which committee",
+    (await approved.innerText()).includes("Dr. Huda Example") && (await approved.innerText()).includes("Research Office") &&
+    (await approved.innerText()).includes(ar ? "قرار مباشر من مسؤول مخوّل واحد" : "Direct decision by one authorized administrator"));
+  await snapshot("admin-decisions");
+  await page.getByRole("searchbox").fill("omar");
+  expect("search narrows the log", (await page.locator("[data-log]").count()) === 1);
+  await page.getByRole("searchbox").fill("");
+  const dialog = page.getByRole("dialog");
+  const why = "Synthetic reason for the record.";
+  await page.locator('[data-log="9"] [data-record="reopen"]').click();
+  await dialog.locator("[name=reason]").fill(why);
+  await dialog.locator("button[type=submit]").click();
+  await dialog.waitFor({ state: "detached" });
+  await approved.locator('[data-record="correct"]').click();
+  await dialog.locator("[name=principalInvestigator]").fill("Dr. Sarah Example");
+  await dialog.locator("[name=reason]").fill(why);
+  await snapshot("admin-correct");
+  await dialog.locator("button[type=submit]").click();
+  await dialog.waitFor({ state: "detached" });
+  await approved.locator('[data-record="withdraw"]').click();
+  await dialog.locator("[name=reason]").fill(why);
+  await dialog.locator("button[type=submit]").click();
+  await page.locator('[data-log="11"]').waitFor();
+  expect("a withdrawn approval offers no second withdrawal", !(await page.locator('[data-record="withdraw"]').count()));
+  assert.deepEqual(inputs("admin.reopenDecision"), [{ applicationId: appealNumber, reason: why }]);
+  assert.deepEqual(inputs("admin.correctRecord"), [{ applicationId: requestNumber, reason: why, changes: { principalInvestigator: "Dr. Sarah Example" } }]);
+  assert.deepEqual(inputs("admin.retractApplication"), [{ applicationId: requestNumber, reason: why, signerName: "Dr. Ali Example" }]);
+  const download = page.waitForEvent("download");
+  await page.locator("[data-register-csv]").click();
+  expect("the approval register downloads", (await download).suggestedFilename() === "approval-register.csv");
+  await tab(page, "applications").click();
+  await page.getByText(longTitle).waitFor();
+  await snapshot("admin-applications");
+  await tab(page, "committee").click();
+  await appointment(f);
+  await f.finish(["admin.reopenDecision", "admin.correctRecord", "admin.retractApplication", "admin.approvalRegisterCsv", ...appointmentCalls]);
 }
 
 async function outcome(f, scenario) {
@@ -1160,40 +770,27 @@ async function outcome(f, scenario) {
   await f.finish([]);
 }
 
-async function admin(f) {
-  const { page, visit, expect, ar } = f;
-  await visit("/admin");
-  await tab(page, "committee").click();
-  expect(
-    "nonowner admin cannot access owner tabs",
-    !(await tab(page, "oversight").count()) &&
-      !(await tab(page, "aiswarm").count())
-  );
-  await appointment(f);
-  await visit("/application/" + requestNumber);
-  await page
-    .getByText(ar ? "يتطلب تسجيل القرارات" : "Recording a decision requires", {
-      exact: false,
-    })
-    .waitFor();
-  expect(
-    "institutional authority gate suppresses decision controls",
-    !(await page.locator('[name="decision"]').count())
-  );
-  await f.finish(appointmentCalls);
-}
 async function owner(f) {
   const { page, visit, expect, ar, inputs } = f;
+  const section = async name => {
+    if (!await tab(page, name).count()) {
+      await page.locator("[data-admin-more]").click();
+      await page.locator('[data-section="' + name + '"]').click();
+    } else await tab(page, name).click();
+  };
   await visit("/profile");
   await tab(page, "activity").click();
   await page.getByText("#1", { exact: true }).first().waitFor();
   await visit("/admin");
+  await page.locator("[data-admin-more]").click();
   expect(
-    "owner has exclusive oversight and AI tabs",
-    (await tab(page, "oversight").isVisible()) &&
-      (await tab(page, "aiswarm").isVisible())
+    "owner has exclusive oversight and AI sections",
+    (await page.locator('[data-section="oversight"]').isVisible()) &&
+      (await page.locator('[data-section="aiswarm"]').isVisible())
   );
-  await tab(page, "users").click();
+  await page.keyboard.press("Escape");
+  await page.locator('[role="menu"]').waitFor({ state: "detached" });
+  await section("users");
   const row = page.locator("tbody tr").filter({ hasText: candidate.email });
   const ownerRow = page
     .locator("tbody tr")
@@ -1235,9 +832,9 @@ async function owner(f) {
   await row
     .getByText(ar ? "عضو لجنة أول" : "Senior committee member", { exact: true })
     .waitFor();
-  await tab(page, "committee").click();
+  await section("committee");
   await complete("committee", ["", "committee", "user"]);
-  await tab(page, "users").click();
+  await section("users");
   await row
     .getByText(ar ? "عضو لجنة" : "Committee member", { exact: true })
     .waitFor();
@@ -1267,22 +864,23 @@ try {
   base = "http://127.0.0.1:" + server.httpServer.address().port;
   browser = await chromium.launch({ headless: true });
   for (const lang of ["en", "ar"]) {
-    const scenario = { appeal: null, decision: null, recommendation: null };
-    await directApproval(await fixture(lang, "senior", {}, { expedited: true, direct: true }));
-    await directApproval(await fixture(lang, "senior", {}, { expedited: true, direct: true, lostResponse: true }), true);
-    await directApproval(await fixture(lang, "admin", {}, { direct: true }));
-    await recordsApproval(await fixture(lang, "admin", {}, { direct: true, owner: true, recordsReview: true }));
-    await delegatedDecision(await fixture(lang, lang === "en" ? "admin" : "senior", {}, { expedited: true }));
-    await applicant(await fixture(lang, "user", scenario));
-    await committee(await fixture(lang, "committee", scenario));
-    await queue(await fixture(lang, "senior", scenario));
-    await queue(await fixture(lang, "admin", scenario, { claim: "taken" }));
-    await admin(
-      await fixture(lang, "admin", scenario, { issuanceEnabled: false })
-    );
-    await senior(await fixture(lang, "senior", scenario, { claim: "mine" }));
-    await outcome(await fixture(lang, "user", scenario), scenario);
-    await owner(await fixture(lang, "admin", scenario, { owner: true }));
+    await oneTap(await fixture(lang, "senior"), "Dr. Huda Example");
+    await oneTap(await fixture(lang, "admin", {}, { shared: true }), "Research Office");
+    await withNotes(await fixture(lang, "admin", { route: "attention", notes: true }));
+    await twoMembers(lang, { category: "expedited" });
+    await withReason(await fixture(lang, "senior"), "reject");
+    await withReason(await fixture(lang, "senior", { route: "attention", notes: true, category: "full_board" }), "changes");
+    await unsettled(lang);
+    await waitingList(await fixture(lang, "senior"));
+    await openOnly(await fixture(lang, "senior", { route: "attention", notes: true, category: "full_board", minutes: 1700 }));
+    await holding(await fixture(lang, lang === "en" ? "admin" : "senior"));
+    const study = { minutes: 130 };
+    await applicant(lang, study);
+    await senior(await fixture(lang, "senior", study));
+    await outcome(await fixture(lang, "user", study), study);
+    await approvedApplicant(await fixture(lang, "user", { status: "approved" }));
+    await admin(await fixture(lang, "admin", { status: "approved" }));
+    await owner(await fixture(lang, "admin", {}, { owner: true }));
   }
 } catch (error) {
   checks.push({ name: error.message, passed: false });

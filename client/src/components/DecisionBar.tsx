@@ -26,13 +26,13 @@ export function useSigner(accountName?: string | null) {
     send: () => value.trim() ? { signerName: value.trim() } : {},
   };
 }
-export function SignerField({ signer, member = false }: { signer: ReturnType<typeof useSigner>; member?: boolean }) {
+export function SignerField({ signer, as = "approving" }: { signer: ReturnType<typeof useSigner>; as?: "approving" | "reviewing" | "signing" }) {
   const ar = useT().lang === "ar";
   const id = useId();
   return (
     <div className="flex min-w-0 items-center gap-2 text-sm">
       <label htmlFor={id} className="shrink-0 text-muted-foreground">
-        {member ? (ar ? "المراجع" : "Reviewing as") : (ar ? "القرار باسم" : "Approving as")}
+        {{ approving: ar ? "الموافقة باسم" : "Approving as", reviewing: ar ? "المراجعة باسم" : "Reviewing as", signing: ar ? "باسم" : "Signing as" }[as]}
       </label>
       <span className="relative min-w-0 flex-1 sm:max-w-72">
         <input id={id} dir="auto" maxLength={160} autoComplete="off" value={signer.value} data-signer
@@ -125,7 +125,7 @@ export function DecisionBar({ card, onOutcome, onUnconfirmed }: Props) {
               "تعذّر التحقق من النسخة المحفوظة لهذا الطلب، لذلك لا يمكن البت فيه الآن.")}
             {!member && " " + l("You can ask the applicant to send it again.", "يمكنك أن تطلب من الباحث إرساله من جديد.")}
           </p>
-        ) : <SignerField signer={signer} member={member} />}
+        ) : <SignerField signer={signer} as={member ? "reviewing" : asking ? "signing" : "approving"} />}
 
         {asking && !voted && (
           <form className="space-y-2" onSubmit={event => { event.preventDefault(); submitReason(); }}>

@@ -6,7 +6,6 @@ import { SignerField, useSigner } from "@/components/DecisionBar";
 import { DecisionReceipt } from "@/components/DecisionReceipt";
 import { CategoryChip, Waited } from "@/components/DecisionSummary";
 import { useCommitteeRefresh } from "@/components/CommitteeWork";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -66,7 +65,7 @@ export function WaitingList({ admin }: { admin: boolean }) {
         <h2 id="waiting-title" className="text-lg font-semibold">
           {l("Waiting for a decision", "بانتظار القرار")} <span className="tabular-nums text-muted-foreground">({entries.length})</span>
         </h2>
-        {oneTap && <div className="w-full sm:w-80"><SignerField signer={signer} member={!editor} /></div>}
+        {oneTap && <div className="w-full sm:w-80"><SignerField signer={signer} as={editor ? "approving" : "reviewing"} /></div>}
       </div>
       {query.isError && <p role="alert" className="text-sm text-destructive">{l("This list may be out of date. Trying again.", "قد تكون القائمة قديمة. نعيد المحاولة.")}</p>}
       {!rows.length && (
@@ -107,7 +106,9 @@ function Row({ entry, now, member, editor, saving, busy, approve }: {
               {l(`${votes.approved} for, ${votes.rejected} against`, `${votes.approved} مع، ${votes.rejected} ضد`)}
             </span>
           )}
-          {entry.invited && <Badge variant="outline">{l("You are invited", "أنت مدعو")}</Badge>}
+          {editor && entry.invited > 0 && (
+            <span className="text-muted-foreground">{l(`${entry.invited} invited`, `المدعوون: ${entry.invited}`)}</span>
+          )}
         </div>
         <Link href={`/review/${entry.id}`} dir="auto" className="block text-start font-medium leading-snug underline-offset-4 hover:underline [overflow-wrap:anywhere]">
           {title}

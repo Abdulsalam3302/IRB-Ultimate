@@ -89,12 +89,12 @@ export function StudyBrief({ card, ar }: { card: DecisionCard; ar: boolean }) {
   const long = rows.some(([, value]) => (value?.length ?? 0) > 130);
   return (
     <section aria-labelledby="study-brief" className="rounded-xl border bg-card p-4 text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2">
         <h2 id="study-brief" className="font-semibold">
           {ar ? "الدراسة باختصار" : "The study in short"}
           {study.type && <span className="font-normal text-muted-foreground"> · {researchTypeLabel(study.type as ResearchType, ar)}</span>}
         </h2>
-        {long && <Button size="sm" variant="ghost" aria-expanded={full} onClick={() => setFull(!full)}>
+        {long && <Button size="sm" variant="outline" aria-expanded={full} onClick={() => setFull(!full)}>
           {full ? (ar ? "عرض أقل" : "Show less") : (ar ? "النص الكامل" : "Full text")}
         </Button>}
       </div>

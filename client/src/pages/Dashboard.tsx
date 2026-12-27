@@ -451,7 +451,7 @@ export default function Dashboard() {
             </CardContent>
           </Card>
         ) : (
-          <div className="grid gap-4">
+          <div className="grid grid-cols-1 gap-4">
             {filteredApplications.map((app) => (
               <Card key={app.id} className="hover:shadow-md transition-shadow group">
                 <CardContent className="py-5">
@@ -461,11 +461,11 @@ export default function Dashboard() {
                       <div className="flex flex-col sm:flex-row items-start justify-between gap-4 mb-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 mb-1 flex-wrap">
-                            <h3 className="font-semibold truncate text-base">
+                            <h3 dir="auto" className="min-w-0 text-start font-semibold text-base [overflow-wrap:anywhere]">
                               {app.researchTitle || `${isAr ? "طلب" : "Application"} #${app.id}`}
                             </h3>
                             {app.recordedDecision && app.irbNumber && (
-                              <Badge variant="outline" className="font-mono text-xs border-primary text-primary">{app.irbNumber}</Badge>
+                              <Badge variant="outline" className="font-mono text-xs border-primary text-primary max-w-full whitespace-normal break-all"><bdi dir="ltr">{app.irbNumber}</bdi></Badge>
                             )}
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">

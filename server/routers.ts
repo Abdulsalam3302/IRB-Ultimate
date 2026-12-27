@@ -40,6 +40,7 @@ import { advisoryEnabled, draftOnly as intakeIsRestricted } from "./services/int
 import { advisoryQueue, advisoryStatus, submitAdvisory, respondAdvisory } from "./services/advisory";
 import { announceDecision } from "./services/announceDecision";
 import { decideRouter } from "./services/decisionRouter";
+import { accessRouter } from "./services/access";
 import { committeeVote } from "../shared/committeeVote";
 import { screeningConsent } from "../shared/submissionConsent";
 import { formalSubmissionRevision } from "./services/submissionRevision";
@@ -1912,6 +1913,7 @@ const chatApplicationRouter = router({
 
 export const appRouter = router({
   decide: decideRouter,
+  access: accessRouter,
   work: workRouter,
   memberStatistics: memberStatisticsRouter,
   mailAdmin: mailAdminRouter,

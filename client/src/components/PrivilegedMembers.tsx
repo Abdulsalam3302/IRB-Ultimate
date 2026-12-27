@@ -4,6 +4,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { useT } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
 import { PageNavigation, ReadError } from "./OwnerOversight";
+import { MemberAccess } from "./StaffAccess";
 import { Button } from "./ui/button";
 import {
   Card,
@@ -90,6 +91,14 @@ const actions: Record<string, [string, string]> = {
   ],
   application_created: ["Started application", "أنشأ طلبًا"],
   application_submitted: ["Submitted application", "قدّم طلبًا"],
+  staff_totp_enrolled: ["Added an authenticator", "أضاف تطبيق مصادقة"],
+  staff_totp_verified: ["Signed in with two factors", "دخل بخطوتين"],
+  staff_totp_removed: ["Removed an authenticator", "أزال تطبيق مصادقة"],
+  staff_totp_reset: ["Reset a member's two-factor sign-in", "أعاد ضبط دخول عضو بخطوتين"],
+  staff_totp_reset_requested: ["Asked for a two-factor reset", "طلب إعادة ضبط الدخول بخطوتين"],
+  staff_totp_cleared_by_recovery: ["Authenticator removed after password reset", "أُزيل تطبيق المصادقة بعد إعادة تعيين كلمة المرور"],
+  staff_signed_out_by_admin: ["Signed a member out everywhere", "سجّل خروج عضو من كل الأجهزة"],
+  signed_out_everywhere: ["Signed out everywhere", "سجّل الخروج من كل الأجهزة"],
   administrator_revoked: ["Revoked administrator access", "ألغى صلاحية مسؤول"],
 };
 
@@ -118,6 +127,7 @@ function MemberHistory({ id, label }: { id: number; label: string }) {
           )}
         </DialogDescription>
       </DialogHeader>
+      <MemberAccess userId={id} />
       {logs.isError ? (
         <ReadError retry={logs.refetch} />
       ) : logs.isLoading ? (

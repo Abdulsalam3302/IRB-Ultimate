@@ -8,7 +8,8 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock("./_core/env", () => ({ ENV: fixture.env }));
 vi.mock("jose", () => ({ createRemoteJWKSet: vi.fn(() => "synthetic-jwks"), jwtVerify: fixture.jwtVerify }));
-vi.mock("./db", () => ({ upsertUser: fixture.upsertUser, adminExists: fixture.adminExists }));
+vi.mock("./db", () => ({ upsertUser: fixture.upsertUser, adminExists: fixture.adminExists, getDb: async () => null,
+  getUserByOpenId: async (openId: string) => ({ id: 5, openId, role: "user", authVersion: 0 }) }));
 vi.mock("./_core/sdk", () => ({ sdk: { createSessionToken: fixture.createSessionToken } }));
 vi.mock("./services/storageDeletionIdentity", () => ({ assertSupabaseIdentityActive: fixture.identityActive }));
 

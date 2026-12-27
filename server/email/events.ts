@@ -89,9 +89,9 @@ export async function queuePasswordResetEmail(
       titleEn: "Password reset requested",
       titleAr: "طلب إعادة تعيين كلمة المرور",
       bodyEn:
-        "Use the secure link below to choose a new password. The link is temporary and can be used once. Requesting a newer reset link invalidates previous links, including any email already in transit. If you did not request this, ignore this email; your password has not changed. Never share the link or your password.",
+        "Use the secure link below to choose a new password. The link is temporary and works once. If you asked more than once, any link that has not expired works until one is used. If you did not request this, ignore this email; your password has not changed. Never share the link or your password.",
       bodyAr:
-        "استخدم الرابط الآمن أدناه لاختيار كلمة مرور جديدة. الرابط مؤقت وصالح للاستخدام مرة واحدة. طلب رابط جديد يُبطل الروابط السابقة، بما فيها الروابط في الرسائل التي لا تزال قيد الإرسال. إذا لم تطلب ذلك، فتجاهل الرسالة؛ لم تتغير كلمة مرورك. لا تشارك الرابط أو كلمة المرور مع أي شخص.",
+        "استخدم الرابط الآمن أدناه لاختيار كلمة مرور جديدة. الرابط مؤقت ويعمل مرة واحدة. إذا طلبت أكثر من رابط، فأي رابط لم تنتهِ مدته يعمل إلى أن يُستخدم أحدها. إذا لم تطلب ذلك، فتجاهل الرسالة؛ لم تتغير كلمة مرورك. لا تشارك الرابط أو كلمة المرور مع أي شخص.",
       link: input.resetUrl,
       linkEn: "Reset password",
       linkAr: "إعادة تعيين كلمة المرور",

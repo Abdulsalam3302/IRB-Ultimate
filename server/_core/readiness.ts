@@ -25,6 +25,9 @@ export async function verifyDatabaseReadiness(
   await database.execute(sql`SELECT outcome FROM application_appeals LIMIT 1`);
   await database.execute(sql`SELECT memberNumber FROM account_directory LIMIT 1`);
   await database.execute(sql`SELECT encryptedSecret, verifiedAt, lastCounter, challengeHash, challengeUntil FROM native_staff_totp LIMIT 0`);
+  await database.execute(sql`SELECT encryptedSecret, mailboxTrusted FROM staff_authenticators LIMIT 0`);
+  await database.execute(sql`SELECT expiresAt FROM staff_totp_challenges LIMIT 0`);
+  await database.execute(sql`SELECT lastSeenAt FROM staff_sessions LIMIT 0`);
   await database.execute(sql`SELECT identityIssuer FROM users LIMIT 1`);
   await database.execute(sql`SELECT version FROM account_auth_state LIMIT 1`);
   await database.execute(sql`SELECT tokenHash FROM password_reset_tokens LIMIT 1`);

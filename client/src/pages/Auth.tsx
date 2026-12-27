@@ -214,6 +214,17 @@ export default function Auth() {
         // Backend down / proxy 404 often returns { status, code:404, message }
         // without our auth `code`/`error` fields — surface a clear outage hint.
         const code = typeof body.code === "string" ? body.code : undefined;
+        if (res.status === 429) {
+          const minutes = Math.ceil(Number(res.headers.get("Retry-After")) / 60);
+          setAuthError(
+            mode === "signin" && minutes > 0
+              ? isAr
+                ? `محاولات كثيرة. انتظر ${minutes.toLocaleString("ar-SA")} دقيقة ثم حاول مجدداً، أو أعد تعيين كلمة المرور.`
+                : `Too many tries. Wait ${minutes} ${minutes === 1 ? "minute" : "minutes"} and try again, or reset your password.`
+              : t("auth.rateLimited")
+          );
+          return;
+        }
         if (
           !code &&
           (res.status >= 500 || res.status === 404 || body.status === "error")

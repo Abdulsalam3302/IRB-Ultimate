@@ -1,12 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, lte } from "drizzle-orm";
 import type { Express } from "express";
 import {
   accountAuthState,
   passwordResetTokens,
 } from "../../drizzle/authSchema";
-import { users } from "../../drizzle/schema";
-import { getDb, getLocalUserByEmail } from "../db";
+import { auditLog, users } from "../../drizzle/schema";
+import { auditActorRole, getDb, getLocalUserByEmail } from "../db";
 import { queuePasswordResetEmail } from "../email/events";
 import {
   cancelPendingPasswordResetEmails,
@@ -16,10 +16,21 @@ import { mailConfig } from "../email/config";
 import { consumeRateLimit } from "./requestLimits";
 import { clientIpKey } from "./security";
 import { hashPassword } from "./passwords";
+import { endAllSessions } from "./sessions";
+import { clearAuthenticators, sendSecurityNotice } from "./staffFactors";
 
 export const resetTokenHash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 const RESET_TTL_MS = 30 * 60_000;
+// Links stay valid when another one is requested. Otherwise anyone who knows an
+// email address could keep cancelling its owner's link. While this many are
+// alive no further email is sent, so the mailbox cannot be flooded either.
+const MAX_LIVE_LINKS = 2;
+// After this many links in a day someone is probably pestering the account. Links
+// then live longer and are sent one at a time, so the mailbox always holds one
+// that works while the platform's small daily email allowance is protected.
+const DAILY_QUICK_LINKS = 6;
+const SLOW_RESET_TTL_MS = 3 * 60 * 60_000;
 const GENERIC_RESPONSE = { ok: true };
 
 export async function requestPasswordReset(email: string) {
@@ -31,7 +42,6 @@ export async function requestPasswordReset(email: string) {
   if (!database) throw new Error("Recovery database unavailable");
   const token = randomBytes(32).toString("hex");
   const tokenHash = resetTokenHash(token);
-  const expiresAt = new Date(Date.now() + RESET_TTL_MS);
   // Serialize recovery requests per account, and retain no plaintext token.
   const queued = await database.transaction(async tx => {
     const [current] = await tx
@@ -50,15 +60,34 @@ export async function requestPasswordReset(email: string) {
       current.passwordHash !== user.passwordHash
     )
       return;
-    await cancelPendingPasswordResetEmails(tx, user.id);
     await tx
       .delete(passwordResetTokens)
+      .where(
+        and(
+          eq(passwordResetTokens.userId, user.id),
+          lte(passwordResetTokens.expiresAt, new Date())
+        )
+      );
+    const live = await tx
+      .select({ tokenHash: passwordResetTokens.tokenHash })
+      .from(passwordResetTokens)
       .where(eq(passwordResetTokens.userId, user.id));
+    if (live.length >= MAX_LIVE_LINKS) return;
+    const quick = await consumeRateLimit(
+      "password-reset-day",
+      String(user.id),
+      DAILY_QUICK_LINKS,
+      86_400_000
+    );
+    if (!quick.allowed && live.length) return;
+    const expiresAt = new Date(
+      Date.now() + (quick.allowed ? RESET_TTL_MS : SLOW_RESET_TTL_MS)
+    );
     await tx
       .insert(passwordResetTokens)
       .values({ userId: user.id, tokenHash, expiresAt });
-    // A failed insert/encryption must also roll back the cancellation of the
-    // previous link. Provider delivery happens separately after commit.
+    // A failed encryption must also roll back the new link. Provider delivery
+    // happens separately after commit.
     return queuePasswordResetEmail(
       {
         userId: user.id,
@@ -98,7 +127,8 @@ export async function completePasswordReset(
     .limit(1);
   if (!candidate) return false;
   const passwordHash = await hashPassword(password);
-  return database.transaction(async tx => {
+  let cleared = false;
+  const done = await database.transaction(async tx => {
     // Same lock order as request/deletion: account first, then token.
     const [user] = await tx
       .select()
@@ -119,11 +149,24 @@ export async function completePasswordReset(
       .for("update");
     if (!current) return false;
     await tx.update(users).set({ passwordHash }).where(eq(users.id, user.id));
+    // Signs out every device, including anyone who knew the old password.
+    await endAllSessions(tx, user.id);
     await tx
-      .insert(accountAuthState)
-      .values({ userId: user.id, version: 1 })
-      .onDuplicateKeyUpdate({
-        set: { version: sql`${accountAuthState.version} + 1` },
+      .update(accountAuthState)
+      .set({ mailboxProvenAt: new Date() })
+      .where(eq(accountAuthState.userId, user.id));
+    // An authenticator set up before anyone proved control of this mailbox may
+    // belong to a stranger who registered the address. The mailbox owner has now
+    // proved it, so that authenticator goes. One set up after proof stays: a
+    // stolen mailbox alone must never remove two-factor sign-in.
+    const removed = await clearAuthenticators(tx, user.id, "untrusted");
+    cleared = removed.length > 0;
+    if (cleared)
+      await tx.insert(auditLog).values({
+        userId: user.id,
+        actorRole: auditActorRole(user.id),
+        action: "staff_totp_cleared_by_recovery",
+        details: JSON.stringify({ authenticators: removed }),
       });
     await tx
       .delete(passwordResetTokens)
@@ -131,6 +174,8 @@ export async function completePasswordReset(
     await cancelPendingPasswordResetEmails(tx, user.id);
     return true;
   });
+  if (done && cleared) await sendSecurityNotice(candidate.userId, "cleared", tokenHash);
+  return done;
 }
 
 export function registerPasswordResetRoutes(app: Express) {
@@ -161,13 +206,23 @@ export function registerPasswordResetRoutes(app: Express) {
         res.json(GENERIC_RESPONSE);
         return;
       }
-      const allowed = await consumeRateLimit(
-        "password-reset-account",
-        email,
+      // Per email and network: a stranger's requests never use up the owner's.
+      const network = clientIpKey(req);
+      const source = await consumeRateLimit(
+        "password-reset-source",
+        `${email}|${network}`,
         3,
         60 * 60_000
       );
-      if (allowed.allowed) await requestPasswordReset(email);
+      const total =
+        source.allowed &&
+        (await consumeRateLimit(
+          "password-reset-network",
+          network,
+          20,
+          60 * 60_000
+        ));
+      if (total && total.allowed) await requestPasswordReset(email);
     } catch {
       console.warn("[Recovery] Email could not be queued");
     }

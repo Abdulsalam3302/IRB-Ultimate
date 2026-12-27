@@ -1,10 +1,8 @@
-import { COOKIE_NAME, SESSION_TTL_MS } from "@shared/const";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { Express, Request, Response } from "express";
 import * as db from "../db";
 import { ENV } from "./env";
-import { getSessionCookieOptions } from "./cookies";
-import { sdk } from "./sdk";
+import { openSession, setSessionCookie } from "./staffSessions";
 import { assertSupabaseIdentityActive } from "../services/storageDeletionIdentity";
 
 const BOOT_OWNER_OPEN_ID = ENV.ownerOpenId;
@@ -92,17 +90,10 @@ export function registerSupabaseAuthRoutes(app: Express) {
         lastSignedIn: new Date(),
       });
 
-      const sessionToken = await sdk.createSessionToken(openId, {
-        name,
-        expiresInMs: SESSION_TTL_MS,
-        authLevel: payload.aal === "aal2" ? "aal2" : "aal1",
-      });
-
-      const cookieOptions = getSessionCookieOptions(req);
-      res.cookie(COOKIE_NAME, sessionToken, {
-        ...cookieOptions,
-        maxAge: SESSION_TTL_MS,
-      });
+      const user = await db.getUserByOpenId(openId);
+      if (!user) throw new Error("Account unavailable");
+      setSessionCookie(req, res, await openSession({ user, name, authVersion: user.authVersion ?? 0,
+        authLevel: payload.aal === "aal2" ? "aal2" : "aal1" }));
 
       res.json({ ok: true, openId, role: role ?? "user" });
     } catch (error) {

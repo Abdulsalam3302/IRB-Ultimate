@@ -1,15 +1,15 @@
-import { COOKIE_NAME, SESSION_TTL_MS } from "@shared/const";
 import type { Express, Request, Response } from "express";
 import { queueWelcomeEmail } from "../email/events";
 import { mailConfig, normalizedEmail } from "../email/config";
 import { wakeEmailOutboxWorker } from "../email/outbox";
 import { nanoid } from "nanoid";
+import type { User } from "../../drizzle/schema";
 import * as db from "../db";
-import { getSessionCookieOptions } from "./cookies";
 import { sdk } from "./sdk";
+import { openSession, setSessionCookie } from "./staffSessions";
 import { hashPassword, verifyPassword } from "./passwords";
 import { clientIpKey } from "./security";
-import { consumeRateLimit } from "./requestLimits";
+import { consumeRateLimit, refundRateLimit } from "./requestLimits";
 import { boundedInt } from "./limits";
 
 // ─── Validation ──────────────────────────────────────────────────────────────
@@ -46,14 +46,19 @@ function cleanName(value: unknown, fallbackEmail: string): string {
   return fallbackEmail.split("@")[0]!.slice(0, MAX_NAME);
 }
 
-// ─── Account-scoped throttle (brute-force defence) ───────────────────────────
+// ─── Wrong-password throttle ─────────────────────────────────────────────────
 //
-// Keyed by email — NOT solely by IP. Behind the Vercel→Railway proxy many
-// legitimate users can share a single egress IP, so an IP-only lock would
-// lock everyone out at once. Per-account locking caps password guessing
-// against any one account while leaving honest users untouched.
+// Only wrong passwords count, and they count against the email AND the network
+// they came from. A stranger guessing from elsewhere can therefore never lock
+// the real person, or a shared office account, out of signing in.
+// Guesses spread over many networks hit the account ceiling. That never closes
+// the account either: every network is slowed to a few tries per window, which
+// still lets the right password in.
 const FAILED_WINDOW_MS = 15 * 60_000; // 15 minutes
-const FAILED_MAX = 8; // failed logins per account per window
+const FAILED_MAX = 8; // wrong passwords per account and network
+const ACCOUNT_WINDOW_MS = 60 * 60_000; // 1 hour
+const ACCOUNT_CEILING = 40; // wrong passwords per account, all networks together
+const FAILED_MAX_UNDER_ATTACK = 3;
 const REGISTER_WINDOW_MS = 60 * 60_000; // 1 hour
 const REGISTER_MAX = 20; // new accounts per IP per window
 // Per-IP keys are only as trustworthy as X-Forwarded-For, which a direct
@@ -71,10 +76,11 @@ async function hit(scope: string, key: string, windowMs: number, max: number): P
 const DUMMY_HASH =
   "scrypt$32768$8$1$00000000000000000000000000000000$" + "0".repeat(128);
 
-async function issueSession(req: Request, res: Response, openId: string, name: string, authVersion?: number) {
-  const sessionToken = await sdk.createSessionToken(openId, { name, expiresInMs: SESSION_TTL_MS, authVersion });
-  const cookieOptions = getSessionCookieOptions(req);
-  res.cookie(COOKIE_NAME, sessionToken, { ...cookieOptions, maxAge: SESSION_TTL_MS });
+async function issueSession(req: Request, res: Response, user: Pick<User, "id" | "openId" | "role"> & { authVersion?: number }, name: string) {
+  // A new sign-in replaces the one this browser held. Staff sessions do not lapse,
+  // so the old one is ended instead of left open.
+  await sdk.revokeRequestSession(req).catch(() => {});
+  setSessionCookie(req, res, await openSession({ user, name, authVersion: user.authVersion ?? 0, authLevel: "aal1" }));
 }
 
 // ─── Routes ──────────────────────────────────────────────────────────────────
@@ -134,7 +140,7 @@ export function registerNativeAuthRoutes(app: Express) {
         }
       );
       if (welcomeQueued) wakeEmailOutboxWorker();
-      await issueSession(req, res, user.openId, name);
+      await issueSession(req, res, user, name);
       res.json({ ok: true, openId: user.openId, role: user.role });
     } catch (error) {
       console.error("[NativeAuth] register failed");
@@ -161,26 +167,43 @@ export function registerNativeAuthRoutes(app: Express) {
         return;
       }
 
-      if (!await hit("loginAttempts", email, FAILED_WINDOW_MS, FAILED_MAX)) {
-        res.status(429).json({
-          error: "Too many sign-in attempts for this account. Please wait a few minutes.",
-          code: "RATE_LIMITED",
+      // Charge the attempt first and give it back when it was right. Checking first
+      // would let parallel guesses through.
+      const source = `${email}|${clientIpKey(req)}`;
+      const account = await consumeRateLimit("login-account", email, ACCOUNT_CEILING, ACCOUNT_WINDOW_MS);
+      const attempt = await consumeRateLimit("login-source", source,
+        account.allowed ? FAILED_MAX : FAILED_MAX_UNDER_ATTACK, FAILED_WINDOW_MS);
+      const refundAccount = () => account.allowed ? refundRateLimit("login-account", email, ACCOUNT_WINDOW_MS) : undefined;
+      if (!attempt.allowed) {
+        await refundAccount();
+        res.setHeader("Retry-After", attempt.retryAfter);
+        res.status(attempt.unavailable ? 503 : 429).json({
+          error: "Too many wrong passwords. Wait a few minutes, or reset your password.",
+          code: "RATE_LIMITED", retryAfter: attempt.retryAfter,
         });
         return;
       }
 
       const user = await db.getLocalUserByEmail(email);
-      const ok = user
-        ? await verifyPassword(password, user.passwordHash)
-        : (await verifyPassword(password, DUMMY_HASH), false);
+      let ok = false;
+      try {
+        ok = await verifyPassword(password, user?.passwordHash ?? DUMMY_HASH) && !!user;
+      } catch (error) {
+        // The server was too busy to check, so nothing was guessed.
+        await refundAccount();
+        await refundRateLimit("login-source", source, FAILED_WINDOW_MS);
+        throw error;
+      }
 
       if (!user || !ok) {
         reject();
         return;
       }
+      await refundAccount();
+      await refundRateLimit("login-source", source, FAILED_WINDOW_MS, "all");
 
       await db.upsertUser({ openId: user.openId, lastSignedIn: new Date() });
-      await issueSession(req, res, user.openId, user.name ?? email.split("@")[0]!, user.authVersion);
+      await issueSession(req, res, user, user.name ?? email.split("@")[0]!);
       res.json({ ok: true, openId: user.openId, role: user.role });
     } catch (error) {
       console.error("[NativeAuth] login failed");

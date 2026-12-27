@@ -34,6 +34,14 @@ describe("staff assurance enforcement", () => {
       expect(() => assertStaffMfa(account)).toThrow(/multi-factor/);
     }
   });
+  it("requires two-factor sign-in from the owner once the owner has set it up", () => {
+    vi.stubEnv("STAFF_MFA_REQUIRED", "true");
+    const owner = { openId: "sb:appointed-owner", role: "admin", authLevel: "aal1", factorEnrolled: true };
+    expect(staffMfaRequired(owner)).toBe(true);
+    expect(() => assertStaffMfa(owner)).toThrow(/multi-factor/);
+    expect(() => assertStaffMfa({ ...owner, authLevel: "aal2" })).not.toThrow();
+    expect(staffMfaRequired({ ...owner, factorEnrolled: false })).toBe(false);
+  });
   it("retains the configured policy for non-owner reviewers and allows their verified assurance", () => {
     vi.stubEnv("STAFF_MFA_REQUIRED", "true");
     const reviewer = { openId: "sb:reviewer", role: "committee_member", authLevel: "aal1" };

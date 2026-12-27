@@ -12,6 +12,9 @@ export const ONE_YEAR_MS = 1000 * 60 * 60 * 24 * 365;
 export const APP_VERSION = "2.8.0";
 /** Session lifetime (revocable JWT). Server-side revocation also applies before expiry. */
 export const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 14; // 14 days
+/** Staff stay signed in until someone signs them out. Browsers drop any cookie
+ * after 400 days, so the server renews it while it is in use. */
+export const STAFF_SESSION_MS = 1000 * 60 * 60 * 24 * 400;
 /** Short-lived public certificate download URLs (S3/Forge). */
 export const CERT_DOWNLOAD_TTL_SEC = 5 * 60;
 export const AXIOS_TIMEOUT_MS = 30_000;

@@ -1,4 +1,5 @@
 import {DirectoryProfile} from "@/components/Governance";
+import { StaffAccess } from "@/components/StaffAccess";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -161,6 +162,8 @@ export default function Profile() {
             </div>
           </CardContent>
         </Card>
+
+        <StaffAccess />
 
         {/* Stats Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">

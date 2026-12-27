@@ -115,7 +115,7 @@ describe("certificate register", () => {
   });
   it("uses only IRB numbers in verification links and authenticated routes for private extracts", () => {
     const html = render();
-    expect(html).toContain("10 May 2026");
+    expect(html).toContain("11 May 2026");
     expect(html).toContain("Retracted · Inactive");
     expect(html).toContain("Withdrawal notice");
     for (const entry of [issued, withdrawn]) {

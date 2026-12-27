@@ -1,7 +1,8 @@
 import { DraftProcessingNotice } from "@/components/PrivacyNoticeLink";
 import { canEditApplication } from "@shared/applicationWorkflow";
 import { getRequiredFieldIssue } from "@shared/applicationRequirements";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { submissionBlockers } from "@shared/submissionQuality";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Router, useLocation, useParams } from "wouter";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../server/routers";
@@ -10,6 +11,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useT } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
 import { useApplicationUpload } from "@/hooks/useApplicationUpload";
+import { ApplySteps, SaveStatus } from "@/components/ApplySteps";
 import { useStage2Draft, type Stage2Draft } from "@/hooks/useStage2Draft";
 import { registerStage2Editor } from "@/lib/stage2AgentBridge";
 import {
@@ -188,6 +190,9 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
   const missing = STAGE2_FIELDS.filter(
     field => getRequiredFieldIssue(draft.value.fields[field.key])
   );
+  // Same checks as the server. Read an answer when the applicant leaves the field, not while typing.
+  const [checked, setChecked] = useState(draft.value.fields);
+  const fixes = useMemo(() => new Map(submissionBlockers({ ...app, ...checked }).map(item => [item.field, item])), [app, checked]);
   const stale = Boolean(
     result?.status === "completed" &&
     reviewSnapshot !== JSON.stringify(draft.value.fields)
@@ -502,20 +507,23 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                 : "Saving and submitting the current version. Editing is paused until the result is confirmed."}
             </p>
           )}
+          <ApplySteps
+            current="stage2"
+            isAr={isAr}
+            disabled={submissionLocked || leaving || action === "upload"}
+            go={step => void leave(() => setLocation(`/apply/${app.id}/${step}`))}
+          />
           <header className="space-y-3">
-            <p className="text-sm text-muted-foreground">
-              {isAr ? "المرحلة 2 · تفاصيل البحث" : "Stage 2 · Research details"}
-            </p>
             <h1 className="text-2xl sm:text-3xl font-semibold">
-              {isAr ? "أكمل تفاصيل دراستك" : "Complete your study details"}
+              {isAr ? "صف دراستك" : "Describe your study"}
             </h1>
             <p className="text-sm text-muted-foreground break-words">
               {app.researchTitle}
             </p>
             <p className="text-sm">
               {isAr
-                ? "الحقول الاثنا عشر مطلوبة. إن لم ينطبق أحدها، وضّح السبب. أدوات المساعدة والمرفقات أدناه اختيارية."
-                : "All 12 fields are required. If a field does not apply, explain why. The tools and attachments below are optional."}
+                ? "أجب عن الأسئلة الاثني عشر. الإجابات القصيرة كافية. إن لم ينطبق سؤال، فاذكر السبب."
+                : "Answer all 12. Short answers are fine. If one does not apply, say why."}
             </p>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
               <span>
@@ -523,56 +531,8 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                   ? `أُجيب عن ${12 - missing.length} من 12 حقلاً`
                   : `${12 - missing.length} of 12 fields have answers`}
               </span>
-              <span
-                role="status"
-                aria-live="polite"
-                id="draft-save-status"
-                className={
-                  draft.status === "error"
-                    ? "text-destructive"
-                    : "text-muted-foreground"
-                }
-              >
-                {draft.status === "saving"
-                  ? isAr
-                    ? "جارٍ الحفظ…"
-                    : "Saving…"
-                  : draft.status === "unsaved"
-                    ? isAr
-                      ? "تغييرات بانتظار الحفظ"
-                      : "Changes waiting to save"
-                    : draft.status === "error"
-                      ? isAr
-                        ? "لم تُحفظ آخر التغييرات"
-                        : "Latest changes not saved"
-                      : isAr
-                        ? "كل التغييرات محفوظة"
-                        : "All changes saved"}
-              </span>
+              <SaveStatus status={draft.status} isAr={isAr} />
             </div>
-            {editable && (
-              <nav aria-label={isAr ? "أقسام البروتوكول" : "Protocol sections"} className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {STAGE2_GROUPS.map(group => {
-                  const fields = STAGE2_FIELDS.filter(field => field.group === group.key);
-                  const gaps = missing.filter(field => field.group === group.key);
-                  return (
-                    <button
-                      key={group.key}
-                      type="button"
-                      className="text-start rounded-lg border p-3 text-sm hover:bg-muted/60 disabled:opacity-60"
-                      disabled={submissionLocked || leaving}
-                      onClick={() => focusField((gaps[0] || fields[0]).key)}
-                    >
-                      <span className="flex items-center gap-1 font-medium">
-                        {gaps.length === 0 && <CheckCircle className="size-4 text-primary" aria-hidden />}
-                        {isAr ? group.ar : group.en}
-                      </span>
-                      <span className="text-xs text-muted-foreground" dir="ltr">{fields.length - gaps.length} / {fields.length}</span>
-                    </button>
-                  );
-                })}
-              </nav>
-            )}
             {editable && missing.length > 0 && (
               <button
                 type="button"
@@ -607,6 +567,40 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
               </p>
             )}
           </header>
+          {editable && (
+            <section aria-labelledby="ai-help" className="space-y-3 rounded-xl border bg-muted/40 p-4">
+              <h2 id="ai-help" className="font-medium">
+                {isAr ? "دع الذكاء الاصطناعي يكتب المسودة الأولى" : "Let AI write a first draft"}
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                {isAr
+                  ? "يستخدم عنوانك وما كتبته. لا يتغير أي حقل حتى تقبله. راجع كل اقتراح."
+                  : "It uses your title and what you wrote. Nothing changes until you accept it. Check every suggestion."}
+              </p>
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="min-w-0 flex-1 basis-48 space-y-1">
+                  <Label htmlFor="suggest-target">{isAr ? "الحقل" : "Field"}</Label>
+                  <select
+                    id="suggest-target"
+                    disabled={submissionLocked || Boolean(action)}
+                    className="h-10 w-full rounded-md border bg-background px-2 text-base sm:text-sm"
+                    value={suggestTarget}
+                    onChange={event => setSuggestTarget(event.target.value as Stage2Field | "all")}
+                  >
+                    <option value="all">{isAr ? "جميع الحقول" : "All fields"}</option>
+                    {STAGE2_FIELDS.map(field => (
+                      <option key={field.key} value={field.key}>{isAr ? field.ar : field.en}</option>
+                    ))}
+                  </select>
+                </div>
+                <Button type="button" variant="outline" disabled={submissionLocked || Boolean(action)} onClick={() => void suggest()}>
+                  <Wand2 className="h-4 w-4" />
+                  {isAr ? "طلب اقتراحات" : "Request suggestions"}
+                </Button>
+              </div>
+              <DraftProcessingNotice />
+            </section>
+          )}
           <form
             id="stage2-form"
             aria-label={
@@ -615,6 +609,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                 : "Stage 2 research details"
             }
             noValidate
+            onBlur={() => setChecked(draft.latest.current.fields)}
             onSubmit={event => {
               event.preventDefault();
               void saveNow();
@@ -682,6 +677,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                             required
                             aria-describedby={`${field.key}-help`}
                             autoComplete="off"
+                            placeholder={isAr ? "مثال: 200 ممرض بمستوى ثقة 95٪" : "Example: 200 nurses, 95% confidence"}
                           />
                         ) : (
                           <Textarea
@@ -710,6 +706,12 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                               {isAr ? "استبدل النص المؤقت بإجابة مؤكدة قبل التقديم." : "Replace the placeholder with a verified answer before submitting."}
                             </span>
                           )}
+                          {checked[field.key] === draft.value.fields[field.key] && fixes.has(field.key) &&
+                            getRequiredFieldIssue(draft.value.fields[field.key]) !== "unresolved_placeholder" && (
+                            <span role="status" className="mt-1 block text-sm text-destructive">
+                              {isAr ? fixes.get(field.key)!.messageAr : fixes.get(field.key)!.messageEn}
+                            </span>
+                          )}
                         </p>
                       </div>
                     )
@@ -717,7 +719,6 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                 </div>
               </fieldset>
             ))}
-            <DraftProcessingNotice />
             <div className="flex flex-wrap gap-3">
               <Button
                 type="submit"
@@ -805,48 +806,6 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
             </summary>
             {toolsOpen && (
               <div className="space-y-5 pt-4">
-                <div className="space-y-3">
-                  <h2 className="font-medium text-sm">
-                    {isAr ? "اقتراح صياغة" : "Suggest wording"}
-                  </h2>
-                  <p className="text-xs text-muted-foreground">
-                    {isAr
-                      ? "راجع اقتراحات الذكاء الاصطناعي قبل قبولها. لا تُستبدل حقولك تلقائياً ولا تُنشأ حقائق بحثية معتمدة."
-                      : "Review AI suggestions before accepting them. Fields are never replaced automatically; suggestions do not establish study facts."}
-                  </p>
-                  <Label htmlFor="suggest-target">
-                    {isAr ? "الحقل" : "Field"}
-                  </Label>
-                  <select
-                    id="suggest-target"
-                    disabled={submissionLocked || !editable || Boolean(action)}
-                    className="w-full border rounded-md p-2 bg-background"
-                    value={suggestTarget}
-                    onChange={event =>
-                      setSuggestTarget(
-                        event.target.value as Stage2Field | "all"
-                      )
-                    }
-                  >
-                    <option value="all">
-                      {isAr ? "جميع الحقول" : "All fields"}
-                    </option>
-                    {STAGE2_FIELDS.map(field => (
-                      <option key={field.key} value={field.key}>
-                        {isAr ? field.ar : field.en}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={submissionLocked || !editable || Boolean(action)}
-                    onClick={() => void suggest()}
-                  >
-                    <Wand2 className="h-4 w-4" />
-                    {isAr ? "طلب اقتراحات" : "Request suggestions"}
-                  </Button>
-                </div>
                 <details
                   onToggle={event => setCalcOpen(event.currentTarget.open)}
                 >
@@ -1016,17 +975,14 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
             )}
           </details>
           <section className="border-t pt-5 space-y-3">
-            <h2 className="font-semibold">
-              {isAr ? "الخطوة التالية" : "Next step"}
-            </h2>
             <p className="text-sm text-muted-foreground">
               {import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
                 ? isAr
                   ? "تحقّق من اكتمال مسودتك واستعرض خيارات المراجعة والإيصالات. ستبقى المسودة قابلة للتعديل ولن تُرسل تلقائيًا."
                   : "Check for missing information and see your review and receipt options. Your draft stays editable. Nothing is sent automatically."
                 : isAr
-                  ? "احفظ التفاصيل وانتقل للتحقق من جاهزية التقديم. سيُعرض ما ينقص قبل الإرسال النهائي إلى المراجعين البشريين."
-                  : "Save your details and check submission readiness. You will see anything missing before the final submission to human reviewers."}
+                  ? "في الخطوة التالية نعرض ما ينقص أو يحتاج إلى إصلاح. لا يُرسل شيء حتى تؤكد."
+                  : "The next step shows anything missing or in need of a fix. Nothing is sent until you confirm."}
             </p>
             <div className="flex flex-col sm:flex-row sm:justify-between gap-3">
               <Button
@@ -1038,7 +994,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                 disabled={submissionLocked || leaving}
               >
                 <ArrowLeft className="h-4 w-4" />
-                {isAr ? "المرحلة 1" : "Stage 1"}
+                {isAr ? "رجوع" : "Back"}
               </Button>
               <Button
                 type="button"
@@ -1054,7 +1010,7 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
                 )}
                 {import.meta.env.VITE_IRB_INTAKE_MODE === "preparation"
                   ? isAr ? "متابعة إلى خيارات المراجعة" : "Continue to review options"
-                  : isAr ? "متابعة إلى التقديم" : "Continue to submission"}
+                  : isAr ? "التالي: التقديم" : "Next: submit"}
               </Button>
             </div>
           </section>
@@ -1120,6 +1076,17 @@ function Stage2Editor({ app, userId }: { app: Application; userId: number }) {
               ))}
             </div>
             <DialogFooter>
+              {suggestions.length > 1 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setSuggestions(rows => rows.map(row => ({ ...row, accept: !rows.every(item => item.accept) })))}
+                >
+                  {suggestions.every(row => row.accept)
+                    ? isAr ? "إلغاء تحديد الكل" : "Clear all"
+                    : isAr ? "تحديد الكل" : "Select all"}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"

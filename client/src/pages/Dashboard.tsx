@@ -48,7 +48,7 @@ export default function Dashboard() {
   const createApp = trpc.application.create.useMutation({
     onError: () => toast.error(isAr ? "تعذر إنشاء المسودة. حدّث قائمة الطلبات وأعد المحاولة." : "Could not create the draft. Refresh your applications and try again."),
     onSuccess: (data) => {
-      setLocation(`/apply/${data.id}/${preparationMode ? "stage1" : "declaration"}`);
+      setLocation(`/apply/${data.id}/stage1`);
     },
   });
 
@@ -124,12 +124,12 @@ export default function Dashboard() {
   const getPhaseLabel = (status: string): string => {
     if (isAr) {
       const map: Record<string, string> = {
-        draft: "المسودة - الإقرار",
-        declaration_pending: "مرحلة الإقرار",
-        stage1_pending: "مراجعة AI - المرحلة 1",
-        stage1_failed: "فشل المرحلة 1 - يحتاج مراجعة",
-        stage2_pending: "مراجعة AI - المرحلة 2",
-        stage2_failed: "فشل المرحلة 2 - يحتاج مراجعة",
+        draft: "مسودة",
+        declaration_pending: "مسودة: الأساسيات",
+        stage1_pending: "مسودة: الأساسيات",
+        stage1_failed: "مسودة: الأساسيات",
+        stage2_pending: "مسودة: الدراسة",
+        stage2_failed: "مسودة: الدراسة",
         submitted: preparationMode ? "جاهز للتحقق" : "جاهز للتقديم",
         under_review: "مراجعة اللجنة",
         pending_admin: "بانتظار إجراء اللجنة",
@@ -141,12 +141,12 @@ export default function Dashboard() {
       return map[status] || status;
     }
     const map: Record<string, string> = {
-      draft: "Draft - Declaration",
-      declaration_pending: "Declaration Phase",
-      stage1_pending: "AI Review - Stage 1",
-      stage1_failed: "Stage 1 Failed - Needs Revision",
-      stage2_pending: "AI Review - Stage 2",
-      stage2_failed: "Stage 2 Failed - Needs Revision",
+      draft: "Draft",
+      declaration_pending: "Draft: basics",
+      stage1_pending: "Draft: basics",
+      stage1_failed: "Draft: basics",
+      stage2_pending: "Draft: study",
+      stage2_failed: "Draft: study",
       submitted: preparationMode ? "Ready to check" : "Ready for Submission",
       under_review: "Committee Review",
       pending_admin: "Awaiting committee action",
@@ -163,29 +163,14 @@ export default function Dashboard() {
     if (app.status === "submitted" && app.submittedAt) return <Button size="sm" variant="outline" onClick={() => setLocation(`/application/${app.id}`)}>{isAr ? "عرض" : "View"}</Button>;
     switch (app.status) {
       case "draft":
-        return (
-          <Button size="sm" onClick={() => setLocation(`/apply/${app.id}/${preparationMode ? "stage1" : "declaration"}`)}>
-            {preparationMode ? (isAr ? "إعداد المسودة" : "Prepare draft") : (isAr ? "بدء الإقرار" : "Start Declaration")} <ArrowRight className="h-3 w-3 ms-1" />
-          </Button>
-        );
       case "declaration_pending":
-        return (
-          <Button size="sm" onClick={() => setLocation(`/apply/${app.id}/stage1`)}>
-            {isAr ? "متابعة المرحلة 1" : "Continue Stage 1"} <ArrowRight className="h-3 w-3 ms-1" />
-          </Button>
-        );
       case "stage1_pending":
       case "stage1_failed":
-        return (
-          <Button size="sm" onClick={() => setLocation(`/apply/${app.id}/stage1`)}>
-            {isAr ? "متابعة المرحلة 1" : "Continue Stage 1"} <ArrowRight className="h-3 w-3 ms-1" />
-          </Button>
-        );
       case "stage2_pending":
       case "stage2_failed":
         return (
-          <Button size="sm" onClick={() => setLocation(`/apply/${app.id}/stage2`)}>
-            {isAr ? "متابعة المرحلة 2" : "Continue Stage 2"} <ArrowRight className="h-3 w-3 ms-1" />
+          <Button size="sm" onClick={() => setLocation(`/apply/${app.id}/${app.status.startsWith("stage2") ? "stage2" : "stage1"}`)}>
+            {isAr ? "متابعة" : "Continue"} <ArrowRight className="h-3 w-3 ms-1" />
           </Button>
         );
       case "submitted":

@@ -15,6 +15,7 @@ import { useT } from "@/contexts/LanguageContext";
 import { getLoginUrl } from "@/const";
 import { friendlyChatSendError, sendChatApplicationTurn, type ChatSendResult } from "@/lib/chatSend";
 
+import type { SubmissionBlocker } from "@shared/submissionQuality";
 import { requirementPath } from "@shared/applicationRequirements";
 import { STAGE2_FIELDS, stage2FieldLabel } from "@shared/stage2Fields";
 import { stage1FieldLabel } from "@shared/stage1Fields";
@@ -32,7 +33,6 @@ function introMessage(isAr: boolean): Message {
 const isProtocolField = (key: string) => STAGE2_FIELDS.some(field => field.key === key);
 function labelFor(key: string, isAr: boolean) {
   if (key === "studyProfile") return isAr ? "تفاصيل الدراسة ومواقعها" : "Study details and sites";
-  if (key.startsWith("declaration_")) return isAr ? "مراجعة الإقرارات" : "Review declarations";
   if (isProtocolField(key)) return stage2FieldLabel(key, isAr);
   return stage1FieldLabel(key === "questionnaire_file" ? "questionnaireFileUrl"
     : key === "retrospective_data_source" ? "retrospectiveDataSource" : key, isAr);
@@ -57,6 +57,7 @@ export default function ChatApplication() {
     introMessage(isAr),
   ]);
   const [missing, setMissing] = useState<string[] | null>(null);
+  const [fixes, setFixes] = useState<SubmissionBlocker[]>([]);
   const [lastError, setLastError] = useState<string | null>(null);
   const [manual, setManual] = useState(false);
   const fallback = useRef<HTMLDivElement>(null);
@@ -75,6 +76,7 @@ export default function ChatApplication() {
     pendingUserText.current = null;
     setMessages([introMessage(isAr)]);
     setMissing(null);
+    setFixes([]);
     setUpdated([]);
     setLastError(null);
     setManual(false);
@@ -100,6 +102,7 @@ export default function ChatApplication() {
       setMessages(history.data.messages);
     }
     setMissing(history.data.missing);
+    setFixes(history.data.fixes);
     hydrated.current = true;
   }, [history.data]);
 
@@ -131,6 +134,7 @@ export default function ChatApplication() {
       { role: "assistant", content: data.reply },
     ]);
     setMissing(data.missing);
+    setFixes(data.fixes ?? []);
     if (data.updatesApplied.length > 0) {
       setUpdated(data.updatesApplied);
       // Never initialize the editor from an earlier cached copy after a chat edit.
@@ -243,9 +247,9 @@ export default function ChatApplication() {
   const busy = sending || editingProfile;
   const required = new Set(missing);
   const protocolGaps = STAGE2_FIELDS.filter(({ key }) => required.has(key));
-  const hasDeclarations = missing?.some(key => key.startsWith("declaration_"));
   const studyGaps = missing?.filter(key => !isProtocolField(key) && !key.startsWith("declaration_")) ?? [];
-  const nextField = hasDeclarations ? "declaration_phase" : studyGaps[0] || protocolGaps[0]?.key;
+  // The declarations are confirmed on the last step, together with submission.
+  const nextField = studyGaps[0] || protocolGaps[0]?.key || fixes[0]?.field;
   const nextPath = nextField
     ? requirementPath(appId, nextField, isProtocolField(nextField) ? 2 : 1)
     : `/apply/${appId}/submit`;
@@ -295,7 +299,21 @@ export default function ChatApplication() {
                   {protocolGaps.slice(0, 3).map(field => isAr ? field.ar : field.en).join(isAr ? "، " : ", ")}
                 </p>
               )}
-              {(hasDeclarations || studyGaps.length > 0) && (
+              {fixes.length > 0 && (
+                <div className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-3">
+                  <p className="font-medium">{isAr ? "أصلح هذا قبل التقديم" : "Fix this before you submit"}</p>
+                  <ul className="mt-1 list-disc space-y-1 ps-5">
+                    {fixes.map(item => (
+                      <li key={item.field}>
+                        <button type="button" disabled={busy} className="text-start underline underline-offset-2" onClick={() => setLocation(requirementPath(appId, item.field, item.stage))}>
+                          {isAr ? item.messageAr : item.messageEn}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {studyGaps.length > 0 && (
                 <p className="text-xs text-muted-foreground">
                   {isAr ? "أكمل بيانات الدراسة والباحث في النموذج." : "Complete the study and investigator details in the form."}
                 </p>
@@ -337,7 +355,7 @@ export default function ChatApplication() {
               onEditingChange={setEditingProfile}
               onSaved={() => {
                 const fresh = utils.chatApplication.history.getData({ applicationId: appId });
-                if (fresh) setMissing(fresh.missing);
+                if (fresh) { setMissing(fresh.missing); setFixes(fresh.fixes); }
               }}
             />
           </div>

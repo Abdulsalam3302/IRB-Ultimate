@@ -1,7 +1,7 @@
 import { CheckCircle2, AlertTriangle, Lightbulb, Sparkles } from "lucide-react";
 import type { SubmissionQuality } from "@shared/submissionQuality";
 
-/** Instant pre-submission guidance. Recommendations only; submission is never blocked here. */
+/** Instant pre-submission guidance. Suggestions only. The checks that stop a submission are listed separately. */
 export function SubmissionQualityPanel({
   quality,
   appId,
@@ -20,8 +20,8 @@ export function SubmissionQualityPanel({
         : "Your application looks excellent"
       : quality.level === "good"
         ? isAr
-          ? "طلب جيد — بعض التحسينات ترفع جودته"
-          : "Good application — a few improvements will strengthen it"
+          ? "طلب جيد. بعض التحسينات ترفع جودته"
+          : "Good application. A few improvements will strengthen it"
         : isAr
           ? "تحسينات مقترحة قبل التقديم"
           : "Suggested improvements before you submit";
@@ -38,8 +38,8 @@ export function SubmissionQualityPanel({
           </h2>
           <p className="text-sm text-muted-foreground">
             {isAr
-              ? `اجتاز ${passed} من ${quality.items.length} من فحوص الجودة الشائعة لدى لجان أخلاقيات البحث. هذه توصيات للمساعدة ولا تمنع التقديم.`
-              : `${passed} of ${quality.items.length} common committee quality checks met. These are recommendations to help you — they never block submission.`}
+              ? `اجتاز ${passed} من ${quality.items.length} من فحوص الجودة الشائعة لدى لجان أخلاقيات البحث. هذه اقتراحات فقط.`
+              : `${passed} of ${quality.items.length} common committee quality checks met. These are suggestions only.`}
           </p>
         </div>
       </div>

@@ -409,10 +409,10 @@ const en: Record<string, string> = {
 
   // Status labels
   "status.draft": "Draft",
-  "status.stage1_pending": "Stage 1 Review",
-  "status.stage1_failed": "Stage 1 Failed",
-  "status.stage2_pending": "Stage 2 Review",
-  "status.stage2_failed": "Stage 2 Failed",
+  "status.stage1_pending": "Draft: basics",
+  "status.stage1_failed": "Draft: basics",
+  "status.stage2_pending": "Draft: study",
+  "status.stage2_failed": "Draft: study",
   "status.submitted": "Ready to Submit",
   "status.under_review": "Under Committee Review",
   "status.pending_admin": "Awaiting committee action",
@@ -474,19 +474,6 @@ const en: Record<string, string> = {
   "auth.serverUnavailable":
     "Sign-in is temporarily unavailable (API offline). Please try again shortly, or contact the platform owner.",
 
-  // Declaration Phase 0
-  "decl.title": "Declaration of Honesty & Consent",
-  "decl.desc": "Before proceeding with your IRB application, you must read and accept the following declarations. These reflect ethical standards aligned with NCBE guidelines, Helsinki, and ICH-GCP.",
-  "decl.honesty": "I declare that all information provided in this application is truthful, accurate, and complete to the best of my knowledge.",
-  "decl.nbce": "I confirm that I hold a valid NCBE certification or equivalent bioethics training certification.",
-  "decl.consent": "I confirm that all participants will be provided with clear, understandable informed consent documents and that their participation will be voluntary.",
-  "decl.policy": "I have read and accept the IRB Review Platform Usage Policy and Terms of Service, and I agree to comply with all applicable regulations.",
-  "decl.uploadCert": "Evidence of research ethics training",
-  "decl.uploadCertDesc": "Provide current proof of research ethics training for the committee. If you supply it separately, confirm the approved channel with the committee.",
-  "decl.allRequired": "All declarations must be accepted to proceed.",
-  "decl.proceed": "Accept & Proceed to Stage 1",
-  "decl.phase": "Phase 0 of 3",
-  "decl.subtitle": "Declaration & Consent",
 
   // Retraction
   "retract.title": "IRB Approval Retracted",
@@ -496,7 +483,7 @@ const en: Record<string, string> = {
   "retract.downloadCert": "Download withdrawal extract",
 
   // Status additions
-  "status.declaration_pending": "Declaration Phase",
+  "status.declaration_pending": "Draft: basics",
   "status.retracted": "Retracted",
   "status.hidden": "Hidden",
 };
@@ -838,10 +825,10 @@ const ar: Record<string, string> = {
 
   // Status labels
   "status.draft": "مسودة",
-  "status.stage1_pending": "مراجعة المرحلة 1",
-  "status.stage1_failed": "فشل المرحلة 1",
-  "status.stage2_pending": "مراجعة المرحلة 2",
-  "status.stage2_failed": "فشل المرحلة 2",
+  "status.stage1_pending": "مسودة: الأساسيات",
+  "status.stage1_failed": "مسودة: الأساسيات",
+  "status.stage2_pending": "مسودة: الدراسة",
+  "status.stage2_failed": "مسودة: الدراسة",
   "status.submitted": "جاهز للتقديم",
   "status.under_review": "قيد مراجعة اللجنة",
   "status.pending_admin": "بانتظار إجراء اللجنة",
@@ -903,19 +890,6 @@ const ar: Record<string, string> = {
   "auth.serverUnavailable":
     "تسجيل الدخول غير متاح مؤقتًا (الخادم غير متصل). حاول لاحقًا أو تواصل مع مالك المنصة.",
 
-  // Declaration Phase 0
-  "decl.title": "إقرار الصدق والموافقة",
-  "decl.desc": "قبل المتابعة في طلب IRB، يجب قراءة وقبول الإقرارات التالية. تعكس معايير أخلاقية متوافقة مع إرشادات NCBE وهلسنكي وICH-GCP.",
-  "decl.honesty": "أقر بأن جميع المعلومات المقدمة في هذا الطلب صادقة ودقيقة وكاملة على حد علمي.",
-  "decl.nbce": "أؤكد أنني أحمل شهادة NCBE سارية أو شهادة تدريب أخلاقيات حيوية معادلة.",
-  "decl.consent": "أؤكد أن جميع المشاركين سيتم تزويدهم بوثائق موافقة مستنيرة واضحة ومفهومة وأن مشاركتهم ستكون طوعية.",
-  "decl.policy": "لقد قرأت وأقبل سياسة استخدام منصة مراجعة IRB وشروط الخدمة، وأوافق على الامتثال لجميع اللوائح المعمول بها.",
-  "decl.uploadCert": "إثبات التدريب في أخلاقيات البحث",
-  "decl.uploadCertDesc": "أرفق إثباتًا ساريًا لاجتياز دورة أخلاقيات البحث. إذا قدّمته بشكل منفصل، فتحقّق من القناة المعتمدة لدى اللجنة.",
-  "decl.allRequired": "يجب قبول جميع الإقرارات للمتابعة.",
-  "decl.proceed": "قبول والمتابعة إلى المرحلة 1",
-  "decl.phase": "المرحلة 0 من 3",
-  "decl.subtitle": "الإقرار والموافقة",
 
   // Retraction
   "retract.title": "تم سحب موافقة IRB",
@@ -925,7 +899,7 @@ const ar: Record<string, string> = {
   "retract.downloadCert": "تنزيل مستخرج سحب الموافقة",
 
   // Status additions
-  "status.declaration_pending": "مرحلة الإقرار",
+  "status.declaration_pending": "مسودة: الأساسيات",
   "status.retracted": "تم السحب",
   "status.hidden": "مخفي",
 };

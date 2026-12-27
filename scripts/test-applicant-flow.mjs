@@ -81,6 +81,8 @@ const appTemplate = {
 const ready = {
   submissionRevision: appTemplate.submissionRevision,
   canSubmit: true,
+  readyToConfirm: true,
+  fixes: [],
   missingFields: [],
   blockers: [],
   alreadySubmitted: false,
@@ -109,6 +111,10 @@ const sourceFiles = [
   "shared/studyProfile.ts",
   "client/src/pages/ApplyStage2.tsx",
   "client/src/pages/SubmitApplication.tsx",
+  "client/src/components/FormalSubmission.tsx",
+  "client/src/components/ApplySteps.tsx",
+  "client/src/components/CoAuthors.tsx",
+  "shared/submissionQuality.ts",
   "client/src/pages/PasswordRecovery.tsx",
   "client/src/lib/draftSaver.ts",
   "client/src/hooks/useStage2Draft.ts",
@@ -216,11 +222,8 @@ async function fixture(lang, options = {}) {
     suggestions: 0,
     submissions: 0,
     stage1Saves: 0,
-    stage1Reviews: 0,
-    stage1Enhancements: 0,
     turns: [],
     uploads: [],
-    declarations: [],
     procedures: [],
     errors: [],
     unexpected: [],
@@ -300,6 +303,7 @@ async function fixture(lang, options = {}) {
             data = {
               messages: [{ role: "user", content: "Synthetic first turn" }, { role: "assistant", content: "Describe your protocol" }],
               missing: ["declaration_phase", "declaration_honesty", "methodology"],
+              fixes: state.fixes ?? [],
               editable: state.app.status !== "under_review",
             };
           } else if (name === "chatApplication.sendMessage") {
@@ -314,11 +318,7 @@ async function fixture(lang, options = {}) {
               },
             };
             state.app.methodology = "Updated protocol answer";
-            data = { reply: "Synthetic assistant response", updatesApplied: ["methodology"], missing: ["declaration_phase", "declaration_honesty"] };
-          } else if (name === "application.saveDeclaration") {
-            state.declarations.push(args);
-            Object.assign(state.app, args, { declarationCompletedAt: new Date().toISOString() });
-            data = { success: true };
+            data = { reply: "Synthetic assistant response", updatesApplied: ["methodology"], missing: ["declaration_phase", "declaration_honesty"], fixes: [] };
           } else if (name === "application.uploadFile") {
             state.uploads.push(args.fileName);
             await pause(250);
@@ -392,39 +392,15 @@ async function fixture(lang, options = {}) {
               alreadySubmitted: true,
             };
             data = { assignedMembers: 0, success: true };
-          } else if (name === "application.saveStage1") {
+          } else if (name === "application.saveDraft") {
             state.stage1Saves++;
+            if (state.basicsFail) return { error: { json: { message: "Synthetic unavailable", code: -32603, data: { code: "INTERNAL_SERVER_ERROR", httpStatus: 503, path: name } } } };
             Object.assign(state.app, args);
             data = { success: true };
-          } else if (name === "application.aiEnhanceStage1") {
-            state.stage1Enhancements++;
-            await pause(650);
-            const fields = {
-              researchTitle: "AI proposed title",
-              piInstitution: "AI proposed institution",
-            };
-            Object.assign(state.app, fields);
-            data = {
-              fields,
-              review: {
-                status: "completed",
-                score: 60,
-                passed: false,
-                feedback: "Synthetic advisory assessment",
-                recommendations: [],
-                issues: [],
-                fieldScores: [],
-              },
-            };
-          } else if (name === "application.runStage1Review") {
-            state.stage1Reviews++;
-            data = {
-              status: "unavailable",
-              score: null,
-              passed: false,
-              issues: [],
-              recommendations: [],
-            };
+          } else if (name === "application.saveStudyProfile") {
+            state.app.studyProfile = args.studyProfile;
+            state.app.studyProfileJson = JSON.stringify(args.studyProfile);
+            data = { success: true, studyProfileJson: state.app.studyProfileJson };
           } else if (name === "aiSwarm.amOwner") data = { isOwner: state.viewer?.isOwner === true };
           else if (name === "notifications.getUnreadCount") data = 0;
           else data = [];
@@ -516,33 +492,30 @@ try {
         (await page.getByText("12 / 12", { exact: true }).count()) === 1);
       check(`${lang} chat fits mobile width`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
       await page.screenshot({ path: path.join(output, `${lang}-chat.png`), fullPage: true });
-      await page.getByRole("button", { name: isAr ? "مراجعة الإقرارات" : "Review declarations", exact: true }).click();
-      await page.locator("#honesty").waitFor();
-      check(`${lang} late-stage chatbot drafts can complete missing declarations without preselection`,
-        (await page.getByRole("checkbox", { checked: false }).count()) === 4 && state.declarations.length === 0);
-      for (const key of ["honesty", "nbce", "consent", "policy"]) await page.locator(`#${key}`).click();
-      await page.getByRole("button", { name: isAr ? "قبول والمتابعة إلى المرحلة 1" : "Accept & Proceed to Stage 1" }).click();
-      await page.waitForURL("**/apply/42/stage1");
+      check(`${lang} chat leads to the last step, where the declarations are`,
+        await page.getByRole("button", { name: isAr ? "مراجعة الطلب قبل التقديم" : "Review before submitting", exact: true }).isEnabled());
+      await page.getByRole("button", { name: isAr ? "بيانات الباحث الرئيس والمؤسسة" : "PI and institution details", exact: true }).click();
+      await page.waitForURL("**/apply/42/stage1*");
+      check(`${lang} the first step never asks for a review path`, (await page.locator("#irbCategory").count()) === 0);
       await page.locator("#piEmail").fill("invalid");
       const next = page.getByRole("button", {
-        name: isAr ? "حفظ ومتابعة إلى المرحلة الثانية" : "Save and continue to Stage 2",
+        name: isAr ? "التالي: الدراسة" : "Next: the study",
         exact: true,
       });
       await next.click();
-      check(`${lang} invalid PI email is identified before saving`,
-        state.stage1Saves === 0 && await page.locator("#piEmail").evaluate(node => document.activeElement === node));
+      check(`${lang} invalid PI email is identified before moving on`,
+        page.url().includes("/stage1") && state.app.piEmail === user.email && await page.locator("#piEmail").evaluate(node => document.activeElement === node));
       await page.locator("#piEmail").fill(user.email);
       await next.click();
       await page.locator("#methodology").waitFor();
-      check(`${lang} explicit attestations and chat changes survive switching to the traditional form`,
-        state.declarations.length === 1 && state.app.declarationHonesty &&
+      check(`${lang} chat changes survive switching to the traditional form`,
         (await page.locator("#methodology").inputValue()) === "Updated protocol answer");
       await page.locator("#sampleSize").fill("[MISSING]");
       await page.getByRole("button", { name: isAr ? "إكمال الحقل التالي «حجم العينة»" : "Continue with sample size" }).click();
       check(`${lang} unresolved placeholders lead to the corresponding control`,
         await page.locator("#sampleSize").evaluate(node => node === document.activeElement));
       await page.locator("#sampleSize").fill("Updated size");
-      await page.getByRole("button", { name: isAr ? "المرحلة 1" : "Stage 1", exact: true }).click();
+      await page.getByRole("button", { name: isAr ? "الأساسيات" : "Basics", exact: true }).click();
       await next.click();
       await page.locator("#sampleSize").waitFor();
       check(`${lang} saved protocol survives in-app stage switching`,
@@ -579,9 +552,12 @@ try {
       await f.navigate("/chat-apply?id=42");
       check(`${lang} submitted chat remains readable without new sends`, (await page.locator("textarea").count()) === 0 &&
         await page.getByText("Synthetic first turn").isVisible());
+      state.readiness = { ...ready, canSubmit: false, readyToConfirm: false, alreadySubmitted: true };
       await f.navigate("/apply/42/declaration");
-      await page.waitForURL("**/application/42");
-      check(`${lang} submitted records route to status without declarations`, state.declarations.length === 0);
+      await page.waitForURL("**/apply/42/submit*");
+      check(`${lang} an old declaration link on a submitted record shows its status only`,
+        await page.getByRole("button", { name: isAr ? "متابعة حالة الطلب" : "View application status" }).isVisible() &&
+        (await page.locator("#formal-declarations").count()) === 0 && state.submissions === 0);
       await f.finish("locked declarations and chat");
     }
     {
@@ -589,6 +565,7 @@ try {
       const { page, state } = f;
       state.app.researchType = isAr ? "clinical_trial" : "observational";
       await f.navigate("/apply/42/stage1");
+      await page.locator("summary").filter({ hasText: isAr ? "تفاصيل ومرفقات اختيارية" : "Optional details and files" }).click();
       const sites = page.locator("#studyProfile");
       await sites.getByRole("button", {name: isAr ? "إضافة تفاصيل الدراسة" : "Add study details"}).click();
       await sites.getByLabel(isAr ? "نطاق الدراسة" : "Study scope", {exact:true}).selectOption("international");
@@ -614,10 +591,11 @@ try {
       await page.locator("#supplementary-upload").setInputFiles(["a", "b"].map(label =>
         ({name: `${label}.txt`, mimeType: "text/plain", buffer: Buffer.from("Synthetic file") })));
       const next = page.getByRole("button", {
-        name: isAr ? "حفظ ومتابعة إلى المرحلة الثانية" : "Save and continue to Stage 2", exact: true,
+        name: isAr ? "التالي: الدراسة" : "Next: the study", exact: true,
       });
       await page.waitForFunction(() => document.body.innerText.includes("a.txt"));
       check(`${lang} stage progression waits for all uploads`, await next.isDisabled());
+      await page.waitForFunction(() => document.body.innerText.includes("b.txt"));
       await next.click();
       await page.waitForURL("**/apply/42/stage2");
       check(`${lang} both supplementary references retained in order`,
@@ -764,10 +742,12 @@ try {
           () => document.documentElement.scrollWidth <= innerWidth + 1
         )
       );
+      await page.setViewportSize({ width: 1280, height: 844 });
       await page.screenshot({
-        path: path.join(output, `${lang}-stage2-initial.png`),
+        path: path.join(output, `${lang}-stage2-1280.png`),
         fullPage: true,
       });
+      await page.setViewportSize({ width: 390, height: 844 });
       check(
         `${lang} actual styled form control usable`,
         await page
@@ -848,13 +828,13 @@ try {
       );
       await page
         .getByRole("button", {
-          name: isAr ? "متابعة إلى التقديم" : "Continue to submission",
+          name: isAr ? "التالي: التقديم" : "Next: submit",
           exact: true,
         })
         .click();
       await page.waitForURL("**/apply/42/submit");
       const final = page.getByRole("button", {
-        name: isAr ? "تقديم الطلب للمراجعة" : "Submit application for review",
+        name: isAr ? "تقديم الطلب" : "Submit application",
         exact: true,
       });
       await final.waitFor();
@@ -865,10 +845,14 @@ try {
         (await consent.isVisible()) && !(await consent.isChecked()) && await final.isDisabled()
       );
       await consent.check();
+      check(`${lang} the declarations are a separate, unticked confirmation`,
+        !(await page.locator("#formal-declarations").isChecked()) && await final.isDisabled());
+      await page.locator("#formal-declarations").check();
       check(
         `${lang} complete application can submit without AI score`,
         (await final.isEnabled()) && state.submissions === 0
       );
+      await page.locator("summary").filter({ hasText: isAr ? "اقتراحات لتقوية طلبك" : "Ways to strengthen it" }).click();
       check(
         `${lang} quality tips guide without blocking submission`,
         (await page
@@ -887,10 +871,11 @@ try {
             .getAttribute("href")) === "/apply/42/stage2#sampleSize" &&
           (await final.isEnabled())
       );
-      await page.screenshot({
-        path: path.join(output, `${lang}-submit.png`),
-        fullPage: true,
-      });
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        check(`${lang} submit step fits at ${width}px`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        await page.screenshot({ path: path.join(output, `${lang}-submit-${width}.png`), fullPage: true });
+      }
       await final.evaluate(button => {
         button.click();
         button.click();
@@ -898,16 +883,16 @@ try {
       await page.waitForURL("**/application/42");
       check(
         `${lang} final submission includes consent and the confirmed revision exactly once`,
-        state.submissions === 1 && state.submission.allowAiScreening === true &&
+        state.submissions === 1 && state.submission.allowAiScreening === true && state.submission.declarations === true &&
           state.submission.revision === ready.submissionRevision
       );
       check(
-        `${lang} zero assigned reviewers truthfully queued`,
+        `${lang} the confirmation states only that it was submitted`,
         (await page
           .getByText(
             isAr
-              ? "تم تقديم الطلب وأُضيف إلى قائمة انتظار المراجعة البشرية."
-              : "Application submitted and queued for human review.",
+              ? "تم تقديم طلبك."
+              : "Your application is submitted.",
             { exact: true }
           )
           .count()) === 1
@@ -918,14 +903,6 @@ try {
       const f = await fixture(lang);
       const { page, state } = f;
       await f.navigate("/apply/42/stage2");
-      await page
-        .locator("summary")
-        .filter({
-          hasText: isAr
-            ? "أدوات ومرفقات اختيارية"
-            : "Optional tools and attachments",
-        })
-        .click();
       await page.locator("#suggest-target").selectOption("methodology");
       await page
         .getByRole("button", {
@@ -1180,7 +1157,7 @@ try {
       await page.locator("#methodology").fill("Keep my unsaved protocol");
       await page
         .getByRole("button", {
-          name: isAr ? "متابعة إلى التقديم" : "Continue to submission",
+          name: isAr ? "التالي: التقديم" : "Next: submit",
           exact: true,
         })
         .click();
@@ -1247,91 +1224,42 @@ try {
     {
       const f = await fixture(lang);
       const { page, state } = f;
-      state.app.stage1AiScore = 50;
-      state.app.stage1AiFeedback = JSON.stringify({
-        status: "completed",
-        score: 50,
-        passed: false,
-        feedback: "Synthetic advisory assessment",
-        recommendations: [],
-        issues: [],
-        fieldScores: [],
-      });
+      Object.assign(state.app, { researchTitle: "", researchType: null, piDepartment: "" });
       await f.navigate("/apply/42/stage1");
-      await page.locator("#researchTitle").fill("Original human title");
-      await page
-        .getByRole("button", {
-          name: isAr ? "تحسين AI" : "AI Enhance",
-          exact: true,
-        })
-        .click();
-      await pause(200);
-      await page
-        .locator("#researchTitle")
-        .fill("Typed while enhancement pending");
-      await page
-        .getByText(
-          isAr ? "أعد المراجعة قبل التقديم" : "Please review before submitting",
-          { exact: true }
-        )
-        .waitFor();
-      check(
-        `${lang} Stage1 enhancement starts from saved current facts`,
-        state.stage1Saves === 1 && state.stage1Enhancements === 1
-      );
-      check(
-        `${lang} Stage1 enhancement preserves typing made while waiting`,
-        (await page.locator("#researchTitle").inputValue()) ===
-          "Typed while enhancement pending" &&
-          (await page.locator("#piInstitution").inputValue()) ===
-            "AI proposed institution"
-      );
-      await page
-        .locator("#piInstitution")
-        .fill("New human institutional correction");
-      await page
-        .getByRole("button", {
-          name: isAr ? "تراجع عن التحسين" : "Undo AI enhance",
-          exact: true,
-        })
-        .click();
-      check(
-        `${lang} undo only reverses AI edits without erasing newer human corrections`,
-        (await page.locator("#researchTitle").inputValue()) ===
-          "Typed while enhancement pending" &&
-          (await page.locator("#piInstitution").inputValue()) ===
-            "New human institutional correction"
-      );
-      await f.finish("Stage1 enhancement race");
-    }
-    {
-      const f = await fixture(lang);
-      const { page, state } = f;
-      state.app.stage1AiScore = 0;
-      state.app.stage1AiFeedback = appTemplate.stage2AiFeedback;
-      await f.navigate("/apply/42/stage1");
-      await page.locator("#researchTitle").waitFor();
-      check(
-        `${lang} Stage1 outage has no zero or punitive override`,
-        (await page.locator('[data-testid="ai-review-score"]').count()) === 0 &&
-          !/RED FLAGGED|100\/100|suspended|Major Revision/.test(
-            await page.locator("body").innerText()
-          )
-      );
-      await page
-        .getByRole("button", {
-          name: isAr
-            ? "حفظ ومتابعة إلى المرحلة الثانية"
-            : "Save and continue to Stage 2",
-          exact: true,
-        })
-        .click();
+      const next = page.getByRole("button", { name: isAr ? "التالي: الدراسة" : "Next: the study", exact: true });
+      await next.click();
+      check(`${lang} the first unanswered basic is focused and explained`,
+        await page.locator("#researchType").evaluate(node => node === document.activeElement) &&
+        (await page.getByRole("alert").count()) === 3 && page.url().includes("/stage1") && state.stage1Saves === 0);
+      await page.locator("#researchType").selectOption("survey_questionnaire");
+      await page.locator("#researchTitle").fill("Sleep quality of nurses in Riyadh");
+      await page.waitForFunction(() => /All changes saved|كل التغييرات محفوظة/.test(document.querySelector("#draft-save-status")?.textContent || ""));
+      check(`${lang} basics save by themselves, without a review path or a model call`,
+        state.app.researchTitle === "Sleep quality of nurses in Riyadh" && state.app.researchType === "survey_questionnaire" &&
+        state.stage1Saves >= 1 && !state.procedures.some(name => /Review$|aiAuto|aiResolve/.test(name)));
+      check(`${lang} a survey asks for its questionnaire`, await page.locator("#questionnaireFileUrl").isVisible());
+      await page.locator("#piEmail").fill("half@");
+      await page.locator("#piDepartment").fill("Nursing");
+      await page.waitForFunction(() => /All changes saved|كل التغييرات محفوظة/.test(document.querySelector("#draft-save-status")?.textContent || ""));
+      check(`${lang} a half-typed email does not hold back other answers`,
+        state.app.piDepartment === "Nursing" && state.app.piEmail === user.email);
+      await page.locator("#piEmail").fill(user.email);
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        check(`${lang} basics fit at ${width}px`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        await page.screenshot({ path: path.join(output, `${lang}-basics-${width}.png`), fullPage: true });
+      }
+      state.basicsFail = true;
+      await page.locator("#researchTitle").fill("Sleep quality of nurses in Jeddah");
+      await next.click();
+      await page.getByRole("button", { name: isAr ? "إعادة الحفظ" : "Save again" }).waitFor();
+      check(`${lang} a failed save keeps the page and the text`, page.url().includes("/stage1") &&
+        (await page.locator("#researchTitle").inputValue()) === "Sleep quality of nurses in Jeddah");
+      state.basicsFail = false;
+      await next.click();
       await page.waitForURL("**/apply/42/stage2");
-      check(
-        `${lang} Stage1 next saves without model or score gate`,
-        state.stage1Saves === 1 && state.stage1Reviews === 0
-      );
-      await f.finish("Stage1 advisory progression");
+      check(`${lang} the next step opens after the save succeeds`, state.app.researchTitle === "Sleep quality of nurses in Jeddah");
+      await f.finish("basics autosave");
     }
     {
       const f = await fixture(lang);
@@ -1339,33 +1267,32 @@ try {
       state.readiness = {
         ...ready,
         canSubmit: false,
+        readyToConfirm: false,
         missingFields: [
-          {
-            field: "methodology",
-            stage: 2,
-            labelEn: "Study design and methodology",
-            labelAr: "تصميم الدراسة ومنهجيتها",
-          },
+          { field: "declaration_honesty", stage: 1, labelEn: "Accuracy declaration", labelAr: "إقرار صحة المعلومات" },
+          { field: "methodology", stage: 2, labelEn: "Study design and methodology", labelAr: "تصميم الدراسة ومنهجيتها" },
+        ],
+        fixes: [
+          { code: "sample_size", field: "sampleSize", stage: 2, messageEn: "Sample size: give a number.", messageAr: "حجم العينة: اذكر عدداً." },
         ],
       };
       await f.navigate("/apply/42/submit");
-      const link = page.getByRole("link", {
-        name: isAr ? "تصميم الدراسة ومنهجيتها" : "Study design and methodology",
-        exact: true,
-      });
+      const link = page.getByRole("link", { name: isAr ? /تصميم الدراسة ومنهجيتها/ : /Study design and methodology/ });
       await link.waitFor();
+      const box = page.locator('section[aria-labelledby="to-fix"]');
       check(
-        `${lang} named missing field and submission disabled`,
+        `${lang} missing answers and problems are listed together and submission is disabled`,
         (await link.getAttribute("href")) === "/apply/42/stage2#methodology" &&
-          (await page
-            .getByRole("button", {
-              name: isAr
-                ? "تقديم الطلب للمراجعة"
-                : "Submit application for review",
-              exact: true,
-            })
-            .isDisabled())
+          (await box.getByRole("link").count()) === 2 &&
+          !/declaration|إقرار/i.test(await box.innerText()) &&
+          (await page.locator("#formal-declarations").isDisabled()) &&
+          (await page.getByRole("button", { name: isAr ? "تقديم الطلب" : "Submit application", exact: true }).isDisabled())
       );
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        check(`${lang} fix list fits at ${width}px`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        await page.screenshot({ path: path.join(output, `${lang}-fixes-${width}.png`), fullPage: true });
+      }
       await link.click();
       await page.locator("#methodology").waitFor();
       await pause(100);
@@ -1375,7 +1302,25 @@ try {
           .locator("#methodology")
           .evaluate(node => document.activeElement === node)
       );
+      await page.locator("#methodology").fill("asdf asdf asdf");
+      await page.locator("#sampleSize").focus();
+      await page.locator("#methodology-help").getByRole("status").waitFor();
+      check(`${lang} an unreadable answer is explained next to the field`,
+        /cannot be read|غير مفهوم/.test(await page.locator("#methodology-help").innerText()));
       await f.finish("readiness requirements");
+    }
+    {
+      const f = await fixture(lang, { fixes: [
+        { code: "sample_size", field: "sampleSize", stage: 2, messageEn: "Sample size: give a number.", messageAr: "حجم العينة: اذكر عدداً." },
+      ] });
+      const { page } = f;
+      await f.navigate("/chat-apply?id=42");
+      const fix = page.getByRole("button", { name: isAr ? "حجم العينة: اذكر عدداً." : "Sample size: give a number." });
+      await fix.waitFor();
+      await fix.click();
+      await page.waitForURL("**/apply/42/stage2#sampleSize");
+      check(`${lang} chat shows the same problems and opens the field`, true);
+      await f.finish("chat blockers");
     }
     {
       const f = await fixture(lang, { recoveryAvailable: false });

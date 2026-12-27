@@ -1,0 +1,16 @@
+import { z } from "zod";
+import { router, staffProcedure } from "../_core/trpc";
+import { decideQuickly, decisionCard, quickDecisionInput } from "./quickDecision";
+import { announceDecision } from "./announceDecision";
+
+/** Fast review. One screen, one tap. */
+export const decideRouter = router({
+  card: staffProcedure.input(z.object({ applicationId: z.number().int().positive() }).strict())
+    .query(({ ctx, input }) => decisionCard(ctx.user.id, input.applicationId)),
+  act: staffProcedure.input(quickDecisionInput).mutation(async ({ ctx, input }) => {
+    const result = await decideQuickly(ctx.user.id, input);
+    if (!result.final) return { final: false as const, votes: result.votes, needed: result.needed };
+    const announced = await announceDecision(result.app);
+    return { final: true as const, votes: result.votes, needed: result.needed, ...announced };
+  }),
+});

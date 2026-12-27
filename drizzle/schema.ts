@@ -32,6 +32,8 @@ export const committeeMembers = mysqlTable("committee_members", {
   specialization: varchar("specialization", { length: 255 }),
   title: varchar("title", { length: 128 }),
   institution: varchar("institution", { length: 255 }),
+  // NULL is the main committee. A seat never reaches another committee's work.
+  institutionId: int("institutionId"),
   isSenior: boolean("isSenior").default(false).notNull(),
   isActive: boolean("isActive").default(true).notNull(),
   qualificationReference: text("qualificationReference"),
@@ -54,6 +56,8 @@ export const applications = mysqlTable("applications", {
   id: int("id").autoincrement().primaryKey(),
   applicantId: int("applicantId").notNull(),
   irbNumber: varchar("irbNumber", { length: 64 }).unique(),
+  // The committee chosen by the applicant. NULL is the main committee.
+  institutionId: int("institutionId"),
 
   // Status workflow (added retracted, hidden)
   status: mysqlEnum("status", [
@@ -101,6 +105,10 @@ export const applications = mysqlTable("applications", {
     "expedited",
     "exempt",
   ]),
+  // Review path from the AI swarm and the safety rules. irbCategory keeps
+  // what the applicant submitted until a decision records the final path.
+  aiCategory: mysqlEnum("aiCategory", ["full_board", "expedited", "exempt"]),
+  aiCategoryReason: text("aiCategoryReason"),
   researchTitle: text("researchTitle"),
   principalInvestigator: varchar("principalInvestigator", { length: 255 }),
   piEmail: varchar("piEmail", { length: 320 }),
@@ -161,6 +169,10 @@ export const applications = mysqlTable("applications", {
   approvedAt: timestamp("approvedAt"),
   humanDecisionByUserId: int("humanDecisionByUserId"),
   humanDecisionAt: timestamp("humanDecisionAt"),
+  // How the decision was actually taken. Printed on the certificate.
+  decisionMethod: varchar("decisionMethod", { length: 32 }),
+  decisionSignerName: varchar("decisionSignerName", { length: 160 }),
+  decisionCommittee: varchar("decisionCommittee", { length: 200 }),
   retractedAt: timestamp("retractedAt"),
   retractedByUserId: int("retractedByUserId"),
 

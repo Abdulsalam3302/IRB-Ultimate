@@ -1,6 +1,7 @@
 import { handlingTargetMinutes } from "../shared/decisionTiming";
 import { availableWork, assertActionable, notifyPool, notifyAdministrators } from "./services/workControl";
 import { workClaims } from "../drizzle/workSchema";
+import { seatCovers } from "./services/tenant";
 import { committeeVote, type CommitteeVote } from "../shared/committeeVote";
 import { canAssessAnonymousRecords, canOfferExpedited } from "./services/expeditedEligibility";
 import { draftRevision, formalSubmissionRevision } from "./services/submissionRevision";
@@ -653,7 +654,7 @@ export async function submitApplicationForReview(applicationId: number, applican
     await tx.delete(workClaims).where(eq(workClaims.applicationId, applicationId));
     const nextStatus = "pending_admin" as const;
     await notifyPool(tx, applicantId, applicationId);
-    await tx.update(applications).set({ status: nextStatus, submittedAt: now, humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null, ...(app.submittedAt ? { submissionCount: sql`${applications.submissionCount} + 1` } : {}) }).where(eq(applications.id, applicationId));
+    await tx.update(applications).set({ status: nextStatus, submittedAt: now, humanDecisionAt: null, humanDecisionByUserId: null, rejectionReason: null, adminNotes: null, aiCategory: null, aiCategoryReason: null, decisionMethod: null, decisionSignerName: null, decisionCommittee: null, ...(app.submittedAt ? { submissionCount: sql`${applications.submissionCount} + 1` } : {}) }).where(eq(applications.id, applicationId));
     const [version] = await tx.select({ max: sql<number>`COALESCE(MAX(${applicationVersions.version}), 0)` }).from(applicationVersions).where(eq(applicationVersions.applicationId, applicationId));
     const snapshot = Object.fromEntries([...GATEWAY_FIELDS, ...STAGE2_FIELDS, "studyProfileJson", "nbceCertificateUrl",
       "declarationCompletedAt", "declarationHonesty", "declarationNbceCertification",
@@ -682,7 +683,7 @@ export async function retractApprovedStudy(input: {
     const [actor] = await tx.select({user: users, seat: committeeMembers}).from(users)
       .innerJoin(committeeMembers, eq(committeeMembers.userId,users.id))
       .where(and(eq(users.id,input.actorUserId),eq(committeeMembers.isActive,true))).limit(1).for("update");
-    if (!actor || (actor.user.role !== "admin" && !actor.seat.isSenior) || actor.user.id === app.applicantId ||
+    if (!actor || (actor.user.role !== "admin" && (!actor.seat.isSenior || !seatCovers(actor.seat, app))) || actor.user.id === app.applicantId ||
         !actor.seat.appointedAt || (actor.seat.qualificationReference?.trim().length ?? 0) < 10 ||
         ["digital_reviewer","deleted"].includes(actor.user.loginMethod ?? "") || actor.user.openId.startsWith("digital-reviewer:")) {
       throw new TRPCError({ code:"FORBIDDEN", message:"Independent appointed decision maker required." });
@@ -763,7 +764,7 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     const [actor] = await tx.select({ user: users, member: committeeMembers }).from(users)
       .innerJoin(committeeMembers, eq(committeeMembers.userId, users.id))
       .where(and(eq(users.id, input.actorUserId), eq(committeeMembers.isActive, true), sql`${committeeMembers.appointedAt} IS NOT NULL`, sql`CHAR_LENGTH(TRIM(COALESCE(${committeeMembers.qualificationReference}, ''))) >= 10`)).limit(1).for("update");
-    if (!actor || (actor.user.role !== "admin" && !actor.member.isSenior) || actor.user.loginMethod === "deleted" || actor.user.loginMethod === "digital_reviewer" || actor.user.openId.startsWith("digital-reviewer:") || actor.user.id === app.applicantId) {
+    if (!actor || (actor.user.role !== "admin" && !actor.member.isSenior) || actor.user.loginMethod === "deleted" || actor.user.loginMethod === "digital_reviewer" || actor.user.openId.startsWith("digital-reviewer:") || actor.user.id === app.applicantId || (actor.user.role !== "admin" && !seatCovers(actor.member, app))) {
       throw new TRPCError({ code: "FORBIDDEN", message: "An independent, appointed senior committee member must record the decision." });
     }
     if (!["under_review", "pending_admin"].includes(app.status) || !app.submittedAt) throw new TRPCError({ code: "CONFLICT", message: "A decision can only be made on a submitted application awaiting human review." });
@@ -851,7 +852,7 @@ export async function finalizeApplicationDecision(input: DecisionReferences & {
     // and register must show the actual review route selected by the signer.
     const boardApproval = signed || (input.decisionBasis === "minutes" && input.decision === "approved");
     const finalCategory = expedited ? "expedited" : boardApproval ? "full_board" : app.irbCategory;
-    await tx.update(applications).set({ status, irbNumber, irbCategory: finalCategory, humanDecisionAt: new Date(), humanDecisionByUserId: input.actorUserId, adminNotes: input.notes || null, approvedAt: input.decision === "approved" ? new Date() : null, rejectionReason: input.decision === "rejected" ? input.notes || "Application rejected by the human committee" : null, certificateUrl: null }).where(eq(applications.id, app.id));
+    await tx.update(applications).set({ status, irbNumber, irbCategory: finalCategory, humanDecisionAt: new Date(), humanDecisionByUserId: input.actorUserId, decisionMethod: expedited ? "expedited_review" : actor.user.role === "admin" && !signed && input.decisionBasis !== "minutes" ? "administrator" : signed || input.decisionBasis === "minutes" ? "committee_minutes" : "senior", decisionSignerName: actor.user.name?.slice(0, 160) || null, decisionCommittee: input.issuingInstitution.trim(), adminNotes: input.notes || null, approvedAt: input.decision === "approved" ? new Date() : null, rejectionReason: input.decision === "rejected" ? input.notes || "Application rejected by the human committee" : null, certificateUrl: null }).where(eq(applications.id, app.id));
     await tx.update(reviewAssignments).set({ status: "expired" }).where(and(eq(reviewAssignments.applicationId, app.id), eq(reviewAssignments.status, "pending")));
     await tx.delete(workClaims).where(eq(workClaims.applicationId, app.id));
     // Inform appointed members of expedited approvals in the same commit as

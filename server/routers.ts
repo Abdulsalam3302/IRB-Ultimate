@@ -38,6 +38,8 @@ import { reassignExpiredReviews } from "./services/reviewSla";
 import { ownerStatistics } from "./services/ownerStatistics";
 import { advisoryEnabled, draftOnly as intakeIsRestricted } from "./services/intake";
 import { advisoryQueue, advisoryStatus, submitAdvisory, respondAdvisory } from "./services/advisory";
+import { announceDecision } from "./services/announceDecision";
+import { decideRouter } from "./services/decisionRouter";
 import { committeeVote } from "../shared/committeeVote";
 import { screeningConsent } from "../shared/submissionConsent";
 import { formalSubmissionRevision } from "./services/submissionRevision";
@@ -1306,24 +1308,6 @@ const reviewRouter = router({
 
 // ─── Admin Router ───────────────────────────────────────────────────────────
 
-async function storeDecisionCertificate(app: Awaited<ReturnType<typeof db.finalizeApplicationDecision>>) {
-  let certificateUrl: string | null = null;
-  try {
-    certificateUrl = await saveDecisionCopy(app);
-  } catch (error) {
-    console.error("[Certificate] Decision recorded; PDF generation requires retry", safeLogError(error));
-  }
-  try {
-    if (app.status === "approved" && app.irbNumber) {
-      await emailService.notifyAdminApproved(app.applicantId, app.id, app.irbNumber);
-      if (certificateUrl) await emailService.notifyCertificateIssued(app.applicantId, app.id, app.irbNumber);
-    } else {
-      await emailService.notifyAdminRejected(app.applicantId, app.id);
-    }
-  } catch { /* Decision is durable; notifications are best effort. */ }
-  return { success: true, irbNumber: app.irbNumber, certificateUrl, certificatePending: !certificateUrl };
-}
-
 const adminRouter = router({
   signingDefaults: seniorProcedure.query(async ({ ctx }) => {
     const seat = await db.getCommitteeMemberByUserId(ctx.user.id);
@@ -1358,7 +1342,7 @@ const adminRouter = router({
   })).mutation(async({ctx,input})=>{
     if(input.confirm!==`DECIDE-${input.applicationId}`)throw new TRPCError({code:"BAD_REQUEST",message:"Confirmation does not match the application."});
     const decided=await db.finalizeApplicationDecision({...input,actorUserId:ctx.user.id});
-    return storeDecisionCertificate(decided);
+    return announceDecision(decided);
   }),
 
   // Retract an approved application (generates red/white retraction PDF)
@@ -1927,6 +1911,7 @@ const chatApplicationRouter = router({
 // ─── Main Router ────────────────────────────────────────────────────────────
 
 export const appRouter = router({
+  decide: decideRouter,
   work: workRouter,
   memberStatistics: memberStatisticsRouter,
   mailAdmin: mailAdminRouter,

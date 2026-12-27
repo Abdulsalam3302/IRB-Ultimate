@@ -6,9 +6,8 @@ import { draftRevision, formalSubmissionRevision } from "./services/submissionRe
 import type { ScreeningConsent } from "../shared/submissionConsent";
 import { retryWriteConflict } from "./services/retryWriteConflict";
 import { draftOnly, issuanceEnabled } from "./services/intake";
-import { isPlatformOwner } from "./_core/ownerAuthority";
 import { blindApplication, blindVersion } from "./services/decisionPrivacy";
-import { appeals, directory, chairAuthority, chairProfiles } from "../drizzle/governanceSchema";
+import { appeals, directory } from "../drizzle/governanceSchema";
 import { canEditApplication } from "../shared/applicationWorkflow";
 import { safeLogError } from "./_core/safeLog";
 import { randomBytes } from "node:crypto";
@@ -19,12 +18,12 @@ import { cancelAccountEmails } from "./email/outbox";
 import { accountAuthState, passwordResetTokens } from "../drizzle/authSchema";
 import { TRPCError } from "@trpc/server";
 import { listMissingRequirements, STAGE1_FIELDS, STAGE2_FIELDS } from "./services/irb.validation";
-import { getTableColumns, and, eq, desc, sql, ne, count, avg, inArray, isNull, or, lte, gte, gt, lt } from "drizzle-orm";
+import { getTableColumns, and, eq, desc, sql, ne, count, avg, inArray, isNull, or, gte, gt, lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   InsertUser, users,
   applications, InsertApplication, Application,
-  committeeMembers, InsertCommitteeMember, CommitteeMember,
+  committeeMembers, InsertCommitteeMember,
   reviewAssignments, InsertReviewAssignment, ReviewAssignment,
   auditLog, InsertAuditLogEntry,
   researchAuthors, InsertResearchAuthor,

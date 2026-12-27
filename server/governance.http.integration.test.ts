@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import { createTRPCClient, httpLink } from "@trpc/client";
@@ -16,7 +16,7 @@ import {
   reviewAssignments,
   users,
 } from "../drizzle/schema";
-import { accountAuthState } from "../drizzle/authSchema";
+import { accountAuthState, emailVerifications } from "../drizzle/authSchema";
 import { directory } from "../drizzle/governanceSchema";
 import type { AppRouter } from "./routers";
 
@@ -106,6 +106,11 @@ describe.skipIf(process.env.IRB_VERIFY_HTTP_ROLES !== "1")(
           loginMethod: "password",
         });
         accounts.push(record.insertId);
+        await db.insert(emailVerifications).values({
+          userId: record.insertId,
+          verifiedAt: new Date(),
+          verifiedEmailHash: createHash("sha256").update("verified-email:" + identity.email).digest("hex"),
+        });
       }
       // Seed two existing cases. Leave intake paused and test recommendations only.
       for (let n = 0; n < 2; n++) {

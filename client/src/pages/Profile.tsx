@@ -1,4 +1,6 @@
 import {DirectoryProfile} from "@/components/Governance";
+import { VerifyEmail } from "@/components/VerifyEmail";
+import { InstitutionLink } from "@/components/InstitutionLink";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -161,6 +163,8 @@ export default function Profile() {
             </div>
           </CardContent>
         </Card>
+
+        <div className="mb-8 space-y-4 empty:hidden"><InstitutionLink /><VerifyEmail /></div>
 
         {/* Stats Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">

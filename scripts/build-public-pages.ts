@@ -123,7 +123,7 @@ for (const page of PUBLIC_PAGES) {
   const sections = guide?.sections.map(section => `<section><h2>${escape(section.titleEn)}</h2>${section.bodyEn.map(body => `<p>${escape(body)}</p>`).join("")}<div dir="rtl" lang="ar"><h2>${escape(section.titleAr)}</h2>${section.bodyAr.map(body => `<p>${escape(body)}</p>`).join("")}</div></section>`).join("") || "";
   const extra = profileLang ? renderProfile(isArabic ? 1 : 0) : page.path === "/institutions" ? renderFaqs(institutionFaqs) : page.path === "/" ? howItWorks + guideLinks + faqHtml : page.path === "/resources" ? guideLinks + faqHtml : guide ? `<p><a href="/resources">More guides and templates</a> · <a href="/resources/guideline/irb-application-checklist">IRB application checklist</a></p>` : "";
   const action = page.path === "/institutions"
-    ? "Enable JavaScript for the participation form. · فعّل جافاسكربت لعرض نموذج المشاركة."
+    ? "Enable JavaScript to register an institution. · فعّل جافاسكربت لتسجيل الجهة."
     : '<a href="/auth">Start a draft · Sign in / ابدأ مسودة · تسجيل الدخول</a>';
   const intro = profileLang
     ? `<a lang="${isArabic ? "en" : "ar"}" href="${isArabic ? ABOUT_PATHS.en : ABOUT_PATHS.ar}">${isArabic ? "English" : "العربية"}</a><h1>${escape(isArabic ? page.titleAr : page.titleEn)}</h1>`
@@ -142,7 +142,7 @@ await writeFile(path.join(output, "sitemap.xml"), sitemap);
 // One group for every crawler (including AI search/answer crawlers): public
 // information is welcome; private workspace routes are not. Authentication,
 // not robots.txt, protects data.
-const disallow = ["/api/", "/uploads/", "/auth", "/admin", "/dashboard", "/apply/", "/application/", "/profile", "/reviews", "/chat-apply", "/registry", "/statistics", "/verify/", "/workspace.html", "/mcp", "/.well-known/mcp.json"];
+const disallow = ["/api/", "/uploads/", "/auth", "/admin", "/dashboard", "/apply/", "/apply-to/", "/institution$", "/application/", "/profile", "/reviews", "/chat-apply", "/registry", "/statistics", "/verify/", "/workspace.html", "/mcp", "/.well-known/mcp.json"];
 const robots = origin
   ? `# ${SITE_NAME} — public guides are open to search and AI answer engines.\nUser-agent: *\nAllow: /\n${disallow.map(p => `Disallow: ${p}`).join("\n")}\n\nSitemap: ${origin}/sitemap.xml\n`
   : "User-agent: *\nDisallow: /\n";
@@ -157,7 +157,7 @@ const llms = `# ${SITE_NAME}
 
 ## Research ethics review
 - [About Us](${absolute(ABOUT_PATHS.en)}) describes the founder, mission, ethics references and goals for the digital research journey.
-- [Digital IRB for institutions](${absolute("/institutions")}) accepts participation requests for pilots, training or collaboration. An inquiry does not establish a partnership or register a committee.
+- [Digital IRB for institutions](${absolute("/institutions")}) lets an institution register its own ethics committee, which an administrator activates. Registration here does not register a committee with NCBE.
 - The platform supports research ethics applications in Saudi Arabia. For multisite studies, confirm the applicable reviews and permissions at each site.
 - The guides reference the Saudi Law of Ethics of Research on Living Creatures and its Implementing Regulations, the Personal Data Protection Law, the Declaration of Helsinki, ICH Good Clinical Practice and CIOMS. The platform does not claim government affiliation or accreditation by the National Committee of Bioethics (NCBE).
 - [Verify the current status of an issued record](${absolute("/verify")}). Acceptance by another institution or country depends on its requirements.

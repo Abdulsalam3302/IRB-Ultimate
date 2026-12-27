@@ -1,147 +1,190 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link } from "wouter";
-import { Building2, CheckCircle, Loader2 } from "lucide-react";
+import { Building2, CheckCircle, Clock, Loader2 } from "lucide-react";
+import { useAuth } from "@/_core/hooks/useAuth";
 import { Navbar } from "@/components/Navbar";
+import { VerifyEmail } from "@/components/VerifyEmail";
 import { SiteFooter } from "@/components/design/SiteFooter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { getLoginUrl } from "@/const";
 import { useT } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
-import { institutionFaqs, institutionTypes, participationInterests } from "@shared/institutions";
+import { institutionFaqs, institutionMessages, institutionProblem, institutionTypes, type InstitutionType } from "@shared/institutions";
+
+const panel = "rounded-2xl border bg-card shadow-sm p-5 md:p-8 space-y-5";
+function useCopy() {
+  const { lang } = useT();
+  const ar = lang === "ar";
+  return { ar, lang, say: (en: string, arabic: string) => ar ? arabic : en };
+}
 
 export default function Institutions() {
-  const { lang, t, isRtl } = useT();
-  const copy = (en: string, ar: string) => isRtl ? ar : en;
-  const application = trpc.support.create.useMutation({ retry: false, gcTime: 0 });
-  const pending = useRef(false);
-  const [reference, setReference] = useState<number>();
-  const [error, setError] = useState("");
-  const selectStyle = "h-11 w-full rounded-md border border-input bg-background px-3 text-sm";
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (pending.current || reference) return;
-    pending.current = true;
-    setError("");
-    const data = new FormData(event.currentTarget);
-    const text = (key: string) => String(data.get(key) ?? "").trim();
-    const kind = text("kind") as keyof typeof institutionTypes;
-    const interest = text("interest") as keyof typeof participationInterests;
-    try {
-      if (!Object.hasOwn(institutionTypes, kind) || !Object.hasOwn(participationInterests, interest) || !data.has("consent")) {
-        setError(copy("Complete the required fields.", "يرجى استكمال الحقول المطلوبة."));
-        return;
-      }
-      const result = await application.mutateAsync({
-        category: "institution", institution: text("institution"), kind,
-        name: text("name"), role: text("role"), email: text("email"),
-        language: lang, interest, consent: true, website: text("website"),
-      });
-      setReference(result.id);
-      application.reset();
-      requestAnimationFrame(() => document.getElementById("institution-success")?.focus());
-    } catch (cause) {
-      const code = (cause as { data?: { code?: string } })?.data?.code;
-      setError(code === "TOO_MANY_REQUESTS"
-        ? copy("Too many requests. Please wait an hour before trying again.", "تجاوزت حد الطلبات. يرجى الانتظار ساعة قبل إعادة المحاولة.")
-        : code === "BAD_REQUEST"
-          ? copy("Check your work email and use plain names and job titles without links or numbers.", "راجع بريدك المهني واكتب الاسم والصفة دون روابط أو أرقام.")
-          : copy("We could not confirm receipt. Contact support before sending again.", "تعذّر تأكيد الاستلام. تواصل مع الدعم قبل الإرسال مجدداً."));
-    } finally {
-      pending.current = false;
-    }
-  }
-
+  const { t } = useT();
+  const { say } = useCopy();
+  const { isAuthenticated, loading } = useAuth();
   return (
     <div className="min-h-screen bg-background">
       <Navbar showBack backTo="/" backLabel={t("common.backHome")} />
-      <main className="container max-w-6xl py-12 lg:py-20 grid lg:grid-cols-2 gap-10 lg:gap-16 items-start">
-        <section>
+      <main className="container max-w-6xl py-8 lg:py-16 grid lg:grid-cols-2 gap-8 lg:gap-16 items-start">
+        <div className="min-w-0">
           <p className="flex gap-2 items-center text-primary font-medium"><Building2 aria-hidden size={20} /> Digital IRB</p>
-          <h1 className="font-display text-4xl font-semibold tracking-tight my-5">
-            {copy("Apply for institutional participation", "طلب المشاركة المؤسسية")}
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight my-4">
+            {say("Run your ethics committee here", "شغّل لجنة أخلاقيات البحث لديك هنا")}
           </h1>
           <p className="text-muted-foreground leading-relaxed">
-            {copy("We welcome inquiries from institutions in Saudi Arabia and abroad. Tell us where your team works and whether you want to try the platform, arrange training or discuss collaboration.",
-              "نرحّب باستفسارات الجهات من داخل السعودية وخارجها. اذكروا بلد الجهة وما يهمّكم من تجربة المنصة أو التدريب أو بحث فرص التعاون.")}
+            {say("Open to institutions in Saudi Arabia and abroad. Your researchers apply to you, your own members decide, and every decision is recorded.",
+              "متاح للجهات من داخل السعودية وخارجها. يتقدّم باحثوكم إليكم، ويقرّر أعضاء لجنتكم، ويُسجّل كل قرار.")}
           </p>
-          <Link href="/resources#international" className="mt-3 inline-block py-2 text-sm font-medium text-primary underline underline-offset-4">
-            {copy("Planning an international study? Check site requirements", "تخطّطون لدراسة دولية؟ تحقّقوا من متطلبات كل موقع")}
+        </div>
+        <div className="min-w-0 lg:row-span-2">
+          {loading ? <Waiting /> : isAuthenticated ? <Account /> : (
+            <section className={panel}>
+              <h2 className="font-semibold text-xl">{say("Sign in to register your institution", "سجّل الدخول لتسجيل جهتك")}</h2>
+              <p className="text-sm text-muted-foreground">{say("Use your work email. We bring you back here to fill a short form.", "استخدم بريدك المهني. سنعيدك إلى هنا لملء نموذج قصير.")}</p>
+              <Button asChild size="lg" className="w-full h-12"><a href={getLoginUrl("/institutions")}>{say("Sign in or create an account", "تسجيل الدخول أو إنشاء حساب")}</a></Button>
+            </section>
+          )}
+        </div>
+        <div className="space-y-5">
+          {institutionFaqs.map(faq => <div key={faq.qEn}>
+            <h2 className="font-semibold">{say(faq.qEn, faq.qAr)}</h2>
+            <p className="text-sm text-muted-foreground leading-relaxed mt-1">{say(faq.aEn, faq.aAr)}</p>
+          </div>)}
+          <Link href="/resources#international" className="inline-block py-2 text-sm font-medium text-primary underline underline-offset-4">
+            {say("Planning an international study? Check site requirements", "تخطّطون لدراسة دولية؟ تحقّقوا من متطلبات كل موقع")}
           </Link>
-          <div className="mt-8 space-y-5">
-            {institutionFaqs.map(faq => <div key={faq.qEn}>
-              <h2 className="font-semibold">{copy(faq.qEn, faq.qAr)}</h2>
-              <p className="text-sm text-muted-foreground leading-relaxed mt-1">{copy(faq.aEn, faq.aAr)}</p>
-            </div>)}
-          </div>
-        </section>
-
-        {reference ? (
-          <section id="institution-success" role="status" tabIndex={-1} className="rounded-2xl border p-7 bg-card space-y-4">
-            <CheckCircle className="text-emerald-600" size={36} aria-hidden />
-            <h2 className="text-2xl font-semibold">{copy("Participation request received", "استلمنا طلب المشاركة")}</h2>
-            <p>{copy("Your reference", "رقمك المرجعي")} <bdi className="font-mono font-bold">DIRB-{reference}</bdi></p>
-            <p>{copy("Keep this reference for follow-up. Your request is awaiting staff review. No partnership or access has been granted.",
-              "احتفظ بالرقم للمتابعة. طلبك بانتظار مراجعة الفريق. لم تُعتمد شراكة ولم تُمنح صلاحيات.")}</p>
-            <Link className="inline-block underline" href="/support">{t("nav.support")}</Link>
-          </section>
-        ) : (
-          <form className="rounded-2xl border bg-card shadow-sm p-5 md:p-8 space-y-5" onSubmit={submit} aria-busy={application.isPending}>
-            <h2 className="font-semibold text-xl">{copy("Institution and contact details", "معلومات الجهة وممثلها")}</h2>
-            <p className="text-sm text-muted-foreground">{copy("All fields are required. Provide only professional contact information.",
-              "جميع الحقول مطلوبة. استخدم بيانات التواصل المهنية فقط.")}</p>
-            <div className="space-y-2">
-              <Label htmlFor="institution">{copy("Institution name", "اسم الجهة")}</Label>
-              <Input id="institution" name="institution" required autoComplete="organization" dir="auto" minLength={2} maxLength={140} />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="kind">{copy("Institution type", "نوع الجهة")}</Label>
-              <select id="kind" name="kind" className={selectStyle} required defaultValue="">
-                <option value="" disabled>{copy("Choose a type", "اختر نوع الجهة")}</option>
-                {Object.entries(institutionTypes).map(([key, label]) => <option key={key} value={key}>{label[lang]}</option>)}
-              </select>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="interest">{copy("Participation interest", "مجال المشاركة")}</Label>
-              <select id="interest" name="interest" className={selectStyle} required defaultValue="">
-                <option value="" disabled>{copy("Choose a focus", "اختر مجال الاهتمام")}</option>
-                {Object.entries(participationInterests).map(([key, label]) => <option key={key} value={key}>{label[lang]}</option>)}
-              </select>
-            </div>
-            <div className="grid sm:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="name">{copy("Your name", "اسمك")}</Label>
-                <Input id="name" name="name" required autoComplete="name" dir="auto" minLength={2} maxLength={140} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="role">{copy("Job title", "المسمى الوظيفي")}</Label>
-                <Input id="role" name="role" required autoComplete="organization-title" dir="auto" minLength={2} maxLength={100} />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="email">{copy("Work email", "البريد الإلكتروني المهني")}</Label>
-              <Input id="email" name="email" type="email" required autoComplete="email" dir="ltr" maxLength={254} />
-            </div>
-            <input hidden type="text" name="website" autoComplete="off" tabIndex={-1} />
-            <label className="flex items-start gap-3 text-sm leading-relaxed">
-              <input type="checkbox" className="mt-1 size-4 shrink-0 accent-primary" required name="consent" />
-              {copy("I am authorized to make this inquiry. I agree that the team may store these details and contact me about this request.",
-                "أنا مخوّل بتقديم هذا الاستفسار وأوافق على حفظ هذه البيانات وتواصل الفريق معي بخصوص هذا الطلب.")}
-            </label>
-            <div className="flex gap-4 text-sm underline">
-              <Link href="/resources/guideline/privacy-policy" target="_blank" rel="noopener noreferrer">{t("footer.privacy")}</Link>
-              <Link href="/support">{t("nav.support")}</Link>
-            </div>
-            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" className="w-full" size="lg" disabled={application.isPending}>
-              {application.isPending && <Loader2 aria-hidden className="animate-spin" />}
-              {copy("Send participation request", "إرسال طلب المشاركة")}
-            </Button>
-          </form>
-        )}
+        </div>
       </main>
       <SiteFooter />
     </div>
+  );
+}
+
+function Waiting() {
+  const { say } = useCopy();
+  return <div role="status" className={panel}><Loader2 aria-hidden className="mx-auto h-6 w-6 animate-spin text-primary" /><span className="sr-only">{say("Loading", "جارٍ التحميل")}</span></div>;
+}
+
+/** One panel for the signed-in person: their committee, their waiting request, or the form. */
+function Account() {
+  const { ar, say } = useCopy();
+  const mine = trpc.institution.mine.useQuery(undefined, { retry: false });
+  if (mine.isLoading) return <Waiting />;
+  if (!mine.data) return (
+    <div role="alert" className={panel}>
+      <p>{say("We could not load your details.", "تعذّر تحميل بياناتك.")}</p>
+      <Button variant="outline" onClick={() => void mine.refetch()}>{say("Try again", "إعادة المحاولة")}</Button>
+    </div>
+  );
+  const { seat, requests, email } = mine.data;
+  const nameOf = (row: { name: string; nameAr: string | null }) => ar ? row.nameAr || row.name : row.name;
+  if (seat) return (
+    <section className={panel}>
+      <CheckCircle aria-hidden className="text-emerald-600" size={32} />
+      <h2 className="font-semibold text-xl break-words">{nameOf(seat)}</h2>
+      {seat.status === "active" ? <>
+        <p>{seat.isSenior ? say("Your institution is active. You are a senior member.", "جهتك مفعّلة وأنت عضو أول فيها.") : say("You are a member of this committee.", "أنت عضو في هذه اللجنة.")}</p>
+        <Button asChild size="lg" className="w-full h-12"><Link href={seat.isSenior ? "/institution" : "/reviews"}>{seat.isSenior ? say("Open your institution", "فتح صفحة الجهة") : say("Open your review list", "فتح قائمة المراجعة")}</Link></Button>
+      </> : <p>{say("This institution is suspended. Contact support for help.", "هذه الجهة موقوفة. تواصل مع الدعم للمساعدة.")} <Link className="underline text-primary" href="/support">{say("Support", "الدعم")}</Link></p>}
+    </section>
+  );
+  const waiting = requests.find(row => row.status === "pending");
+  if (waiting) return (
+    <div className="space-y-4">
+      <section id="institution-request" role="status" tabIndex={-1} className={panel}>
+        <Clock aria-hidden className="text-primary" size={32} />
+        <h2 className="font-semibold text-xl">{say("Request received", "استلمنا طلبك")}</h2>
+        <p className="break-words"><strong>{nameOf(waiting)}</strong></p>
+        <p>{say("We are checking it now. You will get an email and a notification when it is activated.", "نراجعه الآن. سيصلك بريد وإشعار عند التفعيل.")}</p>
+      </section>
+      <VerifyEmail />
+    </div>
+  );
+  const declined = requests[0]?.status === "rejected" ? requests[0] : null;
+  return (
+    <div className="space-y-4">
+      {declined && <div role="status" className="rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm break-words">
+        <p>{say("Your last request was not accepted: ", "لم يُقبل طلبك السابق: ")}<strong>{nameOf(declined)}</strong></p>
+        {declined.note && <p className="mt-1" dir="auto">{declined.note}</p>}
+      </div>}
+      <RegistrationForm email={email ?? ""} onSent={async () => {
+        await mine.refetch();
+        requestAnimationFrame(() => document.getElementById("institution-request")?.focus());
+      }} />
+      <VerifyEmail />
+    </div>
+  );
+}
+
+export function RegistrationForm({ email, onSent }: { email: string; onSent: () => void | Promise<void> }) {
+  const { lang, say, ar } = useCopy();
+  const [error, setError] = useState("");
+  const register = trpc.institution.register.useMutation({
+    retry: false,
+    onSuccess: () => onSent(),
+    onError: cause => {
+      setError(cause.data?.code === "BAD_REQUEST"
+        ? say("Check the form. Use plain names without links, and a valid email and phone number.", "راجع النموذج. اكتب الأسماء دون روابط، وتأكّد من البريد ورقم الهاتف.")
+        : institutionProblem(cause, ar));
+      if (cause.message === institutionMessages.pendingExists.en) void onSent();
+    },
+  });
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (register.isPending) return;
+    setError("");
+    const data = new FormData(event.currentTarget);
+    const text = (key: string) => String(data.get(key) ?? "").trim();
+    register.mutate({
+      name: text("name"), nameAr: text("nameAr"), kind: text("kind") as InstitutionType, city: text("city"),
+      committeeName: text("committeeName"), contactRole: text("contactRole"), contactEmail: text("contactEmail"),
+      contactPhone: text("contactPhone"), ncbeReference: text("ncbeReference"),
+    });
+  }
+  const field = (name: string, label: string, props: React.ComponentProps<typeof Input> = {}) => (
+    <div className="space-y-2 min-w-0">
+      <Label htmlFor={`institution-${name}`}>{label}</Label>
+      <Input id={`institution-${name}`} name={name} dir="auto" className="h-11 text-base" {...props} />
+    </div>
+  );
+  return (
+    <form className={panel} onSubmit={submit} aria-busy={register.isPending}>
+      <h2 className="font-semibold text-xl">{say("Register your institution", "تسجيل الجهة")}</h2>
+      {field("name", say("Institution name", "اسم الجهة"), { required: true, minLength: 2, maxLength: 200, autoComplete: "organization" })}
+      <div className="grid sm:grid-cols-2 gap-4">
+        <div className="space-y-2 min-w-0">
+          <Label htmlFor="institution-kind">{say("Type", "نوع الجهة")}</Label>
+          <select id="institution-kind" name="kind" required defaultValue="" className="h-11 w-full rounded-md border border-input bg-background px-3 text-base">
+            <option value="" disabled>{say("Choose", "اختر")}</option>
+            {Object.entries(institutionTypes).map(([key, label]) => <option key={key} value={key}>{label[lang]}</option>)}
+          </select>
+        </div>
+        {field("city", say("City", "المدينة"), { required: true, minLength: 2, maxLength: 120, autoComplete: "address-level2" })}
+      </div>
+      {field("committeeName", say("Committee name, as it should appear on certificates", "اسم اللجنة كما يظهر في الشهادات"), { required: true, minLength: 2, maxLength: 200 })}
+      <div className="grid sm:grid-cols-2 gap-4">
+        {field("contactRole", say("Your role", "صفتك الوظيفية"), { required: true, minLength: 2, maxLength: 140, autoComplete: "organization-title" })}
+        {field("contactEmail", say("Work email", "البريد المهني"), { required: true, type: "email", dir: "ltr", maxLength: 254, autoComplete: "email", defaultValue: email })}
+      </div>
+      <details className="rounded-lg border px-4 py-3">
+        <summary className="cursor-pointer text-sm font-medium">{say("More details (optional)", "تفاصيل إضافية (اختيارية)")}</summary>
+        <div className="grid sm:grid-cols-2 gap-4 pt-4">
+          {field("nameAr", say("Name in Arabic", "الاسم بالعربية"), { maxLength: 200, dir: "rtl" })}
+          {field("contactPhone", say("Phone", "الهاتف"), { type: "tel", dir: "ltr", maxLength: 36, autoComplete: "tel" })}
+          {field("ncbeReference", say("NCBE registration number", "رقم التسجيل لدى اللجنة الوطنية"), { maxLength: 200 })}
+        </div>
+      </details>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <Button type="submit" size="lg" className="w-full h-12" disabled={register.isPending}>
+        {register.isPending && <Loader2 aria-hidden className="animate-spin" />}
+        {say("Send request", "إرسال الطلب")}
+      </Button>
+      <p className="text-xs text-muted-foreground">
+        {say("We use these details only to check and run your committee account.", "نستخدم هذه البيانات للتحقق من حساب لجنتكم وتشغيله فقط.")}{" "}
+        <Link className="underline" href="/resources/guideline/privacy-policy">{say("Privacy", "الخصوصية")}</Link>
+      </p>
+    </form>
   );
 }

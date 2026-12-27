@@ -18,6 +18,8 @@ import {
   AdvisorySubmission,
 } from "@/components/AdvisorySubmission";
 import { SubmissionQualityPanel } from "@/components/SubmissionQualityPanel";
+import { CommitteeChoice } from "@/components/CommitteeChoice";
+import { institutionProblem, isInstitutionProblem } from "@shared/institutions";
 import { StudyProfileEditor, StudyProfileSummary } from "@/components/StudyProfileSummary";
 import { canEditApplication } from "@shared/applicationWorkflow";
 import { parseStudyProfile, studyProfileIssue } from "@shared/studyProfile";
@@ -301,9 +303,11 @@ export default function SubmitApplication() {
       void utils.application.myApplications.invalidate();
       void utils.chatApplication.history.invalidate({ applicationId: appId });
       setLocation(`/application/${appId}`);
-    } catch {
+    } catch (error) {
+      const closed = error instanceof TRPCClientError && isInstitutionProblem(error, "committeeInactive");
+      if (closed) void utils.institution.options.invalidate();
       toast.error(
-        isAr
+        closed ? institutionProblem(error, isAr) : isAr
           ? "لم يكتمل تأكيد التقديم. حدّثنا حالة الطلب؛ تحقق منها قبل إعادة المحاولة."
           : "Submission could not be confirmed. We refreshed the application status; check it before retrying."
       );
@@ -419,6 +423,9 @@ export default function SubmitApplication() {
                   )}
                 </div>
               </div>
+              {!isPreparation && !readiness.alreadySubmitted && canEditApplication(app) && (
+                <CommitteeChoice applicationId={appId} value={app.institutionId} disabled={busy} onSaved={() => setAiConsent(null)} />
+              )}
               {!readiness.alreadySubmitted && canEditApplication(app) ? (
                 <StudyProfileEditor
                   key={appId}

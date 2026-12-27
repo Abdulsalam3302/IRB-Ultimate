@@ -37,6 +37,8 @@ const Disclaimer = lazy(() => import("./pages/Disclaimer"));
 const VerifyIRB = lazy(() => import("./pages/VerifyIRB"));
 const Resources = lazy(() => import("./pages/Resources"));
 const Institutions = lazy(() => import("./pages/Institutions"));
+const InstitutionWorkspace = lazy(() => import("./pages/InstitutionWorkspace"));
+const ApplyTo = lazy(() => import("./pages/ApplyTo"));
 const Support = lazy(() => import("./pages/Support"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Declaration = lazy(() => import("./pages/Declaration"));
@@ -82,6 +84,8 @@ function Router() {
           <Route path={"/verify/:irbNumber"} component={VerifyIRB} />
           <Route path={"/resources"} component={Resources} />
           <Route path={"/institutions"} component={Institutions} />
+          <Route path={"/institution"} component={InstitutionWorkspace} />
+          <Route path={"/apply-to/:id"} component={ApplyTo} />
           <Route path={"/support"} component={Support} />
           <Route path={"/dashboard"} component={Dashboard} />
           <Route path={"/chat-apply"} component={ChatApplication} />

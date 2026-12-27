@@ -1,6 +1,7 @@
 import { operationalScope } from "./intake";
 import { institutionPrefix } from "../../shared/institutions";
 import { appeals } from "../../drizzle/governanceSchema";
+import { institutions } from "../../drizzle/institutionSchema";
 import { applicationScreeningJobs } from "../../drizzle/screeningSchema";
 import { PREPARATION_ACTION } from "./preparation";
 import { TRPCError } from "@trpc/server";
@@ -83,8 +84,10 @@ export async function operationsQueue(owner = false) {
     db
       .select({
         total: count(),
+        // New registrations plus any older participation tickets still open.
         institutions:
-          sql<number>`COUNT(CASE WHEN ${supportTickets.category} = 'other' AND ${supportTickets.subject} LIKE ${institutionPrefix + "%"} THEN 1 END)`.mapWith(
+          sql<number>`COUNT(CASE WHEN ${supportTickets.category} = 'other' AND ${supportTickets.subject} LIKE ${institutionPrefix + "%"} THEN 1 END)
+            + (SELECT COUNT(*) FROM ${institutions} WHERE ${institutions.status} = 'pending')`.mapWith(
             Number
           ),
       })

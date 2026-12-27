@@ -303,7 +303,7 @@ export default function ApplicationDetail() {
           (app.status === "resubmission_required" ||
             (["rejected", "permanently_rejected"].includes(app.status) && !!app.decisionVerified)) &&
           <ApplicantAppeal app={app} key={app.id} />}
-        {screening && (staffView ? !!screening.outcome : applicantState(app) !== "review") && (
+        {screening && (staffView ? !!screening.outcome : !applicantState(app)) && (
           staffView && deciding ? (
             <details className="mb-6 rounded-xl border bg-card p-4 text-sm">
               <summary className="cursor-pointer font-medium">{isAr ? "التقرير الآلي الكامل" : "Full AI report"}</summary>

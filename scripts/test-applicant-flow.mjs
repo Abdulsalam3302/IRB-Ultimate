@@ -123,6 +123,8 @@ const sourceFiles = [
   "client/src/lib/stage2AgentBridge.ts",
   "client/src/pages/ApplicationDetail.tsx",
   "client/src/components/SubmissionScreeningPanel.tsx",
+  "client/src/components/ApplicantStatus.tsx",
+  "client/src/components/DecisionSummary.tsx",
   "client/src/components/WebMcpProvider.tsx",
   "shared/applicationWorkflow.ts",
 ];
@@ -209,6 +211,15 @@ async function checkPrivacyDisclosure(lang, consent, mode) {
     text.includes(lang === "ar" ? "خارج السعودية" : "outside Saudi Arabia") &&
     text.includes(lang === "ar" ? "هذه النسخة" : "this version"));
 }
+const submittedNow = () => new Date(Date.now() - 5 * 60_000).toISOString();
+/** The decision card of the submitted fixture, as `decide.card` returns it. */
+const decisionCard = route => ({
+  open: true, id: 42, round: 1, revision: "f".repeat(64), intact: true, level: "admin", accountName: "Synthetic Owner",
+  submittedAt: submittedNow(), institutionId: null, committee: "Synthetic committee", category: "expedited", classified: true,
+  categoryReason: null, route, oneTap: false, attention: [], concerns: [], votes: { approved: 0, rejected: 0, needed: 2, mine: null },
+  study: { title: appTemplate.researchTitle, type: appTemplate.researchType, investigator: appTemplate.principalInvestigator,
+    institution: appTemplate.piInstitution, objectives: null, methodology: null, population: null, sample: null, consent: null, risk: null, privacy: null },
+});
 let browser;
 let base;
 async function fixture(lang, options = {}) {
@@ -325,6 +336,8 @@ async function fixture(lang, options = {}) {
             data = { url: `/api/irb/files/${state.uploads.length}` };
           }
           else if (name === "application.getById") data = state.app;
+          else if (name === "decide.card") data = state.card ?? { open: false, id: args.applicationId };
+          else if (name === "decide.queue") data = { level: "admin", entries: [] };
           else if (name === "application.getSubmissionReadiness")
             data = state.readiness;
           else if (name === "application.saveStage2") {
@@ -418,6 +431,8 @@ async function fixture(lang, options = {}) {
   const page = await context.newPage();
   page.setDefaultTimeout(15_000);
   page.on("pageerror", error => state.errors.push(error.message));
+  // A crashed screen also shows no private data, so it must not pass as an absent panel.
+  page.on("console", message => { if (message.text().startsWith("[ErrorBoundary]")) state.errors.push(message.text()); });
   const navigate = async path => {
     await page.goto(base + path, { waitUntil: "networkidle" });
   };
@@ -946,25 +961,18 @@ try {
         viewer: { ...user, id: 1, openId: "synthetic-owner", role: "admin", isOwner: true },
       });
       const { page, state } = f;
+      const report = page.locator("details").filter({ hasText: isAr ? "التقرير الآلي الكامل" : "Full AI report" }).first();
       state.app.screening = { status: "pending" };
       state.app.status = "under_review";
+      state.app.submittedAt = submittedNow();
+      state.app.decisionRoute = "pending";
+      state.card = decisionCard("pending");
       await f.navigate("/application/42");
-      await page
-        .getByRole("heading", {
-          name: isAr
-            ? "حالة فحص الطلب المقدّم"
-            : "Submitted application screening",
-          exact: true,
-        })
-        .waitFor();
+      await page.locator('[data-ai-result="pending"]').waitFor();
       check(
         `${lang} submitted screening runs in background without resubmission`,
-        (await page
-          .getByText(
-            isAr ? "بانتظار الفحص الآلي" : "Automatic screening queued",
-            { exact: true }
-          )
-          .count()) === 1 && state.submissions === 0
+        (await page.getByRole("heading", { name: isAr ? "الفحص الآلي جارٍ" : "AI check is running", exact: true }).count()) === 1 &&
+          (await report.count()) === 0 && (await page.locator("#submission-screening-title").count()) === 0 && state.submissions === 0
       );
       state.app.screening = {
         status: "escalated",
@@ -976,12 +984,14 @@ try {
           issues: [],
         },
       };
-      await page
-        .getByRole("button", {
-          name: isAr ? "تحديث الحالة" : "Refresh status",
-          exact: true,
-        })
-        .click();
+      state.app.decisionRoute = "attention";
+      state.card = decisionCard("attention");
+      // The open page picks the outcome up by itself; nobody has to refresh it.
+      await report.waitFor({ timeout: 30_000 });
+      await page.getByRole("heading", { name: isAr ? "لم يكتمل الفحص الآلي" : "The AI check is unclear", exact: true }).waitFor({ timeout: 30_000 });
+      check(`${lang} full AI report stays folded until asked for`,
+        !(await report.evaluate(node => node.open)) && !(await page.locator("#submission-screening-title").isVisible()));
+      await report.locator("summary").first().click();
       await page
         .getByText(
           isAr
@@ -1018,18 +1028,17 @@ try {
       const { page, state } = f;
       state.app.screening = { status: "completed", audience: "applicant" };
       state.app.status = "pending_admin";
+      state.app.submittedAt = submittedNow();
       await f.navigate("/application/42");
-      await page
-        .getByText(
-          isAr
-            ? "تم تسجيل الطلب"
-            : "Application recorded",
-          { exact: true }
-        )
-        .waitFor();
+      const progress = page.locator('[data-applicant-status="review"]');
+      await progress.waitFor();
+      const promise = await progress.innerText();
       check(
-        `${lang} screening does not imply a reviewer was assigned`,
-        (await page.getByText(isAr ? "حتى يُكلَّف مراجع مؤهل" : "may wait for reviewer assignment").count()) === 1
+        `${lang} screening does not imply an approval or an assigned reviewer`,
+        promise.includes(isAr ? "استلمنا دراستك وهي قيد المراجعة" : "We have your study. It is being reviewed") &&
+          promise.includes(isAr ? "٢٤ ساعة" : "24 hours") &&
+          !/approved|assigned|الموافقة|كُلّف|مراجع مؤهل/i.test(promise) &&
+          (await page.locator("[data-certificate]").count()) === 0
       );
       check(
         `${lang} applicant sees confidential progress without screening findings`,
@@ -1037,8 +1046,10 @@ try {
           .locator("summary")
           .filter({ hasText: isAr ? "ملاحظات المرحلة" : "feedback" })
           .count()) === 0 &&
-          (await page.locator('[data-testid="ai-review-score"]').count()) === 0
+          (await page.locator('[data-testid="ai-review-score"], [data-ai-result], #submission-screening-title').count()) === 0 &&
+          !state.procedures.includes("decide.card")
       );
+      check(`${lang} applicant status fits a mobile viewport`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
       await f.finish("confidential applicant screening");
     }
     {
@@ -1046,18 +1057,39 @@ try {
       const { page, state } = f;
       // A stale owner response must never render findings for another session.
       state.app.status = "pending_admin";
+      state.app.submittedAt = submittedNow();
       state.app.screening = {
         status: "escalated",
         outcome: "human_review_required",
         attention: [{ id: "private", titleEn: "OWNER_ONLY", titleAr: "OWNER_ONLY" }],
       };
       await f.navigate("/application/42");
-      await page.getByRole("heading", { name: isAr ? "حالة طلبك" : "Your application status", exact: true }).waitFor();
-      check(
-        `${lang} non-owner cannot see private findings in a stale response`,
-        (await page.getByText("OWNER_ONLY").count()) === 0 &&
-          (await page.locator("#submission-screening-title").count()) === 0
-      );
+      await page.locator('[data-applicant-status="review"]').waitFor();
+      const noFindings = async () => (await page.getByText("OWNER_ONLY").count()) === 0 &&
+        (await page.locator("#submission-screening-title, [data-ai-result]").count()) === 0;
+      check(`${lang} applicant cannot see private findings in a stale response`, await noFindings());
+      for (const [status, view] of [["resubmission_required", "changes"], ["approved", "approved"]]) {
+        Object.assign(state.app, { status, humanDecisionAt: submittedNow(), decisionVerified: true });
+        await f.navigate("/application/42");
+        await page.locator(`[data-applicant-status="${view}"]`).waitFor();
+        check(`${lang} applicant reads one status and no findings once it is ${view}`,
+          await noFindings() && (await page.locator("#submission-progress-title").count()) === 0);
+      }
+      // Older records without a verified decision still show the plain progress panel: same rule there.
+      state.app.decisionVerified = false;
+      await f.navigate("/application/42");
+      await page.locator("#submission-progress-title").waitFor();
+      check(`${lang} applicant cannot see private findings in the progress panel`, await noFindings());
+      // A committee member holding the same stale response sees no owner findings either.
+      state.viewer = { ...user, id: 7, openId: "synthetic-member", role: "user" };
+      Object.assign(state.app, { status: "pending_admin", humanDecisionAt: null });
+      state.card = decisionCard("attention");
+      await f.navigate("/application/42");
+      await page.locator("[data-ai-result]").waitFor();
+      await page.locator("summary").filter({ hasText: isAr ? "التقرير الآلي الكامل" : "Full AI report" }).click();
+      await page.locator("#submission-progress-title").waitFor();
+      check(`${lang} committee member cannot see owner findings in a stale response`,
+        (await page.getByText("OWNER_ONLY").count()) === 0 && (await page.locator("#submission-screening-title").count()) === 0);
       await f.finish("stale screening privacy");
     }
     {

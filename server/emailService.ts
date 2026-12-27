@@ -207,10 +207,3 @@ export async function notifyApplicationDeleted(applicantId: number, applicationI
     message: `Your application #${applicationId} has been moved to trash. Reason: ${reason}. If you believe this was done in error, please contact the administration.`,
   });
 }
-
-export async function notifyProceedDespiteScore(applicantId: number, applicationId: number, stage: number, reason: string) {
-  await notifyOwner({
-    title: `RED FLAG: Application Proceeded Despite AI Stage ${stage}`,
-    content: `Application #${applicationId} was submitted despite failing AI Stage ${stage} review. Applicant's reason: "${reason}". This application requires careful manual investigation.`,
-  });
-}

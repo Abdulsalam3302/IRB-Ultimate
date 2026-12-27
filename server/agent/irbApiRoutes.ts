@@ -4,7 +4,7 @@ import type { Express, Request, Response } from "express";
 import type { CreateExpressContextOptions } from "@trpc/server/adapters/express";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { screeningConsent } from "../../shared/submissionConsent";
+import { submissionConsent } from "../../shared/submissionConsent";
 import { appRouter } from "../routers";
 import { createContext } from "../_core/context";
 import { APP_VERSION } from "@shared/const";
@@ -179,7 +179,7 @@ export function registerIrbAgentRoutes(app: Express) {
           : preparationEnabled()
           ? "Non-confidential drafts only. Confirm the private receipt on the website. No review, priority or ethics authorization."
           : "Draft editing only. Formal intake is closed.",
-        submissionSteps: ["stage1_classification", "stage2_protocol", "check_draft",
+        submissionSteps: ["stage1_basics", "stage2_protocol", "check_draft",
           ...(preparationEnabled() ? ["optional_private_receipt_in_browser"] : []),
           ...(advisoryEnabled() ? ["applicant_confirmed_advisory_request_in_browser"] : [])],
       } : {}),
@@ -273,7 +273,7 @@ export function registerIrbAgentRoutes(app: Express) {
       return;
     }
     try {
-      const permission = screeningConsent.safeParse(req.body ?? {});
+      const permission = submissionConsent.safeParse(req.body ?? {});
       if (!permission.success) {
         res.status(400).json({ error: "Provide the current revision and explicit consent for external AI screening of that version." });
         return;
@@ -346,8 +346,8 @@ const toolDefinitions = [
   {
     name: "irb_submit_application",
     description:
-      "Use submissionRevision from irb_get_application for the exact saved version the applicant reviewed. Obtain explicit permission from the applicant for formal submission and automatic external AI screening of its non-confidential protocol text, including follow-up. Processing may occur outside Saudi Arabia. Exclude identifiers and attachments. Share /resources/guideline/privacy-policy. Never infer consent.",
-    schema: applicationArguments.extend(screeningConsent.shape),
+      "Use submissionRevision from irb_get_application for the exact saved version the applicant reviewed. Obtain explicit permission from the applicant for formal submission and automatic external AI screening of its non-confidential protocol text, including follow-up. Processing may occur outside Saudi Arabia. Exclude identifiers and attachments. Set declarations to true only after the applicant confirms accuracy, bioethics training, participant consent and the platform policy. Share /resources/guideline/privacy-policy. Never infer consent.",
+    schema: applicationArguments.extend(submissionConsent.shape),
     readOnly: false,
   },
   {

@@ -95,8 +95,9 @@ const negatedAfter = /^(?:(?!\b(?:but|and|because|who|whose|that)\b)[^,|]){0,60}
 
 /** True when the words around a match say it does not happen. */
 export function isNegated(sentence: string, start: number, end: number) {
-  const before = sentence.slice(0, start);
-  const after = sentence.slice(end);
+  // A denial sits close to what it denies. This also bounds the work per match.
+  const before = sentence.slice(Math.max(0, start - 220), start);
+  const after = sentence.slice(end, end + 120);
   if (negatedAfter.test(after)) return true;
   const arabic = negatedBeforeArabic.exec(before);
   if (arabic && arabic[1].split(" ").filter(Boolean).length <= 8) return true;

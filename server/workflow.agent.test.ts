@@ -104,7 +104,7 @@ describe("MCP request validation and private file authorization", () => {
       privacyNotice: "/resources/guideline/privacy-policy",
     });
     expect(meta.submissionSteps).toEqual([
-      "declaration", "stage1_classification", "stage2_protocol", "check_draft",
+      "stage1_basics", "stage2_protocol", "check_draft_and_fix_blockers", "confirm_declarations",
       "confirm_saved_revision_and_ai_screening_consent", "final_submit_to_committee",
     ]);
     expect(meta.aiRole).toMatch(/explicit consent.*automatic external AI screening.*outside Saudi Arabia/);

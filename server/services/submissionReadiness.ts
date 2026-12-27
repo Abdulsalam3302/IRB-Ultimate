@@ -1,4 +1,5 @@
 import { draftOnly } from "./intake";
+import { canEditApplication } from "../../shared/applicationWorkflow";
 import type { Application } from "../../drizzle/schema";
 import { STAGE2_FIELDS as FIELD_LABELS } from "../../shared/stage2Fields";
 import {
@@ -6,12 +7,11 @@ import {
   STAGE2_FIELDS,
   validateApplicationReadiness,
 } from "./irb.validation";
-import { assessSubmissionQuality } from "../../shared/submissionQuality";
+import { assessSubmissionQuality, submissionBlockers } from "../../shared/submissionQuality";
 
 const LABELS: Record<string, [string, string]> = {
   studyProfile: ["Study sites and data sources", "مواقع الدراسة ومصادر البيانات"],
   researchType: ["Study type", "نوع الدراسة"],
-  irbCategory: ["Requested review category", "فئة المراجعة المطلوبة"],
   researchTitle: ["Research title", "عنوان البحث"],
   principalInvestigator: ["Principal investigator", "الباحث الرئيس"],
   piEmail: ["Investigator email", "البريد الإلكتروني للباحث"],
@@ -70,10 +70,17 @@ export function getSubmissionReadiness(app: Application) {
     };
   });
   const paused = draftOnly();
+  // Problems the server refuses at submission. Empty answers are in missingFields.
+  const fixes = alreadySubmitted ? [] : submissionBlockers(app);
+  const unanswered = missingFields.filter(item => !item.field.startsWith("declaration_"));
   return {
     canSubmit:
-      !paused && !alreadySubmitted && validateApplicationReadiness(app).readyToSubmit,
+      !paused && !alreadySubmitted && validateApplicationReadiness(app).readyToSubmit && !fixes.length,
+    /** Everything is in place except the declarations, which can be confirmed while submitting. */
+    readyToConfirm:
+      !paused && !alreadySubmitted && canEditApplication(app) && !unanswered.length && !fixes.length,
     missingFields,
+    fixes,
     blockers: alreadySubmitted
       ? [
           {
